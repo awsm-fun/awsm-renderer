@@ -58,7 +58,7 @@ tasks:
         vars:
           CLOUDFLARE_PAGES_PROJECT: "{{.CLOUDFLARE_PAGES_PROJECT_MODEL_TESTS}}"
       - >
-        wrangler pages deploy "{{.PATH_DIST}}"
+        npx wrangler pages deploy "{{.PATH_DIST}}"
         --project-name="{{.CLOUDFLARE_PAGES_PROJECT_MODEL_TESTS}}"
         --branch "{{.CLOUDFLARE_PAGES_BRANCH}}"
 
@@ -73,10 +73,13 @@ tasks:
       - |
         set -euo pipefail
         PROJECT="{{.CLOUDFLARE_PAGES_PROJECT}}"
-        if wrangler pages project list --json | jq -e --arg project "$PROJECT" '.[] | select(."Project Name" == $project)' >/dev/null; then
+        if npx wrangler pages project list --json | jq -e --arg project "$PROJECT" '.[] | select(."Project Name" == $project)' >/dev/null; then
           echo "Cloudflare Pages project exists: $PROJECT"
         else
-          wrangler pages project create "$PROJECT" --production-branch "{{.CLOUDFLARE_PAGES_BRANCH}}"
+          # --force: a plain Pages project. Without it, wrangler 4.16x hands
+          # creation to the newer Workers-based Pages, which fails without a
+          # Workers config. Later commands need no --force.
+          npx wrangler pages project create "$PROJECT" --production-branch "{{.CLOUDFLARE_PAGES_BRANCH}}" --force
         fi
 
   clean:
