@@ -354,7 +354,11 @@ impl AwsmRendererWebGpuBuilder {
 
         let context: web_sys::GpuCanvasContext = self.canvas.get_webgpu_context()?;
 
-        let adapter: web_sys::GpuAdapter = match self.adapter {
+        // A supplied adapter that is JS null is treated as none (requested).
+        let supplied = self
+            .adapter
+            .filter(|adapter| !adapter.is_null() && !adapter.is_undefined());
+        let adapter: web_sys::GpuAdapter = match supplied {
             Some(adapter) => adapter,
             None => {
                 let request = || request_adapter(&self.gpu, self.power_preference);

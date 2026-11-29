@@ -82,7 +82,8 @@ impl Compatibility {
             return Self::MissingGpu;
         }
 
-        // The adapter the renderer would get (crate::adapter).
+        // The adapter the renderer gets by default (crate::adapter); an app
+        // that builds with another `with_power_preference` checks a sibling.
         let adapter =
             match crate::adapter::request_adapter(&gpu, crate::adapter::DEFAULT_POWER_PREFERENCE)
                 .await
