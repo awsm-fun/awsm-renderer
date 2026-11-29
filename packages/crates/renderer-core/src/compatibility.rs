@@ -82,19 +82,21 @@ impl Compatibility {
             return Self::MissingGpu;
         }
 
-        let adapter: web_sys::GpuAdapter = match JsFuture::from(gpu.request_adapter()).await {
-            Ok(adapter) => adapter.unchecked_into(),
-            Err(err) => {
-                return Self::AdapterError(
-                    err.as_string()
-                        .unwrap_or_else(|| "Unknown error".to_string()),
-                );
-            }
-        };
-
-        if adapter.is_null() || adapter.is_undefined() {
-            return Self::MissingAdapter;
-        }
+        // The adapter the renderer gets by default (crate::adapter); an app
+        // that builds with another `with_power_preference` checks a sibling.
+        let adapter =
+            match crate::adapter::request_adapter(&gpu, crate::adapter::DEFAULT_POWER_PREFERENCE)
+                .await
+            {
+                Ok(Some(adapter)) => adapter,
+                Ok(None) => return Self::MissingAdapter,
+                Err(err) => {
+                    return Self::AdapterError(
+                        err.as_string()
+                            .unwrap_or_else(|| "Unknown error".to_string()),
+                    );
+                }
+            };
 
         let adapter_limits = adapter.limits();
         if adapter_limits.is_null() || adapter_limits.is_undefined() {

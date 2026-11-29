@@ -5,6 +5,8 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::GpuSupportedLimits;
 
+use crate::adapter::{request_adapter, GpuPowerPreference, DEFAULT_POWER_PREFERENCE};
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -279,6 +281,7 @@ pub struct AwsmRendererWebGpuBuilder {
     canvas: CanvasKind,
     configuration: Option<CanvasConfiguration>,
     adapter: Option<web_sys::GpuAdapter>,
+    power_preference: GpuPowerPreference,
     device: Option<web_sys::GpuDevice>,
     device_req_limits: Option<DeviceRequestLimits>,
 }
@@ -291,6 +294,7 @@ impl AwsmRendererWebGpuBuilder {
             canvas: CanvasKind::Html(canvas),
             configuration: None,
             adapter: None,
+            power_preference: DEFAULT_POWER_PREFERENCE,
             device: None,
             device_req_limits: None,
         }
@@ -307,6 +311,7 @@ impl AwsmRendererWebGpuBuilder {
             canvas: CanvasKind::Offscreen(canvas),
             configuration: None,
             adapter: None,
+            power_preference: DEFAULT_POWER_PREFERENCE,
             device: None,
             device_req_limits: None,
         }
@@ -321,6 +326,13 @@ impl AwsmRendererWebGpuBuilder {
     /// Sets a pre-selected adapter.
     pub fn with_adapter(mut self, adapter: web_sys::GpuAdapter) -> Self {
         self.adapter = Some(adapter);
+        self
+    }
+
+    /// Which GPU to ask for when no adapter is given
+    /// ([`DEFAULT_POWER_PREFERENCE`], the high-performance one, unless set).
+    pub fn with_power_preference(mut self, power_preference: GpuPowerPreference) -> Self {
+        self.power_preference = power_preference;
         self
     }
 
@@ -342,25 +354,24 @@ impl AwsmRendererWebGpuBuilder {
 
         let context: web_sys::GpuCanvasContext = self.canvas.get_webgpu_context()?;
 
-        let mut adapter: web_sys::GpuAdapter = match self.adapter {
+        // A supplied adapter that is JS null is treated as none (requested).
+        let supplied = self
+            .adapter
+            .filter(|adapter| !adapter.is_null() && !adapter.is_undefined());
+        let adapter: web_sys::GpuAdapter = match supplied {
             Some(adapter) => adapter,
-            None => JsFuture::from(self.gpu.request_adapter())
-                .await
-                .map_err(AwsmCoreError::gpu_adapter)?
-                .unchecked_into(),
-        };
-
-        if adapter.is_null() || adapter.is_undefined() {
-            // try one more time... maybe necessary for "lost context" scenarios?
-            adapter = JsFuture::from(self.gpu.request_adapter())
-                .await
-                .map_err(AwsmCoreError::gpu_adapter)?
-                .unchecked_into();
-
-            if adapter.is_null() || adapter.is_undefined() {
-                return Err(AwsmCoreError::GpuAdapter("is null".to_string()));
+            None => {
+                let request = || request_adapter(&self.gpu, self.power_preference);
+                match request().await.map_err(AwsmCoreError::gpu_adapter)? {
+                    Some(adapter) => adapter,
+                    // try one more time... maybe necessary for "lost context" scenarios?
+                    None => request()
+                        .await
+                        .map_err(AwsmCoreError::gpu_adapter)?
+                        .ok_or_else(|| AwsmCoreError::GpuAdapter("is null".to_string()))?,
+                }
             }
-        }
+        };
 
         let device: web_sys::GpuDevice = match self.device {
             Some(device) => device,

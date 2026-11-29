@@ -1,5 +1,25 @@
 # Release notes 0.46
 
+## 0.46.1
+
+- **The renderer asks for the high-performance GPU.** Every adapter request
+  (the device the renderer builds, `Compatibility::check`, and
+  `awsm_renderer::core::adapter::request_adapter` for an app's own probe)
+  passes `powerPreference: "high-performance"` by default
+  (`adapter::DEFAULT_POWER_PREFERENCE`). On a machine with an integrated
+  and a discrete GPU, that is the discrete one, which a game wants. It is
+  a hint, and browsers may ignore it: Chrome on Windows does today
+  (chromium:329211593), where the discrete GPU takes Chrome's
+  `#force-high-performance-gpu` flag or Windows' per-app graphics setting.
+  On a dual-GPU laptop that honours it, the discrete GPU now wakes for the
+  renderer, with the battery and heat that cost.
+  `AwsmRendererWebGpuBuilder::with_power_preference` picks another (for
+  example `GpuPowerPreference::LowPower` for a tool that should spare the
+  battery). A single-GPU machine (Apple silicon, most desktops, phones) sees
+  no change.
+- `awsm-renderer` builds with its default features off; CI checks every
+  feature combination (#222).
+
 ## 0.46.0
 
 0.46 adds temporal anti-aliasing (TAA) and temporal upscaling. The camera is
