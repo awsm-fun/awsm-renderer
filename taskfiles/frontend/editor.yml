@@ -50,48 +50,18 @@ tasks:
       - cd {{.PATH_CRATE}} && trunk build --release --public-url "/"
       - mkdir -p {{.PATH_DIST}}
       - cp -r {{joinPath .PATH_CRATE "dist"}}/* {{.PATH_DIST}}/
-      - cp {{.PATH_DIST}}/index.html {{.PATH_DIST}}/404.html
 
   deploy:
-    desc: "Build the scene editor and deploy it to Cloudflare Pages (project: awsm-scene-editor → scene.awsm.fun)"
+    desc: "Build the scene editor and deploy it to Cloudflare Workers (awsm-scene-editor → scene.awsm.fun; cloudflare/editor/wrangler.jsonc)"
     deps: ["build"]
     requires:
-      vars:
-        [
-          CLOUDFLARE_DEPLOY_WORKERS_TOKEN,
-          CLOUDFLARE_PAGES_PROJECT_EDITOR,
-          CLOUDFLARE_PAGES_BRANCH,
-        ]
+      vars: [CLOUDFLARE_DEPLOY_WORKERS_TOKEN, CLOUDFLARE_ACCOUNT_ID]
     env:
       CLOUDFLARE_API_TOKEN: "{{.CLOUDFLARE_DEPLOY_WORKERS_TOKEN}}"
     cmds:
-      - task: _cloudflare-ensure-project
-        vars:
-          CLOUDFLARE_PAGES_PROJECT: "{{.CLOUDFLARE_PAGES_PROJECT_EDITOR}}"
-      - >
-        npx wrangler pages deploy "{{.PATH_DIST}}"
-        --project-name="{{.CLOUDFLARE_PAGES_PROJECT_EDITOR}}"
-        --branch "{{.CLOUDFLARE_PAGES_BRANCH}}"
-
-  _cloudflare-ensure-project:
-    desc: "Ensure the editor Cloudflare Pages project exists"
-    internal: true
-    requires:
-      vars: [CLOUDFLARE_DEPLOY_WORKERS_TOKEN, CLOUDFLARE_PAGES_PROJECT, CLOUDFLARE_PAGES_BRANCH]
-    env:
-      CLOUDFLARE_API_TOKEN: "{{.CLOUDFLARE_DEPLOY_WORKERS_TOKEN}}"
-    cmds:
-      - |
-        set -euo pipefail
-        PROJECT="{{.CLOUDFLARE_PAGES_PROJECT}}"
-        if npx wrangler pages project list --json | jq -e --arg project "$PROJECT" '.[] | select(."Project Name" == $project)' >/dev/null; then
-          echo "Cloudflare Pages project exists: $PROJECT"
-        else
-          # --force: a plain Pages project. Without it, wrangler 4.16x hands
-          # creation to the newer Workers-based Pages, which fails without a
-          # Workers config. Later commands need no --force.
-          npx wrangler pages project create "$PROJECT" --production-branch "{{.CLOUDFLARE_PAGES_BRANCH}}" --force
-        fi
+      # A Workers static-assets site: name, assets, routing and the custom
+      # domain are all in the config.
+      - npx wrangler deploy -c "{{.PATH_CLOUDFLARE_EDITOR}}/wrangler.jsonc"
 
   clean:
     desc: "editor: remove dist + .build-artifacts output"

@@ -1,5 +1,16 @@
 {
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // scene.awsm.fun, the scene editor: a Workers static-assets site (no script). `task deploy` runs
+  // `wrangler deploy -c` with this file.
   "name": "awsm-scene-editor",
-  "pages_build_output_dir": "../../.build-artifacts/editor",
-  "compatibility_date": "2026-06-09"
+  "compatibility_date": "2026-11-20",
+  "assets": {
+    "directory": "../../.build-artifacts/editor",
+    // A single-page app: a path with no file gets index.html, status 200.
+    "not_found_handling": "single-page-application"
+  },
+  // Attached on every deploy (and created in a fresh account): no dashboard step.
+  "routes": [{ "pattern": "scene.awsm.fun", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false
 }
