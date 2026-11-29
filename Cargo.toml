@@ -322,6 +322,8 @@ features = [
     "CssStyleDeclaration",
     "Gpu",
     "GpuAdapter",
+    "GpuPowerPreference",
+    "GpuRequestAdapterOptions",
     "GpuDevice",
     "GpuCanvasContext",
     "GpuTextureFormat",
