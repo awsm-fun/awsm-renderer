@@ -14,12 +14,17 @@ while (( $# )); do
   encs+=$1; shift
 done
 if [[ $target == <-> ]]; then pid=$target; else
-  pid=$(for p in $(pgrep -f "type=gpu-process"); do pp=$(ps -o ppid= -p $p | tr -d ' '); ps -o args= -p $pp | grep -q -- "$target" && echo $p; done | head -1)
+  pids=($(for p in $(pgrep -f "type=gpu-process"); do pp=$(ps -o ppid= -p $p | tr -d ' '); ps -o args= -p $pp | grep -q -- "$target" && echo $p; done))
+  if (( ${#pids} > 1 )); then
+    # Another session's browser would be traced (and shares the GPU): pick one.
+    echo "several Chrome GPU processes match '$target': ${pids[*]} — pass the PID"; exit 1
+  fi
+  pid=${pids[1]}
 fi
 rm -rf $name.trace
 xcrun xctrace record --template 'Metal System Trace' --instrument 'Metal GPU Counters' --attach $pid --time-limit 1s --output $name.trace >/dev/null 2>&1
 for t in metal-gpu-intervals gpu-counter-info gpu-counter-value; do
   xcrun xctrace export --input $name.trace --xpath "/trace-toc/run[@number=\"1\"]/data/table[@schema=\"$t\"]" > ${name}_$t.xml 2>/dev/null
 done
-python3 -I $here/xcount.py ${name}_metal-gpu-intervals.xml ${name}_gpu-counter-info.xml ${name}_gpu-counter-value.xml $encs
+python3 -I -B $here/xcount.py ${name}_metal-gpu-intervals.xml ${name}_gpu-counter-info.xml ${name}_gpu-counter-value.xml $encs
 rm -f ${name}_gpu-counter-value.xml

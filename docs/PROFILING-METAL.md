@@ -40,11 +40,24 @@ tools/metal-trace/counters.sh <name> <encoder-index:label>... [-- gpu-pid | prof
     and buffer limiters, TLB miss rate, and read/write bandwidth.
 - **`xtimeline.py`** prints counters over time inside one encoder window. Use it
   to tell a uniformly slow kernel from a few slow dispatches.
+- **`xtotal.py <trace.xml>...`** compares whole-frame GPU time across captures.
+  - Use it when frames do not share one encoder sequence. Dawn splits a frame
+    into a varying number of command buffers, so `trace.sh`'s per-encoder table
+    covers only the most common shape.
+  - Compare the median and p25 columns.
 
 **Pick the right GPU process.** By default the scripts trace the Chrome GPU
 process whose parent was launched by Puppeteer or DevTools-MCP (profile
-substring `puppeteer`), so a personal browser is never traced. Close other
-WebGPU tabs in that browser: they share the GPU and the encoder list.
+substring `puppeteer`), so a personal browser is never traced.
+- Another agent session's DevTools-MCP browser matches the same way. When more
+  than one process matches, the scripts stop and list them; pass the PID.
+  - To find yours, walk up from your shell to the `claude` process, then down
+    to its `chrome-devtools-mcp` and its Chrome.
+- Anything else drawing on the GPU, another session's game included, slows
+  every pass of yours. Check `pgrep -f type=gpu-process` before trusting
+  absolute numbers.
+- Close other WebGPU tabs in the traced browser: they share the GPU and the
+  encoder list.
 
 ## Taking a measurement you can trust
 
@@ -101,7 +114,7 @@ frozen gameplay frame of Dreidel Derby, using p10 GPU time.
 | SSR | 1.87 | Memory-bound |
 | Geometry | about 1.05 | |
 | Shadow denoise blur (H+V) | 1.0 | |
-| Depth of field (f/64, during play) | 0.70 | Prepare plus a full-resolution copy; the gather does nothing visible |
+| Depth of field (f/64, during play) | about 0.2 | Measured by switching it off (`?dev&hide=dof`). It was first put at 0.7 ms by mapping encoders by order, which was wrong. |
 | Opaque clear (blit) | 0.55 | |
 | Material classify | 0.23 | Not 3 ms: an earlier mapping mistake |
 | Light culling | about 0.5 | |
@@ -124,6 +137,16 @@ Frame total on the same frozen frame went from **22.45 to 20.37 ms** (p10
 - **No opaque clear when every pixel is written (about −0.5 ms).**
   - The condition: no HUD this frame, no MSAA, the skybox bucket built, and
     every visible opaque mesh's material bucket built.
+- **Spot lights culled by their cone, not only their range sphere (−0.65 ms
+  here, with 4 spots).**
+  - Light culling (stage B) drops a spot from a froxel when four bounding
+    spheres of the froxel's depth sub-slabs all miss the outer cone. The
+    bound is padded so it never drops a lit point.
+  - `spot_falloff` is exactly 0 outside the outer cone, so surface shading is
+    identical.
+  - Volumetrics now look the list up at the jittered sample's depth, not the
+    slice centre. A cone-culled spot would otherwise vanish from beams at
+    slice edges.
 - **TAA resolve in two phases (3.78 to 3.30 ms; occupancy 12% to 17%).**
   - Depth picks and disocclusion tests run first; the colour statistics,
     history fetch and clip run after them. About 30 floats of colour state are
@@ -139,6 +162,17 @@ Frame total on the same frozen frame went from **22.45 to 20.37 ms** (p10
     evaluation, not the light loop.
 
 ### Tried and dropped (no gain)
+
+- **Skipping depth of field on frames where no circle of confusion is wider
+  than a pixel.** The skip worked, but saved about 0.1 ms, while the
+  nearest-depth measurement it needed cost about 0.07 ms in the TAA resolve.
+  - A CPU bound from mesh AABBs never fires indoors: a room's AABB encloses
+    the camera, so the nearest depth is the near plane.
+  - A GPU-measured nearest depth (an atomic in the TAA resolve, a readback
+    ring of 6, at most 10 frames stale) did fire on every frame of a still
+    scene.
+  - Worth revisiting only where depth of field is expensive: shallow focus or
+    a large gather.
 
 - Classify: guarded `atomicOr`, dropping the zeroing barrier, pointer access to
   the mesh meta. Classify was not the slow pass.
@@ -167,11 +201,15 @@ Frame total on the same frozen frame went from **22.45 to 20.37 ms** (p10
   half-resolution shadow mask with a depth-aware upsample (the denoise blur
   already exists), or a min-depth mip for the blocker search. Both change
   output slightly.
-- **Depth of field at large f-stops (about 0.7 ms):** skip prepare and gather
-  when the frame's largest circle of confusion is under 0.56 px. Needs a GPU
-  readback of the maximum, so there is 1–2 frames of lag.
+- **The unlabeled 0.7 ms compute encoder** between the transparent pass and
+  the TAA resolve is not depth of field (it stays with DoF off). Identify it by
+  stubbing passes.
 - **Denoise H+V in one dispatch (about 0.3 ms):** blocked by
   read-write-same-texture rules unless readers move to the temporary target.
 - **Scene data, not renderer:** light ranges far larger than the room (8–45 m
-  for a tabletop) put about 14 of 15 lights on every pixel. The light loop is
-  about 3 ms of the opaque pass.
+  for a tabletop) put most of the lights on every pixel.
+  - Hiding 13 of 15 lit lights saved 2.75 ms (2.2 ms of it in the opaque
+    pass), about 0.17 ms per light.
+  - Dreidel Derby merged three neighbouring candle lights into one, keeping the
+    summed flicker, and removed three background lights that nothing showed:
+    about −0.9 ms.
