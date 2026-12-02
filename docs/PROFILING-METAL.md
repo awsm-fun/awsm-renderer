@@ -46,6 +46,11 @@ tools/metal-trace/counters.sh <name> <encoder-index:label>... [-- gpu-pid | prof
     covers only the most common shape.
   - Compare the median and p25 columns.
 
+**A trace holds every process's GPU work.** `--attach` only chooses what
+the run is named after: WindowServer, the terminal and other browsers are in
+the same table. The scripts keep only the traced PID's rows (`xtotal.py`:
+`PID=<pid>`).
+
 **Pick the right GPU process.** By default the scripts trace the Chrome GPU
 process whose parent was launched by Puppeteer or DevTools-MCP (profile
 substring `puppeteer`), so a personal browser is never traced.
@@ -161,7 +166,36 @@ Frame total on the same frozen frame went from **22.45 to 20.37 ms** (p10
   - Occupancy stayed at 17%: the kernel's register peak is in material
     evaluation, not the light loop.
 
+- **Half-resolution shadow mask (`[shadows] mask_resolution = "half"`,
+  opt-in).** Material prep went from 5.50 to 3.28 ms with contact shadows
+  on (one PCSS spot, 24-step SSCS). The upsample is depth-, normal-, mesh- and
+  froxel-guarded, and falls back to full resolution where no sample matches,
+  so edges keep their shadows. No visible difference on the game's close-ups.
+- **Fix: the player scene loader applies `[shadows]`.** It never did, so
+  every player-loaded scene ran on the default shadow settings, which turn
+  contact shadows off. Dreidel Derby's authored contact shadows cost 2.5 ms at
+  full resolution, or about 0.3 ms at half.
+
 ### Tried and dropped (no gain)
+
+- **Splitting the opaque kernel into material evaluation and lighting.**
+  - Pass A wrote a 16-byte surface record plus radiance after IBL; pass B was
+    one lighting dispatch for every split pixel. Materials with clearcoat,
+    sheen, anisotropy or diffuse transmission stayed fused.
+  - Sponza, 1305×860, all benchmark lights on every pixel:
+
+    | Lights | Fused (ms) | Split (ms) |
+    |---|---|---|
+    | 0 | 3.88 | 3.83 |
+    | 16 | 7.43 | 6.28 |
+    | 64 | 9.43 | 8.14 |
+
+  - Dreidel Derby (3024×1720, about 10 lights per pixel, 2 of 9 buckets
+    eligible): fused 19.88 ms, split 20.21 ms. Pass A plus pass B was
+    6.40 + 0.80 ms against 6.93 ms fused.
+  - It helps only with many lights per pixel on plain PBR, and then by about
+    15%, so not worth a second shading path. The register peak is in material
+    evaluation, which the split does not shorten.
 
 - **Skipping depth of field on frames where no circle of confusion is wider
   than a pixel.** The skip worked, but saved about 0.1 ms, while the
@@ -191,12 +225,10 @@ Frame total on the same frozen frame went from **22.45 to 20.37 ms** (p10
 ### Open, ranked
 
 - **Opaque kernel occupancy (7.7 ms, 17%).** The register peak is material
-  evaluation.
+  evaluation. A material/lighting split was measured and dropped (see above).
   - `PbrMaterial` unpacks every `TextureInfo` to about 12 scalars up front.
     Loading each at its sample is the next exact step. It is shared with the
     transparent pass's material code, so the change touches both.
-  - The structural fix is splitting the kernel: material evaluation writes a
-    compact surface G-buffer, then a lighting pass reads it.
 - **PCSS in prep (about 2.2 ms):** a quality/performance trade-off. A
   half-resolution shadow mask with a depth-aware upsample (the denoise blur
   already exists), or a min-depth mip for the blocker search. Both change
