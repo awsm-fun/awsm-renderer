@@ -718,7 +718,10 @@ pub struct RenderTexturesInner {
     pub opaque_to_transparent_blit_bind_group_msaa_4: web_sys::GpuBindGroup,
     pub opaque_to_transparent_blit_bind_group_no_anti_alias: web_sys::GpuBindGroup,
 
-    pub transparent: web_sys::GpuTexture,
+    /// `None` when the world transparent pass draws straight into
+    /// `composite` (no MSAA, no decals): `transparent_view` is then
+    /// composite's view.
+    pub transparent: Option<web_sys::GpuTexture>,
     pub transparent_view: web_sys::GpuTextureView,
 
     /// Single-sample storage target used as the decal compute's output
@@ -1061,9 +1064,18 @@ impl RenderTexturesInner {
             )
             .map_err(AwsmRenderTextureError::CreateTexture)?;
 
+        // Without MSAA (and without decals) the world transparent pass draws
+        // straight into `composite`: a separate target only added a
+        // full-screen blit (transparent → composite) after it, with nothing
+        // else between. Everything after reads `composite` either way.
+        let transparent_is_composite =
+            anti_aliasing.msaa_sample_count.is_none() && !features.decals;
+
         // maybe multisampled, but a bit differnt since we need to resolve it later
         // and it has copy_dst
-        let transparent = {
+        let transparent = if transparent_is_composite {
+            None
+        } else {
             // The decal compute pass writes overlaid pixels into this
             // texture after the opaque→transparent blit has primed it
             // with the opaque shading result; it needs
@@ -1089,8 +1101,10 @@ impl RenderTexturesInner {
                 descriptor = descriptor.with_sample_count(sample_count);
             }
 
-            gpu.create_texture(&descriptor.into())
-                .map_err(AwsmRenderTextureError::CreateTexture)?
+            Some(
+                gpu.create_texture(&descriptor.into())
+                    .map_err(AwsmRenderTextureError::CreateTexture)?,
+            )
         };
 
         // Single-sample storage-write target the decal compute uses
@@ -1604,10 +1618,6 @@ impl RenderTexturesInner {
             None => None,
         };
 
-        let transparent_view = transparent.create_view().map_err(|e| {
-            AwsmRenderTextureError::CreateTextureView(format!("transparent: {e:?}"))
-        })?;
-
         let depth_view = depth
             .create_view()
             .map_err(|e| AwsmRenderTextureError::CreateTextureView(format!("depth: {e:?}")))?;
@@ -1635,6 +1645,13 @@ impl RenderTexturesInner {
         let composite_view = composite
             .create_view()
             .map_err(|e| AwsmRenderTextureError::CreateTextureView(format!("composite: {e:?}")))?;
+
+        let transparent_view = match transparent.as_ref() {
+            Some(tex) => tex.create_view().map_err(|e| {
+                AwsmRenderTextureError::CreateTextureView(format!("transparent: {e:?}"))
+            })?,
+            None => composite_view.clone(),
+        };
 
         let effects_view = effects
             .create_view()
@@ -1689,7 +1706,7 @@ impl RenderTexturesInner {
         );
 
         let transparent_to_composite_blit_bind_group_no_anti_alias =
-            if anti_aliasing.msaa_sample_count.is_none() {
+            if anti_aliasing.msaa_sample_count.is_none() && transparent.is_some() {
                 Some(blit_get_bind_group(
                     gpu,
                     transparent_to_composite_blit_pipeline_no_anti_alias,
@@ -1812,7 +1829,9 @@ impl RenderTexturesInner {
             tex.destroy();
         }
         self.opaque.destroy();
-        self.transparent.destroy();
+        if let Some(tex) = self.transparent {
+            tex.destroy();
+        }
         if let Some(tex) = self.decal_color {
             tex.destroy();
         }

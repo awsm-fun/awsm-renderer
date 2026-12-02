@@ -540,6 +540,14 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 {% else %}
+    // The previous probe's sky flag and scene depth, carried forward: the
+    // probe at `s_prev` IS the last iteration's `s_cur` (every path below
+    // that moves on sets `s_prev = s_cur`), so re-reading its depth was the
+    // same 5 loads again, every step. `carry_ok` is false until a probe has
+    // been read (`s_prev` starts at 0, which no probe sits at).
+    var carry_ok = false;
+    var carry_sky = false;
+    var carry_scene_z = 0.0;
     for (var i = 0; i < steps; i = i + 1) {
         {% if debug != 0 %}
         steps_used = f32(i);
@@ -560,6 +568,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (sdepth >= 1.0) {
         {% endif %}
             s_prev = s_cur;
+            carry_ok = true;
+            carry_sky = true;
             // Same phased advance as the miss path below: probe i sits at
             // 1 + stride * (jitter + i - 1), so the deterministic-mirror
             // phase (0.5) and the glossy jitter both apply from probe 1 on.
@@ -574,16 +584,22 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let penetration = ray_z - scene_z;
         // CROSSING acceptance + post-refine validation — same rationale as
         // the Hi-Z arm (see the comment there).
-        let ppix = s0 + dir * s_prev;
-        let pd = textureLoad(depth_tex, vec2<i32>(ppix), 0);
-        {% if reverse_z %}
-        let prev_sky = pd <= 0.0;
-        {% else %}
-        let prev_sky = pd >= 1.0;
-        {% endif %}
+        var prev_sky = carry_sky;
+        var pscene_z = carry_scene_z;
+        if (!carry_ok) {
+            let ppix = s0 + dir * s_prev;
+            let pd = textureLoad(depth_tex, vec2<i32>(ppix), 0);
+            {% if reverse_z %}
+            prev_sky = pd <= 0.0;
+            {% else %}
+            prev_sky = pd >= 1.0;
+            {% endif %}
+            if (!prev_sky) {
+                pscene_z = -view_pos_from_depth(ppix / fdims, scene_depth_at(ppix, fdims), cam).z;
+            }
+        }
         var front_prev = true;
         if (!prev_sky) {
-            let pscene_z = -view_pos_from_depth(ppix / fdims, scene_depth_at(ppix, fdims), cam).z;
             front_prev = ray_z_prev < pscene_z * (1.0 + 1e-4);
         }
         if (front_prev && penetration > 1e-4 * scene_z) {
@@ -621,6 +637,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             // Refined onto a discontinuity (pass-behind): march on past it.
         }
         s_prev = s_cur;
+        carry_ok = true;
+        carry_sky = false;
+        carry_scene_z = scene_z;
         // Phased advance: probe 0 sat at 1 px (contact-first); probe i (>= 1)
         // sits at 1 + stride * (jitter + i - 1). Mirror pixels use the fixed
         // 0.5 phase, glossy pixels the per-pixel (optionally frame-rotated)

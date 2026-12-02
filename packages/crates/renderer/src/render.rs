@@ -2047,7 +2047,9 @@ impl AwsmRenderer {
                 .render(&ctx, renderables.hud, true, true)?;
         }
 
-        // if None, it's handled by MSAA resolve in transparent pass
+        // None: the MSAA resolve in the transparent pass already filled
+        // composite, or (no MSAA, no decals) the transparent passes drew
+        // into composite directly (render_textures.rs, transparent_is_composite).
         if let Some(bind_group) = &ctx
             .render_texture_views
             .transparent_to_composite_blit_bind_group_no_anti_alias
@@ -3063,7 +3065,8 @@ impl<'a> RenderContext<'a> {
     /// to the composite; when nothing draws into it afterwards this frame,
     /// pass `false` and the 4x samples are discarded after the resolve
     /// instead of written back — a full-screen 4x store saved. Ignored
-    /// without MSAA (there the attachment IS the image a later blit reads).
+    /// without MSAA (there the attachment IS the image: composite itself, or
+    /// with decals the `transparent` target a later blit copies to composite).
     ///
     /// `starts_from_opaque` (MSAA 4x only): the opaque image was not blitted
     /// into the colour attachment, so the pass clears it instead of loading it
