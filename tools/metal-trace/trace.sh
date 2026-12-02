@@ -28,4 +28,4 @@ rm -rf $name.trace
 xcrun xctrace record --template 'Metal System Trace' --attach $pid --time-limit ${secs}s --output $name.trace >/dev/null 2>&1
 xcrun xctrace export --input $name.trace --xpath '/trace-toc/run[@number="1"]/data/table[@schema="metal-gpu-intervals"]' > $name.xml 2>/dev/null
 xcrun xctrace export --input $name.trace --xpath '/trace-toc/run[@number="1"]/data/table[@schema="gpu-performance-state-intervals"]' > ${name}_ps.xml 2>/dev/null
-python3 -I -B $here/xavg.py $name.xml ${name}_ps.xml
+python3 -I -B $here/xavg.py $name.xml ${name}_ps.xml $pid

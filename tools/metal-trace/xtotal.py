@@ -4,9 +4,11 @@
 # with 15+ encoders and 10+ ms; compare captures by median and p25.
 import sys, collections, statistics
 sys.path.insert(0, sys.argv[0].rsplit('/', 1)[0])
-from xtrace import load, text
+from xtrace import load, load_pid, text
+import os
+PID = os.environ.get('PID')  # only this process's GPU work (the trace holds every process's)
 for path in sys.argv[1:]:
-    rows=load(path); by=collections.defaultdict(list)
+    rows=load_pid(path, PID); by=collections.defaultdict(list)
     for r in rows:
         if text(r.get('event-depth'))!='0': continue
         cb=text(r.get('cmdbuffer-id'))

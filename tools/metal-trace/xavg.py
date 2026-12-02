@@ -1,7 +1,7 @@
 import sys, collections, statistics
 sys.path.insert(0, sys.argv[0].rsplit('/',1)[0])
-from xtrace import load, text
-rows = load(sys.argv[1])
+from xtrace import load, load_pid, text
+rows = load_pid(sys.argv[1], sys.argv[3] if len(sys.argv) > 3 else None)
 # Frames only while the GPU ran at its Maximum performance state (a capture
 # can catch it clocked down, which inflates every pass).
 maxwin = []

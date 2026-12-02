@@ -1,7 +1,9 @@
 import sys, xml.etree.ElementTree as ET, collections
 def load(path):
     root = ET.parse(path).getroot()
-    ids = {}
+    # Every element with an id, wherever it is nested: refs can point into
+    # another row's sub-elements (a process inside a thread, for one).
+    ids = {el.attrib['id']: el for el in root.iter() if 'id' in el.attrib}
     rows = []
     for node in root.iter('node'):
         schema = node.find('schema')
@@ -16,6 +18,16 @@ def load(path):
                 vals[col] = el
             rows.append(vals)
     return rows
+def pid_of(row):
+    # Metal System Trace records every process's GPU work, whatever the
+    # attached PID: filter rows to one process with this.
+    fmt = text(row.get('process'))
+    if fmt.endswith(')') and '(' in fmt:
+        return fmt.rsplit('(', 1)[1][:-1]
+    return ''
+def load_pid(path, pid):
+    rows = load(path)
+    return [r for r in rows if not pid or pid_of(r) == str(pid)]
 def text(el):
     if el is None: return ''
     return el.attrib.get('fmt', el.text or '')

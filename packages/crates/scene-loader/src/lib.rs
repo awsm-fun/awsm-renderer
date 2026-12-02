@@ -1544,6 +1544,22 @@ async fn load_scene_for_player_inner(
     {
         tracing::warn!("post-processing apply failed, using renderer default: {err}");
     }
+    // ── Shadows: the scene's authored `[shadows]` (contact shadows, atlas and
+    //    point-shadow budgets, the shadow-mask resolution). Before the commit:
+    //    SSCS and the mask resolution select pipeline variants. Settings the
+    //    file does not store (denoise, cascade sizes) keep the renderer's
+    //    current values, so a host's own choice of those survives a load.
+    {
+        let current = renderer.shadows_config().clone();
+        let authored: awsm_renderer::shadows::ShadowsConfig = scene.shadows.clone().into();
+        renderer.set_shadows_config(awsm_renderer::shadows::ShadowsConfig {
+            denoise: current.denoise,
+            denoise_radius: current.denoise_radius,
+            cascade_resolution: current.cascade_resolution,
+            cascade_array_max_layers: current.cascade_array_max_layers,
+            ..authored
+        });
+    }
     // The scene's authored anti-aliasing, before the commit so the matching
     // pipeline variants compile in the same batch. A host that wants its own
     // setting calls `set_anti_aliasing` + `commit_load` after the load.
