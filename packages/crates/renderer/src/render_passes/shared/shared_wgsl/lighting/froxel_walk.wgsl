@@ -16,6 +16,13 @@
 //   A light is a shadow caster iff `light.shadow_index != SHADOW_INDEX_NONE`.
 //   Both passes must apply this exact predicate in this exact order.
 //
+// WHAT A LIST PROMISES: every punctual light that can contribute at a point
+// INSIDE that froxel — nothing about points outside it. The cull drops a light
+// whose range sphere misses the froxel and a spot whose outer cone misses it
+// (light_culling_wgsl/compute.wgsl), so look a list up with the pixel + view
+// depth of the point being lit, and evaluate lights through `light_sample`
+// (which applies the range window and the cone).
+//
 // Per-froxel slice layout (see light_culling_wgsl/bind_groups.wgsl):
 //   stride = cull_params.max_per_froxel_capacity + 1; slot 0 = count (clamp at
 //   read time); slots 1..1+count = light indices.

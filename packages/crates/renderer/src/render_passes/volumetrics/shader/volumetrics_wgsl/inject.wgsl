@@ -61,7 +61,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         //    lookup goes through a view DEPTH, so the volume's uniform slicing
         //    and the culling grid's exponential slicing never have to agree on
         //    an index — only on metres.
-        let view_z = froxel_slice_view_z(f32(gid.z) + 0.5);
+        //
+        //    The depth is the JITTERED sample's, not the slice centre's: the
+        //    cull only promises that a froxel's list holds every light that
+        //    can reach a point INSIDE that froxel (spots are dropped from
+        //    froxels wholly outside their cone), and a volume slice can span
+        //    several culling slices. So the list must come from the culling
+        //    froxel `world_pos` is actually in. X/Y needs nothing: the jitter
+        //    is under half a column, so the sample never leaves this tile.
+        //    (With temporal off the jitter is zero and this is the centre.)
+        let view_z = froxel_slice_view_z(f32(gid.z) + 0.5 + volumetric_params.jitter.z);
         let base = froxel_base_for_pixel(froxel_center_pixel(gid.xy), view_z);
         let count = froxel_light_count(base);
         for (var i = 0u; i < count; i = i + 1u) {

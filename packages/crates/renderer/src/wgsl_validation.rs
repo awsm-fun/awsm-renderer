@@ -3175,6 +3175,248 @@ fn light_culling_shader_validates() {
     }
 }
 
+/// The cull's spot cone test, mirrored on the CPU and brute-forced: whenever
+/// the mirror drops a spot from a froxel, no point of that froxel may get a
+/// non-zero `spot_falloff` from it. This is the claim the cull's lists rest on
+/// (dropping a light must not change a pixel), checked for perspective and
+/// orthographic froxels with the shading-side maths done in world space, as
+/// the shaders do it.
+///
+/// The mirror follows `light_culling_wgsl/compute.wgsl` function for function
+/// (`cone_column`, `cone_column_sphere`, `light_view_cone`,
+/// `spot_cone_misses_sphere`, and the sub-sphere loop in `cs_main`); the
+/// constants are read out of the shader source so they cannot drift.
+#[test]
+fn light_culling_spot_cone_test_is_conservative() {
+    use crate::render_passes::light_culling::buffers::{DEFAULT_SLICE_COUNT, TILE_PIXEL_SIZE};
+    use crate::render_passes::light_culling::shader::cache_key::ShaderCacheKeyLightCulling;
+    use crate::render_passes::light_culling::shader::template::ShaderTemplateLightCulling;
+    use glam::{Mat4, Vec2, Vec3, Vec3Swizzles, Vec4, Vec4Swizzles};
+
+    let src = ShaderTemplateLightCulling::try_from(&ShaderCacheKeyLightCulling {
+        slice_count: DEFAULT_SLICE_COUNT,
+        reverse_z: false,
+    })
+    .and_then(|t| t.into_source())
+    .unwrap();
+    for needle in [
+        "fn spot_cone_misses_sphere(",
+        "fn cone_column(",
+        "fn cone_column_sphere(",
+        "fn light_view_cone(",
+    ] {
+        assert!(src.contains(needle), "cull shader lost `{needle}`");
+    }
+    let constant = |name: &str| -> f32 {
+        let decl = format!("const {name}: ");
+        let at = src
+            .find(&decl)
+            .unwrap_or_else(|| panic!("cull shader lost `{name}`"));
+        let line = src[at..].lines().next().unwrap();
+        let value = line.split('=').nth(1).unwrap().trim();
+        value
+            .trim_end_matches(';')
+            .trim_end_matches('u')
+            .parse()
+            .unwrap_or_else(|e| panic!("{name}: `{value}`: {e}"))
+    };
+    let sub_spheres = constant("CONE_SUB_SPHERES") as u32;
+    let tile_pad = constant("CONE_TILE_PAD_PIXELS");
+    let pad_radius_scale = constant("CONE_PAD_RADIUS_SCALE");
+    let pad_per_distance = constant("CONE_PAD_PER_DISTANCE");
+    let pad_per_world_unit = constant("CONE_PAD_PER_WORLD_UNIT");
+    let pad_abs = constant("CONE_PAD_ABS");
+    let max_outer_cos = constant("CONE_MAX_OUTER_COS");
+
+    // Deterministic uniform [0, 1).
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut rnd = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 40) as f32 / (1u64 << 24) as f32
+    };
+
+    let viewport = Vec2::new(1280.0, 720.0);
+    let (z_near, z_far) = (0.1f32, 200.0f32);
+    let log_far_over_near = (z_far / z_near).ln();
+    let slices = DEFAULT_SLICE_COUNT;
+    let tile = TILE_PIXEL_SIZE as f32;
+
+    let mut culled = 0u32;
+    let mut kept = 0u32;
+    let mut lit_points = 0u32;
+    for case in 0..6000u32 {
+        let is_ortho = case % 4 == 3;
+        let world_offset = if case % 5 == 0 {
+            Vec3::new(900.0, -40.0, 1500.0)
+        } else {
+            Vec3::ZERO
+        };
+        let eye = world_offset + Vec3::new(rnd() - 0.5, rnd() * 0.5 + 0.2, rnd() - 0.5) * 12.0;
+        let target = world_offset + Vec3::new(rnd() - 0.5, 0.0, rnd() - 0.5) * 4.0;
+        let view = Mat4::look_at_rh(eye, target, Vec3::Y);
+        let inv_view = view.inverse();
+        let proj = if is_ortho {
+            Mat4::orthographic_rh(-8.0, 8.0, -4.5, 4.5, z_near, z_far)
+        } else {
+            Mat4::perspective_rh(0.5 + rnd(), viewport.x / viewport.y, z_near, z_far)
+        };
+        let inv_proj = proj.inverse();
+        // `ndc_to_view_pos` (forward-Z: the near plane is NDC z = 0).
+        let ndc_to_view_pos = |ndc: Vec2| -> Vec3 {
+            let v = inv_proj * Vec4::new(ndc.x, ndc.y, 0.0, 1.0);
+            v.xyz() / v.w
+        };
+
+        // A spot somewhere around the scene.
+        let apex = world_offset + Vec3::new(rnd() - 0.5, rnd() * 0.6, rnd() - 0.5) * 16.0;
+        let dir = (Vec3::new(rnd() - 0.5, rnd() - 0.8, rnd() - 0.5)).normalize();
+        let outer_angle = 0.05 + rnd() * 1.5;
+        let inner_angle = outer_angle * rnd() * 0.95;
+        let (inner_cos, outer_cos) = (inner_angle.cos(), outer_angle.cos());
+
+        // `light_view_cone` + the candidate's view-space position.
+        let apex_view = (view * apex.extend(1.0)).xyz();
+        let dir_view = (view * dir.extend(0.0)).xyz();
+        let testable = outer_cos > 0.0
+            && outer_cos < max_outer_cos
+            && inner_cos > outer_cos
+            && dir.length_squared() > 0.25
+            && dir_view.length_squared() > 1e-12;
+        if !testable {
+            continue;
+        }
+        let axis = dir_view * dir_view.length_squared().sqrt().recip();
+
+        // A froxel (never the last slice; never slice 0 under ortho).
+        let tiles = (viewport / tile).ceil();
+        let tile_x = (rnd() * tiles.x).floor().min(tiles.x - 1.0);
+        let tile_y = (rnd() * tiles.y).floor().min(tiles.y - 1.0);
+        let z_slice = ((rnd() * (slices - 1) as f32) as u32).min(slices - 2);
+        if is_ortho && z_slice == 0 {
+            continue;
+        }
+        let z_lo = z_near * (log_far_over_near * z_slice as f32 / slices as f32).exp();
+        let z_hi = z_near * (log_far_over_near * (z_slice + 1) as f32 / slices as f32).exp();
+
+        // `cone_column`.
+        let tile_px_min = Vec2::new(tile_x, tile_y) * tile;
+        let tile_px_max = (tile_px_min + Vec2::splat(tile)).min(viewport);
+        let px_min = tile_px_min - Vec2::splat(tile_pad);
+        let px_max = tile_px_max + Vec2::splat(tile_pad);
+        let ndc_x = [
+            px_min.x / viewport.x * 2.0 - 1.0,
+            px_max.x / viewport.x * 2.0 - 1.0,
+        ];
+        let ndc_y = [
+            1.0 - px_max.y / viewport.y * 2.0,
+            1.0 - px_min.y / viewport.y * 2.0,
+        ];
+        let (mut lo, mut hi) = (Vec2::splat(3.0e38), Vec2::splat(-3.0e38));
+        for c in 0..4usize {
+            let near_pos = ndc_to_view_pos(Vec2::new(ndc_x[c & 1], ndc_y[c >> 1]));
+            let xy = if is_ortho {
+                near_pos.xy()
+            } else {
+                near_pos.xy() / -near_pos.z
+            };
+            lo = lo.min(xy);
+            hi = hi.max(xy);
+        }
+        let (base_lo, base_hi, slope_lo, slope_hi) = if is_ortho {
+            (lo, hi, Vec2::ZERO, Vec2::ZERO)
+        } else {
+            (Vec2::ZERO, Vec2::ZERO, lo, hi)
+        };
+
+        // The sub-sphere loop of `cs_main`.
+        let cone_z_lo = if z_slice == 0 { 0.0 } else { z_lo };
+        let world_pad = pad_per_world_unit * eye.length() + pad_abs;
+        let light_pad = pad_per_distance * apex_view.length();
+        let sin_a = (1.0 - outer_cos * outer_cos).max(0.0).sqrt();
+        let mut misses_all = true;
+        for k in 0..sub_spheres {
+            let n = sub_spheres as f32;
+            let mix = |t: f32| cone_z_lo + (z_hi - cone_z_lo) * t;
+            let z_a = mix((k as f32 - 0.01).max(0.0) / n);
+            let z_b = mix((k as f32 + 1.01).min(n) / n);
+            // `cone_column_sphere`.
+            let xy_lo = base_lo + (slope_lo * z_a).min(slope_lo * z_b);
+            let xy_hi = base_hi + (slope_hi * z_a).max(slope_hi * z_b);
+            let (lo3, hi3) = (xy_lo.extend(-z_b), xy_hi.extend(-z_a));
+            let center = (lo3 + hi3) * 0.5;
+            let radius = (hi3 - lo3).length() * 0.5 * pad_radius_scale
+                + pad_per_distance * center.length()
+                + world_pad
+                + light_pad;
+            // `spot_cone_misses_sphere`.
+            let v = center - apex_view;
+            let along = v.dot(axis);
+            let perp = (v - axis * along).length();
+            let lateral = outer_cos * perp - sin_a * along;
+            misses_all = misses_all && (lateral > radius || along < -radius);
+        }
+
+        // Points of the froxel as a consumer would see them: a pixel of the
+        // tile (up to half a pixel off, as under TAA jitter), a depth of the
+        // slice, unprojected to world space; then `light_sample`'s spot term.
+        let mut any_lit = false;
+        for i in 0..96u32 {
+            // Corners and faces first, then the interior.
+            let pick = |r: f32| if i < 32 { r.round() } else { r };
+            let px = Vec2::new(
+                tile_px_min.x + pick(rnd()) * (tile_px_max.x - tile_px_min.x),
+                tile_px_min.y + pick(rnd()) * (tile_px_max.y - tile_px_min.y),
+            ) + Vec2::new(rnd() - 0.5, rnd() - 0.5);
+            let slice_lo = if z_slice == 0 && !is_ortho {
+                0.02
+            } else {
+                z_lo
+            };
+            let z = slice_lo + pick(rnd()) * (z_hi - slice_lo);
+            let ndc = Vec2::new(px.x / viewport.x * 2.0 - 1.0, 1.0 - px.y / viewport.y * 2.0);
+            let near_pos = ndc_to_view_pos(ndc);
+            let view_pos: Vec3 = if is_ortho {
+                near_pos.xy().extend(-z)
+            } else {
+                near_pos * (z / -near_pos.z)
+            };
+            let world_pos = (inv_view * view_pos.extend(1.0)).xyz();
+
+            let surface_to_light = apex - world_pos;
+            let dist = surface_to_light.length();
+            let light_dir = surface_to_light / dist.max(1e-6);
+            let cos_l = light_dir.dot(-dir);
+            let smoothed = ((cos_l - outer_cos) / (inner_cos - outer_cos)).clamp(0.0, 1.0);
+            let falloff = smoothed * smoothed;
+            if falloff != 0.0 {
+                any_lit = true;
+                assert!(
+                    !misses_all,
+                    "case {case}: spot culled from a froxel it lights \
+                     (falloff {falloff} at {world_pos:?}; ortho {is_ortho}, tile \
+                     ({tile_x}, {tile_y}), slice {z_slice}, apex {apex:?}, dir {dir:?}, \
+                     outer {outer_angle})"
+                );
+            }
+        }
+        if misses_all {
+            culled += 1;
+        } else {
+            kept += 1;
+        }
+        if any_lit {
+            lit_points += 1;
+        }
+    }
+    // Not vacuous: plenty of froxels on both sides, and the test must not
+    // have degenerated into keeping everything.
+    assert!(culled > 500, "only {culled} froxels culled");
+    assert!(lit_points > 200, "only {lit_points} lit froxels sampled");
+    assert!(kept >= lit_points);
+}
+
 /// The functions of `source` that `return` from inside a `switch`.
 fn returns_inside_switch(source: &str) -> Vec<String> {
     // Comments and template tags are not code (and tags hold braces).
