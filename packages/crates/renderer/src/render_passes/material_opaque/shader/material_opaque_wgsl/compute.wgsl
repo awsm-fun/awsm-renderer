@@ -82,7 +82,6 @@ fn cs_opaque(
     let material_meta_offset = join32(visibility_data_info.z, visibility_data_info.w);
 
 
-    let camera = camera_from_raw(camera_raw);
     let frame_globals = frame_globals_from_raw(frame_globals_raw);
 
 
@@ -224,7 +223,7 @@ fn cs_opaque(
                     uv_sets_index,
                     bary_derivs,
                     world_normal,
-                    camera.view,
+                    camera_raw.view,
                 );
             {% when MipmapMode::None %}
                 let unlit_color = compute_unlit_material_color(
@@ -259,7 +258,6 @@ fn cs_opaque(
             {% when MipmapMode::Gradient %}
                 let bary_derivs = textureLoad(barycentric_derivatives_tex, coords, 0);
                 let material_color = compute_material_color(
-                    camera,
                     triangle_indices,
                     attribute_data_offset,
                     triangle_index,
@@ -274,7 +272,6 @@ fn cs_opaque(
                 );
             {% when MipmapMode::None %}
                 let material_color = compute_material_color(
-                    camera,
                     triangle_indices,
                     attribute_data_offset,
                     triangle_index,
@@ -294,6 +291,25 @@ fn cs_opaque(
             return;
         }
 
+        // Alpha and the SSR descriptor are taken before lighting, not after
+        // it: they are the only readers of material_color and pbr_material
+        // past this point, and reading them here lets both structs go dead
+        // before the light loop, where every live value costs occupancy.
+        base_alpha = material_color.base.a;
+        {% if write_ssr_descriptor %}
+        // M2a/M2b: PBR opts into SSR by writing its fresnel-weighted
+        // reflectivity (Schlick at the geometry n·v — the same normal/view
+        // the trace reconstructs — times ssr_mask; see ssr_pbr_descriptor).
+        let ssr_desc = ssr_pbr_descriptor(
+            material_color.base.rgb,
+            material_color.metallic_roughness.x,
+            material_color.metallic_roughness.y,
+            pbr_material.ssr_mask,
+            saturate(dot(world_normal, standard_coordinates.surface_to_camera)),
+        );
+        ssr_reflectivity = ssr_desc.rgb;
+        ssr_spread = ssr_desc.a;
+        {% endif %}
         {% if use_froxel_lights %}
             // Unified froxel path: every opaque mesh shades punctual
             // lights from its per-pixel froxel light list (the GPU light
@@ -317,21 +333,6 @@ fn cs_opaque(
                 lights_info,
                 (material_mesh_meta.receive_shadows & material_mesh_meta.shadow_receiver_gate),
             );
-        {% endif %}
-        base_alpha = material_color.base.a;
-        {% if write_ssr_descriptor %}
-        // M2a/M2b: PBR opts into SSR by writing its fresnel-weighted
-        // reflectivity (Schlick at the geometry n·v — the same normal/view
-        // the trace reconstructs — times ssr_mask; see ssr_pbr_descriptor).
-        let ssr_desc = ssr_pbr_descriptor(
-            material_color.base.rgb,
-            material_color.metallic_roughness.x,
-            material_color.metallic_roughness.y,
-            pbr_material.ssr_mask,
-            saturate(dot(world_normal, standard_coordinates.surface_to_camera)),
-        );
-        ssr_reflectivity = ssr_desc.rgb;
-        ssr_spread = ssr_desc.a;
         {% endif %}
     {% else if base == ShadingBase::Flipbook %}
         // FlipBook: grid-uniform sprite-sheet, sampled per
@@ -566,7 +567,6 @@ struct ShadeSampleOut {
 fn shade_sample(
     coords: vec2<i32>,
     sample_index: u32,
-    camera: Camera,
     screen_dims: vec2<u32>,
     screen_dims_f32: vec2<f32>,
     {% if inc.light_access %}
@@ -650,7 +650,7 @@ fn shade_sample(
                     sample_uv_sets_idx,
                     textures.bary_derivs,
                     sample_normal,
-                    camera.view,
+                    camera_raw.view,
                 );
             {% when MipmapMode::None %}
                 let unlit_color = compute_unlit_material_color(
@@ -679,7 +679,6 @@ fn shade_sample(
         {% match mipmap %}
             {% when MipmapMode::Gradient %}
                 let material_color = compute_material_color(
-                    camera,
                     sample_tri_indices,
                     sample_data_off,
                     tri_id,
@@ -694,7 +693,6 @@ fn shade_sample(
                 );
             {% when MipmapMode::None %}
                 let material_color = compute_material_color(
-                    camera,
                     sample_tri_indices,
                     sample_data_off,
                     tri_id,
@@ -706,6 +704,22 @@ fn shade_sample(
                     sample_tbn,
                 );
         {% endmatch %}
+        // Alpha and the SSR descriptor before lighting (see cs_opaque).
+        base_alpha = material_color.base.a;
+        {% if write_ssr_descriptor %}
+        // M2a/M2b: PBR opts into SSR by writing its fresnel-weighted
+        // reflectivity (Schlick at this SAMPLE's geometry n·v times ssr_mask;
+        // see ssr_pbr_descriptor).
+        let ssr_desc = ssr_pbr_descriptor(
+            material_color.base.rgb,
+            material_color.metallic_roughness.x,
+            material_color.metallic_roughness.y,
+            pbr_material.ssr_mask,
+            saturate(dot(sample_normal, standard_coordinates.surface_to_camera)),
+        );
+        ssr_reflectivity = ssr_desc.rgb;
+        ssr_spread = ssr_desc.a;
+        {% endif %}
         {% if use_froxel_lights %}
             // Unified froxel path (mirrors the main compute pass): every
             // edge sample shades punctual lights from its per-pixel froxel
@@ -726,21 +740,6 @@ fn shade_sample(
                 lights_info,
                 (sample_mesh_meta.receive_shadows & sample_mesh_meta.shadow_receiver_gate),
             );
-        {% endif %}
-        base_alpha = material_color.base.a;
-        {% if write_ssr_descriptor %}
-        // M2a/M2b: PBR opts into SSR by writing its fresnel-weighted
-        // reflectivity (Schlick at this SAMPLE's geometry n·v times ssr_mask;
-        // see ssr_pbr_descriptor).
-        let ssr_desc = ssr_pbr_descriptor(
-            material_color.base.rgb,
-            material_color.metallic_roughness.x,
-            material_color.metallic_roughness.y,
-            pbr_material.ssr_mask,
-            saturate(dot(sample_normal, standard_coordinates.surface_to_camera)),
-        );
-        ssr_reflectivity = ssr_desc.rgb;
-        ssr_spread = ssr_desc.a;
         {% endif %}
     {% else if base == ShadingBase::Flipbook %}
         let flipbook_material = flipbook_get_material(sample_mat_offset);
@@ -909,7 +908,6 @@ fn cs_shade(
         let triangle_index = join32(visibility_data_info.x, visibility_data_info.y);
         let material_meta_offset = join32(visibility_data_info.z, visibility_data_info.w);
 
-        let camera = camera_from_raw(camera_raw);
         let frame_globals = frame_globals_from_raw(frame_globals_raw);
 
         // Sample-0 skybox, whether the whole pixel or a silhouette — skybox
@@ -983,7 +981,7 @@ fn cs_shade(
                         uv_sets_index,
                         bary_derivs,
                         world_normal,
-                        camera.view,
+                        camera_raw.view,
                     );
                 {% when MipmapMode::None %}
                     let unlit_color = compute_unlit_material_color(
@@ -1014,7 +1012,6 @@ fn cs_shade(
                 {% when MipmapMode::Gradient %}
                     let bary_derivs = textureLoad(barycentric_derivatives_tex, coords, 0);
                     let material_color = compute_material_color(
-                        camera,
                         triangle_indices,
                         attribute_data_offset,
                         triangle_index,
@@ -1029,7 +1026,6 @@ fn cs_shade(
                     );
                 {% when MipmapMode::None %}
                     let material_color = compute_material_color(
-                        camera,
                         triangle_indices,
                         attribute_data_offset,
                         triangle_index,
@@ -1049,6 +1045,20 @@ fn cs_shade(
                 return;
             }
 
+            // Alpha and the SSR descriptor before lighting (see cs_opaque).
+            base_alpha = material_color.base.a;
+            {% if write_ssr_descriptor %}
+            // M2a: PBR opts into SSR (interior arm). See ssr_pbr_descriptor.
+            let ssr_desc = ssr_pbr_descriptor(
+                material_color.base.rgb,
+                material_color.metallic_roughness.x,
+                material_color.metallic_roughness.y,
+                pbr_material.ssr_mask,
+                saturate(dot(world_normal, standard_coordinates.surface_to_camera)),
+            );
+            ssr_reflectivity = ssr_desc.rgb;
+            ssr_spread = ssr_desc.a;
+            {% endif %}
             {% if use_froxel_lights %}
                 color = apply_lighting_per_froxel(
                     material_color,
@@ -1066,19 +1076,6 @@ fn cs_shade(
                     lights_info,
                     (material_mesh_meta.receive_shadows & material_mesh_meta.shadow_receiver_gate),
                 );
-            {% endif %}
-            base_alpha = material_color.base.a;
-            {% if write_ssr_descriptor %}
-            // M2a: PBR opts into SSR (interior arm). See ssr_pbr_descriptor.
-            let ssr_desc = ssr_pbr_descriptor(
-                material_color.base.rgb,
-                material_color.metallic_roughness.x,
-                material_color.metallic_roughness.y,
-                pbr_material.ssr_mask,
-                saturate(dot(world_normal, standard_coordinates.surface_to_camera)),
-            );
-            ssr_reflectivity = ssr_desc.rgb;
-            ssr_spread = ssr_desc.a;
             {% endif %}
         {% else if base == ShadingBase::Flipbook %}
             let flipbook_material = flipbook_get_material(material_offset);
@@ -1326,7 +1323,6 @@ fn cs_shade_edge(
     // ── 2. Shade the queue, every lane working ───────────────────────
     let queued = atomicLoad(&edge_queued);
     if (lane < queued) {
-        let edge_camera = camera_from_raw(camera_raw);
         let edge_screen_dims_u = textureDimensions(visibility_data_tex);
         let edge_screen_dims = vec2<u32>(edge_screen_dims_u.x, edge_screen_dims_u.y);
         let edge_screen_dims_f32 = vec2<f32>(f32(edge_screen_dims.x), f32(edge_screen_dims.y));
@@ -1343,7 +1339,7 @@ fn cs_shade_edge(
             // EDGE mode: the compact per-edge-sample shadow buffer.
             g_prep_ctx = PrepReadContext(PREP_MODE_EDGE, coords, prep_edge_shadow_xy(group_first_id + owner, s));
             {% endif %}
-            edge_results[item] = shade_sample(coords, s, edge_camera, edge_screen_dims, edge_screen_dims_f32{% if inc.light_access %}, lights_info{% endif %});
+            edge_results[item] = shade_sample(coords, s, edge_screen_dims, edge_screen_dims_f32{% if inc.light_access %}, lights_info{% endif %});
         }
     }
 

@@ -1,0 +1,177 @@
+# Profiling on Apple GPUs: Metal System Trace
+
+The renderer's own GPU timing (`?gputime`, [PROFILING.md](PROFILING.md)) is the
+right tool for a live number. On Apple GPUs (every Mac and iPhone), its
+per-pass breakdown is not reliable enough to decide what to optimize. This page
+covers the tool that is: a Metal System Trace of Chrome's GPU process, with GPU
+counters. It also records what it found (see [Findings](#findings-december-2026)).
+
+## Why not WebGPU timestamps
+
+- **Per-pass timestamps change what they measure.** Attaching `timestampWrites`
+  to every pass splits and serializes the passes on Metal. In one measurement
+  the frame total went from 31 ms to 47 ms with the per-pass breakdown open.
+- **Pass times overlap on a tile-based GPU.** A pass's begin/end timestamps
+  include time spent waiting on, or overlapping with, other passes. A world
+  transparent pass with nothing left to draw still showed 20 ms, and
+  "Display" showed 46 ms.
+- **The whole-frame span is a wall-clock span,** not GPU busy time.
+
+So use `?gputime=frame` for the total, and the trace below for where the time
+goes.
+
+## Tools (`tools/metal-trace/`)
+
+Requires Xcode command-line tools (`xcrun xctrace`) and Python 3.
+
+```
+tools/metal-trace/trace.sh <name> [gpu-pid | profile-substring] [seconds]
+tools/metal-trace/counters.sh <name> <encoder-index:label>... [-- gpu-pid | profile-substring]
+```
+
+- **`trace.sh`** records a Metal System Trace of one Chrome GPU process. It
+  prints the median and 10th-percentile duration of every Metal encoder,
+  across the frames that share the most common encoder sequence.
+  - Frames that overlap a stretch where the GPU ran below its Maximum
+    performance state are skipped; they inflate every pass.
+- **`counters.sh`** records Metal GPU Counters for one second and averages
+  each counter over chosen encoders' time windows.
+  - Counters include compute occupancy, the ALU, last-level-cache, texture
+    and buffer limiters, TLB miss rate, and read/write bandwidth.
+- **`xtimeline.py`** prints counters over time inside one encoder window. Use it
+  to tell a uniformly slow kernel from a few slow dispatches.
+
+**Pick the right GPU process.** By default the scripts trace the Chrome GPU
+process whose parent was launched by Puppeteer or DevTools-MCP (profile
+substring `puppeteer`), so a personal browser is never traced. Close other
+WebGPU tabs in that browser: they share the GPU and the encoder list.
+
+## Taking a measurement you can trust
+
+1. **Freeze the scene.** Sim state changes what is on screen, and that moves
+   per-pass costs by tenths of a millisecond. In a game, pause it during the
+   countdown, when every actor is at its spawn point.
+2. **Fix the resolution.** Use a stored user scale so the page's auto-tuner
+   cannot move the canvas or the TAA render scale mid-capture.
+3. **Expect contention.** Other apps and the window compositor share the GPU,
+   and they only ever add time. Compare the p10 column between A/B runs, not
+   single frames.
+4. **Measure the shipped path.** Measure the mode the app runs (for example
+   gameplay, not a title screen with shallow depth of field). The costs can
+   differ a lot.
+
+## Mapping encoders to passes
+
+Dawn does not pass WebGPU pass labels to Metal unless Chrome is started with
+`--enable-dawn-features=use_user_defined_labels_in_backend`. Without it,
+encoders show up as `Compute Command N` / `Render Command N` / `Blit Command N`,
+numbered in submission order.
+
+- **Compute passes split and merge.** A compute pass becomes one encoder, but
+  Dawn splits it at a storage barrier between dispatches; light culling's
+  stage A and stage B are two encoders. Without timestamps, Dawn may merge
+  consecutive compute passes into one encoder.
+- **Map by experiment, not by order.** Make one pass do double the work
+  (dispatch it twice) and see which encoder doubles, or stub it out and see
+  which one vanishes. Inferring from the order in `render.rs` mislabelled two
+  passes in this investigation.
+
+## Reading the counters
+
+- **One limiter near 100%** (ALU, LLC, texture): that unit is the
+  bottleneck; cut its work. Depth of field's gather measured ALU 98.6%.
+- **Everything low and compute occupancy low** (about 12–25%): the kernel is
+  latency-bound because too few threads are resident to hide memory
+  latency. The cause is almost always register pressure: too much live state
+  per thread. Cutting ALU will not help; shrinking live state will. The
+  material opaque kernel and the TAA resolve both measured this way.
+- **High TLB miss rate:** scattered memory access. The opaque kernel's
+  per-texture derivative loads showed this.
+
+## Findings (December 2026)
+
+All figures are on an M1 Max, 3024×1720 (Retina 100%), native TAA, a
+frozen gameplay frame of Dreidel Derby, using p10 GPU time.
+
+| Pass | Before (ms) | Notes |
+|---|---|---|
+| Material opaque | 8.69 | Latency-bound: occupancy 15%, ALU 36% |
+| TAA resolve | 3.78 | Latency-bound: occupancy 12% |
+| Material prep | 3.17 | About 2.2 ms is the key spot's PCSS lookup (12 + 16 taps, wide search radius); cache-limited |
+| SSR | 1.87 | Memory-bound |
+| Geometry | about 1.05 | |
+| Shadow denoise blur (H+V) | 1.0 | |
+| Depth of field (f/64, during play) | 0.70 | Prepare plus a full-resolution copy; the gather does nothing visible |
+| Opaque clear (blit) | 0.55 | |
+| Material classify | 0.23 | Not 3 ms: an earlier mapping mistake |
+| Light culling | about 0.5 | |
+
+### Changes that measured (output-identical)
+
+Frame total on the same frozen frame went from **22.45 to 20.37 ms** (p10
+22.17 to 20.28), on top of the 0.46.2 changes listed first.
+
+- **0.46.2.**
+  - SSR carries the previous probe's depth forward (1.87 to 1.49 ms).
+  - Without MSAA, the transparent pass draws straight into composite (one
+    full-screen blit fewer).
+- **Per-UV-set gradients (8.69 to 7.84 ms opaque; occupancy 15% to 17%).**
+  - `PbrMaterialGradients` held a `UvDerivs` per texture: up to about 24,
+    nearly 100 floats live across material evaluation.
+  - Derivatives depend only on the UV set, so UV set 0's are computed once and
+    any other set's at its sample.
+- **Compile-time gated PBR extension loads.** Absent extensions load nothing.
+- **No opaque clear when every pixel is written (about −0.5 ms).**
+  - The condition: no HUD this frame, no MSAA, the skybox bucket built, and
+    every visible opaque mesh's material bucket built.
+- **TAA resolve in two phases (3.78 to 3.30 ms; occupancy 12% to 17%).**
+  - Depth picks and disocclusion tests run first; the colour statistics,
+    history fetch and clip run after them. About 30 floats of colour state are
+    no longer live across the disocclusion section's loads.
+  - The sky-velocity helper reads `camera_raw` instead of a by-value `Camera`.
+- **The opaque light loop on a compact surface record (7.81 to 7.74 ms here).**
+  - `brdf_direct` takes a 17-float `PbrDirectSurface`, built once per pixel
+    after IBL, instead of the 60-float `PbrMaterialColor`. Per-light
+    invariants are computed once per pixel.
+  - The gain grows with the number of lights per pixel.
+  - No by-value `Camera` in the opaque kernel.
+  - Occupancy stayed at 17%: the kernel's register peak is in material
+    evaluation, not the light loop.
+
+### Tried and dropped (no gain)
+
+- Classify: guarded `atomicOr`, dropping the zeroing barrier, pointer access to
+  the mesh meta. Classify was not the slow pass.
+- A tile-major or interleaved froxel light-list layout.
+- Pointer access to the mesh meta in the opaque kernel. The Metal compiler
+  already avoided the copy.
+- Anisotropic filtering off.
+- TAA resolve without its workgroup preload: slower (3.78 to 4.51 ms).
+- Prep's shadow-slot array written without a dynamic index: the compiler
+  already kept it in registers.
+- Skipping shadow lookups where a light's radiance is zero. Not
+  output-identical: the shadow denoise blurs across the cone edge, so at a
+  hard-edged spot the skipped pixels' 1.0 would lighten the shadow beside
+  them. It gained nothing here either.
+
+### Open, ranked
+
+- **Opaque kernel occupancy (7.7 ms, 17%).** The register peak is material
+  evaluation.
+  - `PbrMaterial` unpacks every `TextureInfo` to about 12 scalars up front.
+    Loading each at its sample is the next exact step. It is shared with the
+    transparent pass's material code, so the change touches both.
+  - The structural fix is splitting the kernel: material evaluation writes a
+    compact surface G-buffer, then a lighting pass reads it.
+- **PCSS in prep (about 2.2 ms):** a quality/performance trade-off. A
+  half-resolution shadow mask with a depth-aware upsample (the denoise blur
+  already exists), or a min-depth mip for the blocker search. Both change
+  output slightly.
+- **Depth of field at large f-stops (about 0.7 ms):** skip prepare and gather
+  when the frame's largest circle of confusion is under 0.56 px. Needs a GPU
+  readback of the maximum, so there is 1–2 frames of lag.
+- **Denoise H+V in one dispatch (about 0.3 ms):** blocked by
+  read-write-same-texture rules unless readers move to the temporary target.
+- **Scene data, not renderer:** light ranges far larger than the room (8–45 m
+  for a tabletop) put about 14 of 15 lights on every pixel. The light loop is
+  about 3 ms of the opaque pass.

@@ -23,11 +23,118 @@ const SSR_SPREAD_GATE: f32 = 0.15;
 // mid-gloss band and visibly washed out floors.
 const SSR_SPREAD_CUTOFF: f32 = 0.6;
 {% endif %}
+// What one light's direct term needs from a shaded pixel, and nothing more.
+// The light loop holds this instead of the whole PbrMaterialColor, which is
+// around sixty floats, most of them read only by the IBL term or by an
+// extension this kernel was not compiled for. Fewer values live across the
+// loop means fewer registers per thread, and the opaque kernel is bound by
+// that (low occupancy), not by any one unit being saturated.
+//
+// Everything in it is the same for every light at a pixel, so it is worked
+// out once by pbr_direct_surface instead of once per light. The expressions
+// are the ones brdf_direct used to evaluate per light, in the same order.
+struct PbrDirectSurface {
+    // Unit shading normal and unit surface-to-camera vector.
+    n: vec3<f32>,
+    v: vec3<f32>,
+    n_dot_v: f32,
+    base_color: vec3<f32>,
+    metallic: f32,
+    // GGX alpha (roughness squared, roughness floored at 0.04).
+    alpha: f32,
+    // Reflectivity at normal incidence, after iridescence when compiled in.
+    F0: vec3<f32>,
+    f90: f32,
+    occlusion: f32,
+    {% if pbr_features.anisotropy %}
+    // Unit anisotropy frame and the two GGX alphas along it.
+    anisotropy_t: vec3<f32>,
+    anisotropy_b: vec3<f32>,
+    anisotropy_alpha: vec2<f32>,
+    {% endif %}
+    {% if pbr_features.diffuse_transmission %}
+    diffuse_transmission: f32,
+    diffuse_transmission_color: vec3<f32>,
+    {% endif %}
+    {% if pbr_features.sheen %}
+    sheen_color: vec3<f32>,
+    sheen_roughness: f32,
+    sheen_scaling: f32,
+    {% endif %}
+    {% if pbr_features.clearcoat %}
+    clearcoat: f32,
+    clearcoat_roughness: f32,
+    clearcoat_normal: vec3<f32>,
+    {% endif %}
+};
+
+fn pbr_direct_surface(color: PbrMaterialColor, surface_to_camera: vec3<f32>) -> PbrDirectSurface {
+    let n = safe_normalize(color.normal);
+    let v = safe_normalize(surface_to_camera);
+
+    // Material properties
+    let base_color = color.base.rgb;
+    let metallic   = clamp(color.metallic_roughness.x, 0.0, 1.0);
+    let roughness  = max(clamp(color.metallic_roughness.y, 0.0, 1.0), 0.04);
+    let alpha      = roughness * roughness;
+
+    let n_dot_v = max(dot(n, v), 1e-4);
+
+    // F0: base reflectivity at normal incidence
+    // KHR_materials_ior: dielectric_f0_base = ((ior - 1) / (ior + 1))^2
+    // KHR_materials_specular: dielectric_f0 = min(f0_base * specular_color, 1.0) * specular
+    let dielectric_f0_base = ior_to_f0(color.ior);
+    let dielectric_f0 = min(vec3<f32>(dielectric_f0_base) * color.specular_color, vec3<f32>(1.0)) * color.specular;
+    var F0 = mix(dielectric_f0, base_color, metallic);
+
+    // f90: grazing angle reflectivity (specular for dielectrics, 1.0 for metals per spec)
+    let f90 = mix(color.specular, 1.0, metallic);
+
+    // KHR_materials_iridescence: thin-film interference modulates F0.
+    // Compile-time gated: stripped entirely from a specialized bucket that
+    // lacks the extension (the all-features config keeps it).
+    {% if pbr_features.iridescence %}
+    let iri_f0 = iridescence_fresnel(n_dot_v, color.iridescence_ior, color.iridescence_thickness, F0);
+    F0 = mix(F0, iri_f0, color.iridescence);
+    {% endif %}
+
+    return PbrDirectSurface(
+        n,
+        v,
+        n_dot_v,
+        base_color,
+        metallic,
+        alpha,
+        F0,
+        f90,
+        color.occlusion,
+        {% if pbr_features.anisotropy %}
+        safe_normalize(color.anisotropy_t),
+        safe_normalize(color.anisotropy_b),
+        anisotropic_alpha(roughness, color.anisotropy_strength),
+        {% endif %}
+        {% if pbr_features.diffuse_transmission %}
+        color.diffuse_transmission,
+        color.diffuse_transmission_color,
+        {% endif %}
+        {% if pbr_features.sheen %}
+        color.sheen_color,
+        color.sheen_roughness,
+        sheen_albedo_scaling(color.sheen_color, color.sheen_roughness, n_dot_v),
+        {% endif %}
+        {% if pbr_features.clearcoat %}
+        color.clearcoat,
+        color.clearcoat_roughness,
+        color.clearcoat_normal,
+        {% endif %}
+    );
+}
+
 // Direct Lighting BRDF (Cook-Torrance)
 // With clearcoat and sheen extensions
 // -------------------------------------------------------------
-fn brdf_direct(color: PbrMaterialColor, light_brdf: LightSample, surface_to_camera: vec3<f32>) -> vec3<f32> {
-    let n = safe_normalize(light_brdf.normal);
+fn brdf_direct(surface: PbrDirectSurface, light_brdf: LightSample) -> vec3<f32> {
+    let n = surface.n;
     let l = safe_normalize(light_brdf.light_dir);
 
     // Early-out for lights that contribute nothing: out-of-range punctuals
@@ -53,54 +160,30 @@ fn brdf_direct(color: PbrMaterialColor, light_brdf: LightSample, surface_to_came
         return vec3<f32>(0.0);
     }
     {% endif %}
-    let v = safe_normalize(surface_to_camera);
+    let v = surface.v;
     let h = safe_half_vector(v, l);
-
-    // Material properties
-    let base_color = color.base.rgb;
-    let metallic   = clamp(color.metallic_roughness.x, 0.0, 1.0);
-    let roughness  = max(clamp(color.metallic_roughness.y, 0.0, 1.0), 0.04);
-    let alpha      = roughness * roughness;
 
     // Lighting geometry
     let n_dot_l = max(dot(n, l), 0.0);
-    let n_dot_v = max(dot(n, v), 1e-4);
+    let n_dot_v = surface.n_dot_v;
     let has_half = dot(h, h) > 0.0;
     let n_dot_h = select(0.0, max(dot(n, h), 0.0), has_half);
     let v_dot_h = select(0.0, max(dot(v, h), 0.0), has_half);
-
-    // F0: base reflectivity at normal incidence
-    // KHR_materials_ior: dielectric_f0_base = ((ior - 1) / (ior + 1))^2
-    // KHR_materials_specular: dielectric_f0 = min(f0_base * specular_color, 1.0) * specular
-    let dielectric_f0_base = ior_to_f0(color.ior);
-    let dielectric_f0 = min(vec3<f32>(dielectric_f0_base) * color.specular_color, vec3<f32>(1.0)) * color.specular;
-    var F0 = mix(dielectric_f0, base_color, metallic);
-
-    // f90: grazing angle reflectivity (specular for dielectrics, 1.0 for metals per spec)
-    let f90 = mix(color.specular, 1.0, metallic);
-
-    // KHR_materials_iridescence: thin-film interference modulates F0.
-    // Compile-time gated: stripped entirely from a specialized bucket that
-    // lacks the extension (the all-features config keeps it).
-    {% if pbr_features.iridescence %}
-    let iri_f0 = iridescence_fresnel(n_dot_v, color.iridescence_ior, color.iridescence_thickness, F0);
-    F0 = mix(F0, iri_f0, color.iridescence);
-    {% endif %}
 
     // Cook-Torrance specular BRDF: DFG / (4 * N·L * N·V)
     // When V and L are antiparallel, H is undefined. Treat that as zero specular
     // and use view-Fresnel for diffuse energy conservation.
     let F = select(
-        fresnel_schlick_f90(n_dot_v, F0, f90),
-        fresnel_schlick_f90(v_dot_h, F0, f90),
+        fresnel_schlick_f90(n_dot_v, surface.F0, surface.f90),
+        fresnel_schlick_f90(v_dot_h, surface.F0, surface.f90),
         has_half
     );
 
     var specular = vec3<f32>(0.0);
     if (has_half) {
         // Isotropic Cook-Torrance specular — the base path, written once.
-        let D = distribution_ggx(n_dot_h, alpha);
-        let G = geometry_smith(n, v, l, alpha);
+        let D = distribution_ggx(n_dot_h, surface.alpha);
+        let G = geometry_smith(n, v, l, surface.alpha);
         specular = F * (D * G) / max(4.0 * n_dot_l * n_dot_v, EPSILON);
 
         // KHR_materials_anisotropy: an anisotropy bucket overrides the
@@ -111,9 +194,9 @@ fn brdf_direct(color: PbrMaterialColor, light_brdf: LightSample, surface_to_came
         // visibility term; a tangent frame that is not orthogonal to the
         // shading normal). Anisotropy therefore always keeps its own kernel.
         {% if pbr_features.anisotropy %}
-        let a = anisotropic_alpha(roughness, color.anisotropy_strength);
-        let t = safe_normalize(color.anisotropy_t);
-        let b = safe_normalize(color.anisotropy_b);
+        let a = surface.anisotropy_alpha;
+        let t = surface.anisotropy_t;
+        let b = surface.anisotropy_b;
         let t_dot_l = dot(t, l);
         let t_dot_v = dot(t, v);
         let b_dot_l = dot(b, l);
@@ -128,8 +211,8 @@ fn brdf_direct(color: PbrMaterialColor, light_brdf: LightSample, surface_to_came
 
     // Lambertian diffuse (energy-conserving: scaled by (1-F_max) and non-metallic portion)
     let F_max = max(max(F.r, F.g), F.b);
-    let k_d = (1.0 - F_max) * (1.0 - metallic);
-    let diffuse = k_d * base_color * (1.0 / PI);
+    let k_d = (1.0 - F_max) * (1.0 - surface.metallic);
+    let diffuse = k_d * surface.base_color * (1.0 / PI);
 
     // `result` accumulates the FRONT (camera-side) layer — reflective
     // diffuse + specular — which the sheen albedo-scaling and clearcoat
@@ -145,23 +228,23 @@ fn brdf_direct(color: PbrMaterialColor, light_brdf: LightSample, surface_to_came
     // weight dt. At dt=1 the reflective lobe vanishes and a back-lit
     // surface shows purely transmitted light. Specular is not part of the
     // diffuse split.
-    let dt = color.diffuse_transmission;
+    let dt = surface.diffuse_transmission;
     let n_dot_l_back = max(dot(-n, l), 0.0);
     let diffuse_reflect = diffuse * n_dot_l * (1.0 - dt);
-    transmit_back = (k_d * color.diffuse_transmission_color * (1.0 / PI) * n_dot_l_back) * dt
-        * light_brdf.radiance * color.occlusion;
-    var result = (diffuse_reflect + specular * n_dot_l) * light_brdf.radiance * color.occlusion;
+    transmit_back = (k_d * surface.diffuse_transmission_color * (1.0 / PI) * n_dot_l_back) * dt
+        * light_brdf.radiance * surface.occlusion;
+    var result = (diffuse_reflect + specular * n_dot_l) * light_brdf.radiance * surface.occlusion;
     {% else %}
-    var result = (diffuse + specular) * n_dot_l * light_brdf.radiance * color.occlusion;
+    var result = (diffuse + specular) * n_dot_l * light_brdf.radiance * surface.occlusion;
     {% endif %}
 
     // Sheen contribution (cloth-like rim highlight) — compile-time gated.
     // `sheen_scaling` is energy taken from the FRONT diffuse, so it only
     // attenuates `result`, never the back-transmission lobe.
     {% if pbr_features.sheen %}
-    let sheen = sheen_brdf_direct(color.sheen_color, color.sheen_roughness, n, v, l);
-    let sheen_scaling = sheen_albedo_scaling(color.sheen_color, color.sheen_roughness, n_dot_v);
-    result = result * sheen_scaling + sheen * light_brdf.radiance * n_dot_l * color.occlusion;
+    let sheen = sheen_brdf_direct(surface.sheen_color, surface.sheen_roughness, n, v, l);
+    let sheen_scaling = surface.sheen_scaling;
+    result = result * sheen_scaling + sheen * light_brdf.radiance * n_dot_l * surface.occlusion;
     {% endif %}
 
     // Clearcoat contribution (additional specular layer) — compile-time
@@ -171,15 +254,15 @@ fn brdf_direct(color: PbrMaterialColor, light_brdf: LightSample, surface_to_came
     // `cc_n_dot_l` (not the base `n_dot_l`) — these differ when a clearcoat
     // normal map is present.
     {% if pbr_features.clearcoat %}
-    let cc_n_dot_l = max(dot(safe_normalize(color.clearcoat_normal), l), 0.0);
+    let cc_n_dot_l = max(dot(safe_normalize(surface.clearcoat_normal), l), 0.0);
     let clearcoat_spec = clearcoat_brdf_direct(
-        color.clearcoat,
-        color.clearcoat_roughness,
-        color.clearcoat_normal,
+        surface.clearcoat,
+        surface.clearcoat_roughness,
+        surface.clearcoat_normal,
         v,
         l,
     );
-    let cc_fresnel = clearcoat_fresnel(color.clearcoat, v_dot_h);
+    let cc_fresnel = clearcoat_fresnel(surface.clearcoat, v_dot_h);
     result = result * (1.0 - cc_fresnel) + clearcoat_spec * light_brdf.radiance * cc_n_dot_l;
     {% endif %}
 

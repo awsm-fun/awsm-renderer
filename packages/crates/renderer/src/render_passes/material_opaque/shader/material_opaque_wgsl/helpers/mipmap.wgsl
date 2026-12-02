@@ -122,11 +122,26 @@ fn get_uv_derivatives(
     world_normal: vec3<f32>,        // Surface normal in world space
     view_matrix: mat4x4<f32>        // Camera view matrix
 ) -> UvDerivs {
-    let uv_set_index = tex_info.uv_set_index;
+    return uv_set_derivatives(
+        bary_derivs, tri, attribute_data_offset, vertex_stride, uv_sets_index,
+        tex_info.uv_set_index,
+    );
+}
 
-    let uv0 = _texture_uv_per_vertex(attribute_data_offset, tex_info.uv_set_index, tri.x, vertex_stride, uv_sets_index);
-    let uv1 = _texture_uv_per_vertex(attribute_data_offset, tex_info.uv_set_index, tri.y, vertex_stride, uv_sets_index);
-    let uv2 = _texture_uv_per_vertex(attribute_data_offset, tex_info.uv_set_index, tri.z, vertex_stride, uv_sets_index);
+// The screen-space derivatives of one UV set over this pixel's triangle. They
+// depend on nothing about a texture but which UV set it reads, so textures
+// that share a set share the result (see PbrMaterialGradients).
+fn uv_set_derivatives(
+    bary_derivs: vec4<f32>,         // (db1dx, db1dy, db2dx, db2dy)
+    tri: vec3<u32>,
+    attribute_data_offset: u32,
+    vertex_stride: u32,
+    uv_sets_index: u32,
+    uv_set_index: u32,
+) -> UvDerivs {
+    let uv0 = _texture_uv_per_vertex(attribute_data_offset, uv_set_index, tri.x, vertex_stride, uv_sets_index);
+    let uv1 = _texture_uv_per_vertex(attribute_data_offset, uv_set_index, tri.y, vertex_stride, uv_sets_index);
+    let uv2 = _texture_uv_per_vertex(attribute_data_offset, uv_set_index, tri.z, vertex_stride, uv_sets_index);
 
     // Barycentric derivatives from geometry pass
     // bary_derivs contains: (d(bary.x)/dx, d(bary.x)/dy, d(bary.y)/dx, d(bary.y)/dy)

@@ -40,14 +40,20 @@ fn apply_lighting(
     {% endif %}
 
     {% if has_lighting_punctual() %}
+        // The light loops read this compact record and the shading normal,
+        // not material_color: the full struct is last read by the IBL term
+        // above, so it is not held in registers across the loops (see
+        // PbrDirectSurface).
+        let surface = pbr_direct_surface(material_color, surface_to_camera);
+        let normal = material_color.normal;
         {% if needs_shadow_sampling %}
             // View-space z (positive forward) for cascade selection.
             let view_z_for_shadow = -(camera_raw.view * vec4<f32>(world_position, 1.0)).z;
         {% endif %}
         for(var i = 0u; i < lights_info.n_lights; i = i + 1u) {
             let light = get_light(i);
-            let light_brdf = light_sample(light, material_color.normal, world_position);
-            let direct = brdf_direct(material_color, light_brdf, surface_to_camera);
+            let light_brdf = light_sample(light, normal, world_position);
+            let direct = brdf_direct(surface, light_brdf);
             {% if needs_shadow_sampling %}
                 // Modulate by shadow visibility (1.0 = lit, 0.0 = fully
                 // shadowed). `shadow_index == SHADOW_INDEX_NONE` short-
@@ -63,7 +69,7 @@ fn apply_lighting(
                     visibility = sample_shadow_directional(
                         light.shadow_index,
                         world_position,
-                        shadow_normal_toward_light(material_color.normal, light_brdf.light_dir),
+                        shadow_normal_toward_light(normal, light_brdf.light_dir),
                         view_z_for_shadow,
                     );
                     // Contact-shadow refinement: directional lights only,
@@ -165,6 +171,9 @@ fn apply_lighting_per_froxel(
     {% endif %}
 
     {% if has_lighting_punctual() %}
+        // Compact per-pixel record for the light loops (see apply_lighting).
+        let surface = pbr_direct_surface(material_color, surface_to_camera);
+        let normal = material_color.normal;
         let view_z = -(camera_raw.view * vec4<f32>(world_position, 1.0)).z;
         {% if needs_shadow_sampling %}
             // Only the inline-sampling path consumes the cascade-selection
@@ -201,8 +210,8 @@ fn apply_lighting_per_froxel(
         let n_directional = get_n_directional();
         for(var d = 0u; d < n_directional; d = d + 1u) {
             let light = get_light(get_directional_light_index(d));
-            let light_brdf = light_sample(light, material_color.normal, world_position);
-            let direct = brdf_direct(material_color, light_brdf, surface_to_camera);
+            let light_brdf = light_sample(light, normal, world_position);
+            let direct = brdf_direct(surface, light_brdf);
             {% if prep_present %}
                 // Stage 5a: runtime-select the shadow source by the per-thread
                 // PrepReadContext mode. PRIMARY (cs_opaque) reads the prep buffer;
@@ -222,7 +231,7 @@ fn apply_lighting_per_froxel(
                         visibility = sample_shadow_directional(
                             light.shadow_index,
                             world_position,
-                            shadow_normal_toward_light(material_color.normal, light_brdf.light_dir),
+                            shadow_normal_toward_light(normal, light_brdf.light_dir),
                             view_z_for_shadow,
                         );
                         if light.shadow_index != SHADOW_INDEX_NONE {
@@ -240,7 +249,7 @@ fn apply_lighting_per_froxel(
                     visibility = sample_shadow_directional(
                         light.shadow_index,
                         world_position,
-                        shadow_normal_toward_light(material_color.normal, light_brdf.light_dir),
+                        shadow_normal_toward_light(normal, light_brdf.light_dir),
                         view_z_for_shadow,
                     );
                     if light.shadow_index != SHADOW_INDEX_NONE {
@@ -285,8 +294,8 @@ fn apply_lighting_per_froxel(
                         if light.range > 0.0 && dot(to_light, to_light) > light.range * light.range {
                             continue;
                         }
-                        let light_brdf = light_sample(light, material_color.normal, world_position);
-                        let direct = brdf_direct(material_color, light_brdf, surface_to_camera);
+                        let light_brdf = light_sample(light, normal, world_position);
+                        let direct = brdf_direct(surface, light_brdf);
                         color += direct * visibility;
                     }{% if needs_shadow_sampling %} else {
                         // RECOMPUTE inline path (cs_edge). Range reject first, then
@@ -295,14 +304,14 @@ fn apply_lighting_per_froxel(
                         if light.range > 0.0 && dot(to_light, to_light) > light.range * light.range {
                             continue;
                         }
-                        let light_brdf = light_sample(light, material_color.normal, world_position);
-                        let direct = brdf_direct(material_color, light_brdf, surface_to_camera);
+                        let light_brdf = light_sample(light, normal, world_position);
+                        let direct = brdf_direct(surface, light_brdf);
                         {% if needs_shadow_sampling %}
                         if receive_shadows != 0u {
                             visibility = sample_shadow_directional(
                                 light.shadow_index,
                                 world_position,
-                                shadow_normal_toward_light(material_color.normal, light_brdf.light_dir),
+                                shadow_normal_toward_light(normal, light_brdf.light_dir),
                                 view_z_for_shadow,
                             );
                             if light.shadow_index != SHADOW_INDEX_NONE {
@@ -321,15 +330,15 @@ fn apply_lighting_per_froxel(
                     if light.range > 0.0 && dot(to_light, to_light) > light.range * light.range {
                         continue;
                     }
-                    let light_brdf = light_sample(light, material_color.normal, world_position);
-                    let direct = brdf_direct(material_color, light_brdf, surface_to_camera);
+                    let light_brdf = light_sample(light, normal, world_position);
+                    let direct = brdf_direct(surface, light_brdf);
                     {% if shadows_enabled %}
                         var visibility: f32 = 1.0;
                         if receive_shadows != 0u {
                             visibility = sample_shadow_directional(
                                 light.shadow_index,
                                 world_position,
-                                shadow_normal_toward_light(material_color.normal, light_brdf.light_dir),
+                                shadow_normal_toward_light(normal, light_brdf.light_dir),
                                 view_z_for_shadow,
                             );
                             if light.shadow_index != SHADOW_INDEX_NONE {
@@ -402,6 +411,9 @@ fn apply_lighting_per_froxel_with_transmission(
     {% endif %}
 
     {% if has_lighting_punctual() %}
+        // Compact per-pixel record for the light loops (see apply_lighting).
+        let surface = pbr_direct_surface(material_color, surface_to_camera);
+        let normal = material_color.normal;
         let view_z = -(camera_raw.view * vec4<f32>(world_position, 1.0)).z;
         {% if needs_shadow_sampling %}
             // Only the inline-sampling path consumes the cascade-selection
@@ -427,8 +439,8 @@ fn apply_lighting_per_froxel_with_transmission(
         let n_directional = get_n_directional();
         for(var d = 0u; d < n_directional; d = d + 1u) {
             let light = get_light(get_directional_light_index(d));
-            let light_brdf = light_sample(light, material_color.normal, world_position);
-            let direct = brdf_direct(material_color, light_brdf, surface_to_camera);
+            let light_brdf = light_sample(light, normal, world_position);
+            let direct = brdf_direct(surface, light_brdf);
             {% if prep_present %}
                 // Stage 5a runtime select by PrepReadContext mode.
                 var visibility: f32 = 1.0;
@@ -444,7 +456,7 @@ fn apply_lighting_per_froxel_with_transmission(
                         visibility = sample_shadow_directional(
                             light.shadow_index,
                             world_position,
-                            shadow_normal_toward_light(material_color.normal, light_brdf.light_dir),
+                            shadow_normal_toward_light(normal, light_brdf.light_dir),
                             view_z_for_shadow,
                         );
                         if light.shadow_index != SHADOW_INDEX_NONE {
@@ -462,7 +474,7 @@ fn apply_lighting_per_froxel_with_transmission(
                     visibility = sample_shadow_directional(
                         light.shadow_index,
                         world_position,
-                        shadow_normal_toward_light(material_color.normal, light_brdf.light_dir),
+                        shadow_normal_toward_light(normal, light_brdf.light_dir),
                         view_z_for_shadow,
                     );
                     if light.shadow_index != SHADOW_INDEX_NONE {
@@ -497,22 +509,22 @@ fn apply_lighting_per_froxel_with_transmission(
                         if light.range > 0.0 && dot(to_light, to_light) > light.range * light.range {
                             continue;
                         }
-                        let light_brdf = light_sample(light, material_color.normal, world_position);
-                        let direct = brdf_direct(material_color, light_brdf, surface_to_camera);
+                        let light_brdf = light_sample(light, normal, world_position);
+                        let direct = brdf_direct(surface, light_brdf);
                         color += direct * visibility;
                     }{% if needs_shadow_sampling %} else {
                         let to_light = light.position - world_position;
                         if light.range > 0.0 && dot(to_light, to_light) > light.range * light.range {
                             continue;
                         }
-                        let light_brdf = light_sample(light, material_color.normal, world_position);
-                        let direct = brdf_direct(material_color, light_brdf, surface_to_camera);
+                        let light_brdf = light_sample(light, normal, world_position);
+                        let direct = brdf_direct(surface, light_brdf);
                         {% if needs_shadow_sampling %}
                         if receive_shadows != 0u {
                             visibility = sample_shadow_directional(
                                 light.shadow_index,
                                 world_position,
-                                shadow_normal_toward_light(material_color.normal, light_brdf.light_dir),
+                                shadow_normal_toward_light(normal, light_brdf.light_dir),
                                 view_z_for_shadow,
                             );
                             if light.shadow_index != SHADOW_INDEX_NONE {
@@ -531,15 +543,15 @@ fn apply_lighting_per_froxel_with_transmission(
                     if light.range > 0.0 && dot(to_light, to_light) > light.range * light.range {
                         continue;
                     }
-                    let light_brdf = light_sample(light, material_color.normal, world_position);
-                    let direct = brdf_direct(material_color, light_brdf, surface_to_camera);
+                    let light_brdf = light_sample(light, normal, world_position);
+                    let direct = brdf_direct(surface, light_brdf);
                     {% if shadows_enabled %}
                         var visibility: f32 = 1.0;
                         if receive_shadows != 0u {
                             visibility = sample_shadow_directional(
                                 light.shadow_index,
                                 world_position,
-                                shadow_normal_toward_light(material_color.normal, light_brdf.light_dir),
+                                shadow_normal_toward_light(normal, light_brdf.light_dir),
                                 view_z_for_shadow,
                             );
                             if light.shadow_index != SHADOW_INDEX_NONE {

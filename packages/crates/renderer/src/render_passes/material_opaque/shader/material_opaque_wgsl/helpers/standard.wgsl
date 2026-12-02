@@ -46,8 +46,9 @@ fn get_standard_coordinates_sample(
     screen_dims: vec2<u32>,
     sample_index: u32,
 ) -> StandardCoordinates {
-    // Convert raw camera uniform to friendly structure
-    let camera = camera_from_raw(camera_raw);
+    // The camera fields are read straight from the uniform. Going through
+    // camera_from_raw would copy the whole Camera (eight matrices and the
+    // frustum-ray array) by value to use three of its fields.
 
     let screen_dims_f32 = vec2<f32>(f32(screen_dims.x), f32(screen_dims.y));
     let depth_sample : f32 = textureLoad(depth_tex, coords, i32(sample_index));
@@ -60,26 +61,26 @@ fn get_standard_coordinates_sample(
     let ndc = vec3<f32>(ndc_xy, depth_sample);
     let clip_position = vec4<f32>(ndc, 1.0);
 
-    let view_h        = camera.inv_proj * clip_position;
+    let view_h        = camera_raw.inv_proj * clip_position;
     let view_position = view_h.xyz / max(view_h.w, 1e-8);
 
-    let world_position = (camera.inv_view * vec4<f32>(view_position, 1.0)).xyz;
+    let world_position = (camera_raw.inv_view * vec4<f32>(view_position, 1.0)).xyz;
 
     // Compute surface-to-camera direction for lighting calculations
     // This differs fundamentally between projection types:
     // - Orthographic: parallel rays (constant direction across all pixels): proj[3][3]=1.0
     // - Perspective: diverging rays from camera origin: proj[3][3]=0.0
     // we compare to 0.9 to allow for some numerical imprecision
-    let is_ortho = camera.proj[3][3] > 0.9;
+    let is_ortho = camera_raw.proj[3][3] > 0.9;
 
     var surface_to_camera: vec3<f32>;
     if (is_ortho) {
         // For orthographic projection, transform view-space forward direction (0,0,-1) to world space
         // This simplifies to just the third column (z-axis) of the inverse view matrix
-        surface_to_camera = normalize(camera.inv_view[2].xyz);
+        surface_to_camera = normalize(camera_raw.inv_view[2].xyz);
     } else {
         // For perspective projection, compute direction from surface to camera position
-        let to_camera = camera.position - world_position;
+        let to_camera = camera_raw.position.xyz - world_position;
         surface_to_camera = select(
             vec3<f32>(0.0, 0.0, 1.0),
             safe_normalize(to_camera),

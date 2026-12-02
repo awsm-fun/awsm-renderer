@@ -293,7 +293,7 @@ fn apply_normal_map(input: OpaqueShadingInput, sampled_rgb: vec3<f32>) -> vec3<f
 //       // accumulate s.radiance * s.n_dot_l * brdf(...)
 //   }
 fn _material_froxel_base(input: OpaqueShadingInput) -> u32 {
-    let view_z = -(camera_from_raw(camera_raw).view * vec4<f32>(input.world_position, 1.0)).z;
+    let view_z = -(camera_raw.view * vec4<f32>(input.world_position, 1.0)).z;
     return froxel_base_for_pixel(vec2<f32>(f32(input.coords.x), f32(input.coords.y)), view_z);
 }
 

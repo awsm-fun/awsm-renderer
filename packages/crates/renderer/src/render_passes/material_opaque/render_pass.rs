@@ -241,6 +241,30 @@ impl MaterialOpaqueRenderPass {
             .recreate_edge(ctx, shade_key, final_blend_key)
     }
 
+    /// Whether this frame's dispatches write every pixel of the opaque target,
+    /// so clearing it first (a full-screen copy) shows nowhere. A pixel is
+    /// either uncovered (the skybox bucket, index 0, writes it) or shows one
+    /// of this frame's opaque meshes, whose material's bucket writes it, if
+    /// that bucket exists and has its pipeline. The kernels also skip HUD
+    /// pixels (the HUD is drawn later) and, under MSAA, edge samples; the
+    /// caller rules those out.
+    pub fn writes_every_pixel(&self, ctx: &RenderContext, opaque: &[Renderable]) -> bool {
+        let entries = ctx.dynamic_materials.bucket_entries_cached();
+        let has_pipeline = |shader_id| {
+            self.pipelines
+                .get_compute_pipeline_key(ctx.anti_aliasing, shader_id)
+                .is_some()
+        };
+        let Some(skybox) = entries.first() else {
+            return false;
+        };
+        has_pipeline(skybox.shader_id)
+            && opaque.iter().all(|renderable| {
+                let shader_id = ctx.materials.shader_id(renderable.material_key);
+                entries.iter().any(|entry| entry.shader_id == shader_id) && has_pipeline(shader_id)
+            })
+    }
+
     /// Executes the opaque material pass.
     ///
     /// `renderables` is no longer consulted for dispatch — classify

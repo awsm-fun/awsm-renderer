@@ -12,7 +12,10 @@ measurement when it's off**. One rule above all:
 > player hotkey) with the same guarantee.
 
 For what the spans *mean* and what "normal" values look like, see
-[PERFORMANCE.md](PERFORMANCE.md). For the leak that a previous always-on version
+[PERFORMANCE.md](PERFORMANCE.md).
+On Apple GPUs the per-pass GPU breakdown is not reliable enough to decide what
+to optimize (timestamps serialize passes, and pass times overlap): use a Metal
+System Trace with GPU counters instead, see [PROFILING-METAL.md](PROFILING-METAL.md). For the leak that a previous always-on version
 of this caused (and how it was fixed), see the history section at the bottom.
 
 ---

@@ -492,103 +492,40 @@ fn cs_main(
     // the tile holds at the unclamped one.
     let base = vec2<i32>(floor(r_pos)) - tile_origin;
 
-    // The kernel is separable: exp(-k (dx^2 + dy^2)) = exp(-k dx^2) exp(-k dy^2).
-    // A sample sits at p + 0.5 - j (G2: the jitter is removed here, where the
-    // current frame is sampled, never in the vector).
-    let dxy0 = vec2<f32>(clamp(p0 - 1, vec2<i32>(0), p_max)) + 0.5 - jitter - r_pos;
-    let dxy1 = vec2<f32>(p0) + 0.5 - jitter - r_pos;
-    let dxy2 = vec2<f32>(clamp(p0 + 1, vec2<i32>(0), p_max)) + 0.5 - jitter - r_pos;
-    let k = params.kernel_sharpness;
-    let w0 = exp(-k * dxy0 * dxy0);
-    let w1 = exp(-k * dxy1 * dxy1);
-    let w2 = exp(-k * dxy2 * dxy2);
+    // The resolve runs in two phases, so that neither carries the other's
+    // state. Phase A (4.3, 4.7) reads depths and vectors only and ends with a
+    // handful of values: the vector, the speeds and the disocclusion flags.
+    // Phase B (4.5, 4.2, 4.6, 4.8) then fetches the history, accumulates the
+    // colours of the same 3x3 and blends. One pass over the 3x3 for both kept
+    // some thirty colour values live across every load of the disocclusion
+    // tests, and the widest point of the kernel sets how many threads the
+    // GPU runs at once.
 
-    // ---- 4.2 / 4.3 / 4.6 One pass over the 3x3 render pixels ------------
-    // Accumulates the reconstructed current colour (in YCoCg), the
-    // unweighted YCoCg moments for the clip box, the nearest depth (whose
-    // motion vector the pixel uses: dilation, G3) and the largest reactive
-    // value.
-    var current_y = vec3<f32>(0.0);
-    var weight_sum = 0.0;
-    var confidence = 0.0;
-    var m1 = vec3<f32>(0.0);
-    var m2 = vec3<f32>(0.0);
-    let centre = tile[u32(base.y * TILE + base.x)];
-    var nearest_depth = centre.w;
+    // ---- 4.3 The depths of the 3x3 render pixels (phase A) --------------
+    // The nearest depth (whose motion vector the pixel uses: dilation, G3)
+    // and the farthest (the motion boundary below), starting from the centre
+    // pixel's own depth, which the own-surface disocclusion test (4.7) uses.
+    let z_own = tile[u32(base.y * TILE + base.x)].w;
+    var nearest_depth = z_own;
     var nearest_p = p0;
     var farthest_depth = nearest_depth;
     var farthest_p = p0;
-    // The centre pixel's own depth and its four axis neighbours', for the
-    // own-surface disocclusion test (4.7).
-    var z_own = nearest_depth;
-    var z_left = nearest_depth;
-    var z_right = nearest_depth;
-    var z_up = nearest_depth;
-    var z_down = nearest_depth;
-    var reactive = 0.0;
-    {% if reactive %}
-    // The centre's mask value (the HUD test below reuses it at native).
-    var r_centre = 0.0;
-    {% endif %}
-    // Samples that count: all 9, minus opaque-path HUD pixels in the
-    // reactive variant (the HUD is not part of the world's neighbourhood).
-    var kept = 0.0;
-    {% if id_test %}
-    // The same reconstruction restricted to the centre's own object (its
-    // mesh id): the NEW history of a pixel whose history is thrown away
-    // (disoccluded) starts from it, so the object that just left the pixel
-    // does not live on in the history through the kernel (the displayed
-    // colour keeps the full reconstruction, like the reference).
-    let centre_id = tile_id[u32(base.y * TILE + base.x)];
-    var own_y = vec3<f32>(0.0);
-    var own_weight = 0.0;
-    {% endif %}
     {% for dy in 0..3 %}
     {% for dx in 0..3 %}
     {
-        // One tap of the unrolled 3x3 (weight w{{ dx }}.x * w{{ dy }}.y).
+        // The depth of one tap; phase B unrolls the same 3x3 for the colours.
         let p = clamp(p0 + vec2<i32>({{ dx }} - 1, {{ dy }} - 1), vec2<i32>(0), p_max);
         let ti = u32((base.y + {{ dy }} - 1) * TILE + base.x + {{ dx }} - 1);
-        // A tap outside the image is the edge sample again: counting it
-        // twice narrows the clip box on the border rows (it then clips the
-        // history every frame and the edge row flickers) and doubles the
-        // edge sample's weight. Only the real taps count.
-        let inside = select(0.0, 1.0, all(p == p0 + vec2<i32>({{ dx }} - 1, {{ dy }} - 1)));
         {% if reactive %}
-        // A mask value of exactly 1 marks a HUD pixel (see HUD_REACTIVE). It
-        // must not reach its neighbours in any way: not through the reactive
-        // max (an aliased halo), not through the reconstruction or the clip
-        // box (a HUD-coloured fringe that the history would then keep).
+        // HUD pixels (see HUD_REACTIVE) stay out of the nearest / farthest
+        // search: the scene depth under a HUD pixel is the world behind it,
+        // but its vector is the HUD's.
         let r = tile_reactive[ti];
         let keep = select(1.0, 0.0, params.reactive_valid > 0.5 && r >= HUD_REACTIVE);
-        {% if dx == 1 && dy == 1 %}r_centre = r;{% endif %}
-        reactive = max(reactive, r * keep);
         {% else %}
         let keep = 1.0;
         {% endif %}
-        let s = tile[ti];
-        let y = s.xyz;
-        let w = w{{ dx }}.x * w{{ dy }}.y * keep * inside;
-        current_y += y * w;
-        weight_sum += w;
-        {% if id_test %}
-        if (tile_id[ti] == centre_id) {
-            own_y += y * w;
-            own_weight += w;
-        }
-        {% endif %}
-        confidence = max(confidence, w);
-        m1 += y * keep * inside;
-        m2 += y * y * keep * inside;
-        kept += keep * inside;
-        let z = s.w;
-        {% if dx == 0 && dy == 1 %}z_left = z;{% endif %}
-        {% if dx == 2 && dy == 1 %}z_right = z;{% endif %}
-        {% if dx == 1 && dy == 0 %}z_up = z;{% endif %}
-        {% if dx == 1 && dy == 2 %}z_down = z;{% endif %}
-        // HUD pixels stay out of the nearest / farthest search too: the scene
-        // depth under a HUD pixel is the world behind it, but its vector is
-        // the HUD's.
+        let z = tile[ti].w;
         if (keep > 0.5 && nearer(z, nearest_depth)) {
             nearest_depth = z;
             nearest_p = p;
@@ -600,16 +537,6 @@ fn cs_main(
     }
     {% endfor %}
     {% endfor %}
-    // No sample kept: every pixel of the 3x3 is HUD, and the pass-through
-    // below replaces the result. Keep the arithmetic finite until then.
-    if (weight_sum <= 0.0) {
-        current_y = centre.xyz;
-        weight_sum = 1.0;
-        m1 = centre.xyz;
-        m2 = m1 * m1;
-        kept = 1.0;
-    }
-    var current = max(ycocg_to_rgb(current_y / weight_sum), vec3<f32>(0.0));
 
     // ---- 4.3 Motion vector of the nearest pixel (G1, G3) ----------------
     var v = textureLoad(velocity_tex, nearest_p, 0).xy;
@@ -617,7 +544,7 @@ fn cs_main(
     if (sky) {
         // No geometry anywhere in the 3x3: the vector is the camera's
         // rotation only.
-        v = taa_sky_velocity(uv_q, camera_from_raw(camera_raw));
+        v = taa_sky_velocity(uv_q);
     }
     let speed_px = length(v * O);
 
@@ -633,7 +560,7 @@ fn cs_main(
         v_far = textureLoad(velocity_tex, farthest_p, 0).xy;
     }
     if (is_sky(farthest_depth)) {
-        v_far = taa_sky_velocity(uv_q, camera_from_raw(camera_raw));
+        v_far = taa_sky_velocity(uv_q);
     }
     let edge_motion = clamp(
         length((v - v_far) * O) / max(params.motion_edge_speed, 1.0e-4),
@@ -641,13 +568,9 @@ fn cs_main(
         1.0,
     );
 
-    // ---- 4.5 History fetch (G4) ------------------------------------------
+    // Where the history is fetched (4.5): the previous depth is read there
+    // too. The fetch itself waits for phase B.
     let uv_hist = uv_q - v;
-    let on_screen = all(uv_hist >= vec2<f32>(0.0)) && all(uv_hist <= vec2<f32>(1.0));
-    let hist_texel = clamp(vec2<i32>(floor(uv_hist * O)), vec2<i32>(0), post_dims - 1);
-    let n_prev = textureLoad(history_prev_tex, hist_texel, 0).a;
-    // Fetched in the stored space, then moved to the working space.
-    let history_rgb = to_work(untonemap(sample_history(uv_hist, O)));
 
     // ---- 4.7 Disocclusion (G6) -------------------------------------------
     // Both sides compare two PREVIOUS-frame distances: where a surface point
@@ -715,6 +638,11 @@ fn cs_main(
         let uv_hist_own = uv_q - v_own;
         let is_static = length((uv_hist_own - own.xy) * O) < 0.1;
         let d_own = view_distance(z_own);
+        // The four axis neighbours' depths, straight from the tile.
+        let z_left = tile[u32(base.y * TILE + base.x - 1)].w;
+        let z_right = tile[u32(base.y * TILE + base.x + 1)].w;
+        let z_up = tile[u32((base.y - 1) * TILE + base.x)].w;
+        let z_down = tile[u32((base.y + 1) * TILE + base.x)].w;
         let slope = max(
             max(abs(view_distance(z_left) - d_own), abs(view_distance(z_right) - d_own)),
             max(abs(view_distance(z_up) - d_own), abs(view_distance(z_down) - d_own)),
@@ -870,6 +798,107 @@ fn cs_main(
             {% endif %}
         }
     }
+
+    // ---- 4.5 History fetch (G4) (phase B from here) ----------------------
+    // Before the colour pass, not after it: the fetch leaves four values to
+    // carry across that pass, the pass would leave its sums to carry across
+    // the six history reads.
+    let on_screen = all(uv_hist >= vec2<f32>(0.0)) && all(uv_hist <= vec2<f32>(1.0));
+    let hist_texel = clamp(vec2<i32>(floor(uv_hist * O)), vec2<i32>(0), post_dims - 1);
+    let n_prev = textureLoad(history_prev_tex, hist_texel, 0).a;
+    // Fetched in the stored space, then moved to the working space.
+    let history_rgb = to_work(untonemap(sample_history(uv_hist, O)));
+
+    // The kernel is separable: exp(-k (dx^2 + dy^2)) = exp(-k dx^2) exp(-k dy^2).
+    // A sample sits at p + 0.5 - j (G2: the jitter is removed here, where the
+    // current frame is sampled, never in the vector).
+    let dxy0 = vec2<f32>(clamp(p0 - 1, vec2<i32>(0), p_max)) + 0.5 - jitter - r_pos;
+    let dxy1 = vec2<f32>(p0) + 0.5 - jitter - r_pos;
+    let dxy2 = vec2<f32>(clamp(p0 + 1, vec2<i32>(0), p_max)) + 0.5 - jitter - r_pos;
+    let k = params.kernel_sharpness;
+    let w0 = exp(-k * dxy0 * dxy0);
+    let w1 = exp(-k * dxy1 * dxy1);
+    let w2 = exp(-k * dxy2 * dxy2);
+
+    // ---- 4.2 / 4.6 The colours of the 3x3 render pixels ------------------
+    // Accumulates the reconstructed current colour (in YCoCg), the
+    // unweighted YCoCg moments for the clip box and the largest reactive
+    // value. The tile is workgroup memory, so reading it a second time (after
+    // phase A's depths) costs no texture load.
+    var current_y = vec3<f32>(0.0);
+    var weight_sum = 0.0;
+    var confidence = 0.0;
+    var m1 = vec3<f32>(0.0);
+    var m2 = vec3<f32>(0.0);
+    var reactive = 0.0;
+    {% if reactive %}
+    // The centre's mask value (the HUD test below reuses it at native).
+    var r_centre = 0.0;
+    {% endif %}
+    // Samples that count: all 9, minus opaque-path HUD pixels in the
+    // reactive variant (the HUD is not part of the world's neighbourhood).
+    var kept = 0.0;
+    {% if id_test %}
+    // The same reconstruction restricted to the centre's own object (its
+    // mesh id): the NEW history of a pixel whose history is thrown away
+    // (disoccluded) starts from it, so the object that just left the pixel
+    // does not live on in the history through the kernel (the displayed
+    // colour keeps the full reconstruction, like the reference).
+    let centre_id = tile_id[u32(base.y * TILE + base.x)];
+    var own_y = vec3<f32>(0.0);
+    var own_weight = 0.0;
+    {% endif %}
+    {% for dy in 0..3 %}
+    {% for dx in 0..3 %}
+    {
+        // One tap of the unrolled 3x3 (weight w{{ dx }}.x * w{{ dy }}.y).
+        let p = clamp(p0 + vec2<i32>({{ dx }} - 1, {{ dy }} - 1), vec2<i32>(0), p_max);
+        let ti = u32((base.y + {{ dy }} - 1) * TILE + base.x + {{ dx }} - 1);
+        // A tap outside the image is the edge sample again: counting it
+        // twice narrows the clip box on the border rows (it then clips the
+        // history every frame and the edge row flickers) and doubles the
+        // edge sample's weight. Only the real taps count.
+        let inside = select(0.0, 1.0, all(p == p0 + vec2<i32>({{ dx }} - 1, {{ dy }} - 1)));
+        {% if reactive %}
+        // A mask value of exactly 1 marks a HUD pixel (see HUD_REACTIVE). It
+        // must not reach its neighbours in any way: not through the reactive
+        // max (an aliased halo), not through the reconstruction or the clip
+        // box (a HUD-coloured fringe that the history would then keep).
+        let r = tile_reactive[ti];
+        let keep = select(1.0, 0.0, params.reactive_valid > 0.5 && r >= HUD_REACTIVE);
+        {% if dx == 1 && dy == 1 %}r_centre = r;{% endif %}
+        reactive = max(reactive, r * keep);
+        {% else %}
+        let keep = 1.0;
+        {% endif %}
+        let y = tile[ti].xyz;
+        let w = w{{ dx }}.x * w{{ dy }}.y * keep * inside;
+        current_y += y * w;
+        weight_sum += w;
+        {% if id_test %}
+        if (tile_id[ti] == centre_id) {
+            own_y += y * w;
+            own_weight += w;
+        }
+        {% endif %}
+        confidence = max(confidence, w);
+        m1 += y * keep * inside;
+        m2 += y * y * keep * inside;
+        kept += keep * inside;
+    }
+    {% endfor %}
+    {% endfor %}
+    // No sample kept: every pixel of the 3x3 is HUD, and the pass-through
+    // below replaces the result. Keep the arithmetic finite until then.
+    if (weight_sum <= 0.0) {
+        let centre = tile[u32(base.y * TILE + base.x)];
+        current_y = centre.xyz;
+        weight_sum = 1.0;
+        m1 = centre.xyz;
+        m2 = m1 * m1;
+        kept = 1.0;
+    }
+    var current = max(ycocg_to_rgb(current_y / weight_sum), vec3<f32>(0.0));
 
     // ---- 4.6 Variance clip (G5). UNCONDITIONAL: wgsl_validation pins it. -
     // The box comes from the current frame's plain 3x3, in YCoCg of the

@@ -16,39 +16,33 @@ const SPEC_AA_FLOOR_START_LOD: f32 = 1.0;
 const SPEC_AA_FLOOR_PER_LOD: f32 = 0.12;
 const SPEC_AA_FLOOR_MAX: f32 = 0.45;
 
+// What the texture samples need for their gradients. Derivatives depend only
+// on a texture's UV set, so instead of one per texture (up to ~24 UvDerivs,
+// nearly 100 floats held live across the whole material evaluation, which
+// kept this kernel's occupancy low) there is UV set 0's, shared by every
+// texture on it, and the barycentric derivatives to work out any other set
+// at its sample (`pbr_grad`).
 struct PbrMaterialGradients {
-    base_color: UvDerivs,
-    metallic_roughness: UvDerivs,
-    normal: UvDerivs,
-    occlusion: UvDerivs,
-    emissive: UvDerivs,
-    specular: UvDerivs,
-    specular_color: UvDerivs,
-    transmission: UvDerivs,
-    volume_thickness: UvDerivs,
-    // KHR_materials_clearcoat
-    clearcoat: UvDerivs,
-    clearcoat_roughness: UvDerivs,
-    clearcoat_normal: UvDerivs,
-    // KHR_materials_sheen
-    sheen_color: UvDerivs,
-    sheen_roughness: UvDerivs,
-    // KHR_materials_diffuse_transmission
-    diffuse_transmission: UvDerivs,
-    diffuse_transmission_color: UvDerivs,
-    // KHR_materials_anisotropy
-    anisotropy: UvDerivs,
-    // KHR_materials_iridescence
-    iridescence: UvDerivs,
-    iridescence_thickness: UvDerivs,
-    {% if pbr_features.secondary_maps %}
-    // Secondary / detail maps (engine extension)
-    secondary_base_color: UvDerivs,
-    secondary_normal: UvDerivs,
-    secondary_metallic_roughness: UvDerivs,
-    secondary_occlusion: UvDerivs,
-    secondary_emissive: UvDerivs,
-    {% endif %}
+    bary_derivs: vec4<f32>,
+    set0: UvDerivs,
+}
+
+// The gradient for a texture: UV set 0's, else its own set's, computed here.
+fn pbr_grad(
+    g: PbrMaterialGradients,
+    tex_info: TextureInfo,
+    triangle_indices: vec3<u32>,
+    attribute_data_offset: u32,
+    vertex_attribute_stride: u32,
+    uv_sets_index: u32,
+) -> UvDerivs {
+    if (tex_info.uv_set_index == 0u) {
+        return g.set0;
+    }
+    return uv_set_derivatives(
+        g.bary_derivs, triangle_indices, attribute_data_offset, vertex_attribute_stride,
+        uv_sets_index, tex_info.uv_set_index,
+    );
 }
 {% endif %}
 
@@ -74,16 +68,56 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
     {% else %}
     let emissive_strength = 1.0;
     {% endif %}
+    {% if pbr_features.ior %}
     let ior = pbr_material_load_ior(material.ior_index);
+    {% else %}
+    let ior = pbr_material_load_ior(0u); // absent: the defaults, no loads
+    {% endif %}
+    {% if pbr_features.specular %}
     let specular = pbr_material_load_specular(material.specular_index);
+    {% else %}
+    let specular = pbr_material_load_specular(0u); // absent: the defaults, no loads
+    {% endif %}
+    {% if pbr_features.transmission %}
     let transmission = pbr_material_load_transmission(material.transmission_index);
+    {% else %}
+    let transmission = pbr_material_load_transmission(0u); // absent: the defaults, no loads
+    {% endif %}
+    {% if pbr_features.volume %}
     let volume = pbr_material_load_volume(material.volume_index);
+    {% else %}
+    let volume = pbr_material_load_volume(0u); // absent: the defaults, no loads
+    {% endif %}
+    {% if pbr_features.clearcoat %}
     let clearcoat = pbr_material_load_clearcoat(material.clearcoat_index);
+    {% else %}
+    let clearcoat = pbr_material_load_clearcoat(0u); // absent: the defaults, no loads
+    {% endif %}
+    {% if pbr_features.sheen %}
     let sheen = pbr_material_load_sheen(material.sheen_index);
+    {% else %}
+    let sheen = pbr_material_load_sheen(0u); // absent: the defaults, no loads
+    {% endif %}
+    {% if pbr_features.dispersion %}
     let dispersion = pbr_material_load_dispersion(material.dispersion_index);
+    {% else %}
+    let dispersion = pbr_material_load_dispersion(0u); // absent: the defaults, no loads
+    {% endif %}
+    {% if pbr_features.diffuse_transmission %}
     let diffuse_trans = pbr_material_load_diffuse_transmission(material.diffuse_transmission_index);
+    {% else %}
+    let diffuse_trans = pbr_material_load_diffuse_transmission(0u); // absent: the defaults, no loads
+    {% endif %}
+    {% if pbr_features.anisotropy %}
     let anisotropy = pbr_material_load_anisotropy(material.anisotropy_index);
+    {% else %}
+    let anisotropy = pbr_material_load_anisotropy(0u); // absent: the defaults, no loads
+    {% endif %}
+    {% if pbr_features.iridescence %}
     let iridescence = pbr_material_load_iridescence(material.iridescence_index);
+    {% else %}
+    let iridescence = pbr_material_load_iridescence(0u); // absent: the defaults, no loads
+    {% endif %}
     {% if pbr_features.secondary_maps %}
     let secondary = pbr_material_load_secondary_maps(material.secondary_maps_index);
     {% endif %}
@@ -98,7 +132,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.base_color,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, material.base_color_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
     );
 
     // Multiply base color by vertex color if present (index 0 means absent).
@@ -131,7 +165,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         );
-        let s_tex = {{ mipmap.sample_fn() }}(secondary.base_color_tex_info, s_uv{% if mipmap.is_gradient() %}, gradients.secondary_base_color{% endif %});
+        let s_tex = {{ mipmap.sample_fn() }}(secondary.base_color_tex_info, s_uv{% if mipmap.is_gradient() %}, pbr_grad(gradients, secondary.base_color_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index){% endif %});
         let detail = mix(vec3<f32>(1.0), s_tex.rgb * 2.0, secondary.base_color_strength);
         base = vec4<f32>(base.rgb * detail, base.a);
     }
@@ -148,7 +182,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
     var metallic_roughness = _pbr_material_metallic_roughness_color{{ mipmap.suffix() }}(
         material,
         metallic_roughness_uv,
-        {% if mipmap.is_gradient() %}gradients.metallic_roughness,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, material.metallic_roughness_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
     );
 
     {% if mipmap.is_gradient() %}
@@ -167,7 +201,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
         let mr_lod = texture_pool_grad_lod(
             material.metallic_roughness_tex_info,
             metallic_roughness_uv,
-            gradients.metallic_roughness,
+            pbr_grad(gradients, material.metallic_roughness_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),
         );
         let rough_floor = min(
             SPEC_AA_FLOOR_PER_LOD * max(mr_lod - SPEC_AA_FLOOR_START_LOD, 0.0),
@@ -192,7 +226,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         );
-        let s_tex = {{ mipmap.sample_fn() }}(secondary.metallic_roughness_tex_info, s_uv{% if mipmap.is_gradient() %}, gradients.secondary_metallic_roughness{% endif %});
+        let s_tex = {{ mipmap.sample_fn() }}(secondary.metallic_roughness_tex_info, s_uv{% if mipmap.is_gradient() %}, pbr_grad(gradients, secondary.metallic_roughness_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index){% endif %});
         let detail_rough = mix(0.5, s_tex.g, secondary.metallic_roughness_strength);
         let detail_metal = mix(1.0, s_tex.b, secondary.metallic_roughness_strength);
         metallic_roughness = vec2<f32>(
@@ -212,7 +246,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.normal,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, material.normal_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
         geometry_tbn,
         {% if pbr_features.secondary_maps %}
         secondary,
@@ -224,7 +258,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.secondary_normal,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, secondary.normal_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
         {% endif %}
     );
 
@@ -238,7 +272,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.occlusion,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, material.occlusion_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
     );
 
     {% if pbr_features.secondary_maps %}
@@ -252,7 +286,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         );
-        let s_tex = {{ mipmap.sample_fn() }}(secondary.occlusion_tex_info, s_uv{% if mipmap.is_gradient() %}, gradients.secondary_occlusion{% endif %});
+        let s_tex = {{ mipmap.sample_fn() }}(secondary.occlusion_tex_info, s_uv{% if mipmap.is_gradient() %}, pbr_grad(gradients, secondary.occlusion_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index){% endif %});
         occlusion *= mix(1.0, s_tex.r, secondary.occlusion_strength);
     }
     {% endif %}
@@ -268,7 +302,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.emissive,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, material.emissive_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
     );
 
     {% if pbr_features.secondary_maps %}
@@ -282,7 +316,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         );
-        let s_tex = {{ mipmap.sample_fn() }}(secondary.emissive_tex_info, s_uv{% if mipmap.is_gradient() %}, gradients.secondary_emissive{% endif %});
+        let s_tex = {{ mipmap.sample_fn() }}(secondary.emissive_tex_info, s_uv{% if mipmap.is_gradient() %}, pbr_grad(gradients, secondary.emissive_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index){% endif %});
         emissive += mix(vec3<f32>(0.0), s_tex.rgb, secondary.emissive_strength);
     }
     {% endif %}
@@ -297,7 +331,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.specular,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, specular.tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
     );
 
     let specular_color_factor = _pbr_specular_color{{ mipmap.suffix() }}(
@@ -310,7 +344,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.specular_color,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, specular.color_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
     );
 
     let transmission_factor = _pbr_transmission{{ mipmap.suffix() }}(
@@ -323,7 +357,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.transmission,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, transmission.tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
     );
 
     let volume_thickness = _pbr_volume_thickness{{ mipmap.suffix() }}(
@@ -336,7 +370,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.volume_thickness,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, volume.thickness_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
     );
 
     // Clearcoat sampling
@@ -350,7 +384,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.clearcoat,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, clearcoat.tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
     );
 
     let clearcoat_roughness_factor = _pbr_clearcoat_roughness{{ mipmap.suffix() }}(
@@ -363,7 +397,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.clearcoat_roughness,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, clearcoat.roughness_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
     );
 
     let clearcoat_normal_value = _pbr_clearcoat_normal{{ mipmap.suffix() }}(
@@ -376,7 +410,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.clearcoat_normal,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, clearcoat.normal_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
         geometry_tbn,
         (material.normal_packing >> 2u) & 3u,
     );
@@ -392,7 +426,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.sheen_color,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, sheen.color_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
     );
 
     let sheen_roughness_factor = _pbr_sheen_roughness{{ mipmap.suffix() }}(
@@ -405,7 +439,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.sheen_roughness,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, sheen.roughness_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
     );
 
     // Diffuse transmission
@@ -419,7 +453,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.diffuse_transmission,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, diffuse_trans.tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
     );
 
     let diffuse_trans_color = _pbr_diffuse_transmission_color{{ mipmap.suffix() }}(
@@ -432,7 +466,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.diffuse_transmission_color,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, diffuse_trans.color_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
     );
 
     // Anisotropy
@@ -447,7 +481,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.anisotropy,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, anisotropy.tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
     );
 
     // Iridescence
@@ -461,7 +495,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.iridescence,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, iridescence.tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
     );
 
     let iridescence_thickness = _pbr_iridescence_thickness{{ mipmap.suffix() }}(
@@ -474,7 +508,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             vertex_attribute_stride,
             uv_sets_index,
         ),
-        {% if mipmap.is_gradient() %}gradients.iridescence_thickness,{% endif %}
+        {% if mipmap.is_gradient() %}pbr_grad(gradients, iridescence.thickness_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),{% endif %}
     );
 
     // Per-feature gating: an off feature emits a compile-time

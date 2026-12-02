@@ -121,7 +121,6 @@ fn msaa_load_sample_textures(coords: vec2<i32>, sample_index: u32) -> MsaaSample
 
         // Compute material color with gradient-based mipmapping
         fn compute_material_color(
-            camera: Camera,
             triangle_indices: vec3<u32>,
             attribute_data_offset: u32,
             triangle_index: u32,
@@ -135,15 +134,11 @@ fn msaa_load_sample_textures(coords: vec2<i32>, sample_index: u32) -> MsaaSample
             screen_coords: vec2<i32>,
         ) -> PbrMaterialColor {
             let gradients = pbr_get_gradients(
-                barycentric,
                 bary_derivs,
-                pbr_material,
                 triangle_indices,
                 attribute_data_offset,
                 vertex_attribute_stride,
                 uv_sets_index,
-                geometry_tbn.N,
-                camera.view
             );
 
             var color = pbr_get_material_color_grad(
@@ -168,7 +163,6 @@ fn msaa_load_sample_textures(coords: vec2<i32>, sample_index: u32) -> MsaaSample
     {% when MipmapMode::None %}
         // Compute material color without mipmapping
         fn compute_material_color(
-            camera: Camera,
             triangle_indices: vec3<u32>,
             attribute_data_offset: u32,
             triangle_index: u32,

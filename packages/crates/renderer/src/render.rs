@@ -1471,7 +1471,17 @@ impl AwsmRenderer {
             }
         };
 
-        {
+        // The clear only shows where no opaque kernel writes: HUD pixels,
+        // MSAA edge samples, and pixels of a bucket whose pipeline is not
+        // built yet. With none of those this frame, every pixel is written
+        // and the full-screen clear is skipped.
+        let opaque_writes_every_pixel = ctx.anti_aliasing.msaa_sample_count.is_none()
+            && renderables.hud.is_empty()
+            && self
+                .render_passes
+                .material_opaque
+                .writes_every_pixel(&ctx, renderables.opaque);
+        if !opaque_writes_every_pixel {
             let _maybe_span_guard =
                 crate::profiling::cpu_scope(&self.logging, "Clear opaque", true);
 
