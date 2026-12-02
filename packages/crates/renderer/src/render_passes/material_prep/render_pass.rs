@@ -35,7 +35,7 @@ use crate::{
     render_passes::{
         material_opaque::edge_buffers::MaterialEdgeBuffers,
         material_prep::{
-            bind_group::MaterialPrepBindGroups,
+            bind_group::{MaterialPrepBindGroups, PrepGroupLayout},
             buffers::EdgeShadowBuffer,
             shader::cache_key::{ShaderCacheKeyMaterialPrep, ShaderCacheKeyShadowBlur},
         },
@@ -188,9 +188,6 @@ impl MaterialPrepPipelines {
                 .render_texture_formats
                 .taa_prep_velocity(ctx.anti_aliasing);
         let half = ctx.prep_config.shadow_mask_half;
-        pipeline_cache_keys.push(
-            main_cache_key(ctx, bind_groups, multisampled_geometry, velocity, "cs_prep").await?,
-        );
         slots.push(match (half, velocity) {
             (false, true) => PrepPipelineSlot::MainVelocity,
             (false, false) => PrepPipelineSlot::Main {
@@ -202,16 +199,6 @@ impl MaterialPrepPipelines {
             },
         });
         if half {
-            pipeline_cache_keys.push(
-                main_cache_key(
-                    ctx,
-                    bind_groups,
-                    multisampled_geometry,
-                    velocity,
-                    "cs_prep_shadow_half",
-                )
-                .await?,
-            );
             slots.push(if velocity {
                 PrepPipelineSlot::HalfShadowVelocity
             } else {
@@ -222,7 +209,6 @@ impl MaterialPrepPipelines {
         }
 
         if multisampled_geometry && edge_resolve_enabled {
-            pipeline_cache_keys.push(edge_cache_key(ctx, bind_groups).await?);
             slots.push(if half {
                 PrepPipelineSlot::HalfEdge
             } else {
@@ -231,16 +217,16 @@ impl MaterialPrepPipelines {
         }
 
         if ctx.prep_config.denoise {
-            pipeline_cache_keys
-                .push(blur_cache_key(ctx, bind_groups, multisampled_geometry, "cs_blur_h").await?);
             slots.push(PrepPipelineSlot::BlurH {
                 multisampled: multisampled_geometry,
             });
-            pipeline_cache_keys
-                .push(blur_cache_key(ctx, bind_groups, multisampled_geometry, "cs_blur_v").await?);
             slots.push(PrepPipelineSlot::BlurV {
                 multisampled: multisampled_geometry,
             });
+        }
+
+        for slot in &slots {
+            pipeline_cache_keys.push(slot_cache_key(ctx, bind_groups, *slot).await?);
         }
 
         Ok(MaterialPrepPrewarmDescriptors {
@@ -284,7 +270,7 @@ impl MaterialPrepPipelines {
     }
 
     /// Every slot, in a fixed order.
-    const ALL_SLOTS: [PrepPipelineSlot; 15] = [
+    pub(crate) const ALL_SLOTS: [PrepPipelineSlot; 15] = [
         PrepPipelineSlot::Main { multisampled: true },
         PrepPipelineSlot::Main {
             multisampled: false,
@@ -527,10 +513,11 @@ impl MaterialPrepRenderPass {
         let half = || {
             let (shadow, main) = self.pipelines.half_keys(multisampled, velocity)?;
             let bindings = self.bind_groups.half_shadow().filter(|h| {
-                h.targets.size
-                    == crate::render_passes::material_prep::buffers::half_shadow_size(
-                        ctx.render_texture_views.render_size,
-                    )
+                h.multisampled == multisampled
+                    && h.targets.size
+                        == crate::render_passes::material_prep::buffers::half_shadow_size(
+                            ctx.render_texture_views.render_size,
+                        )
             })?;
             Some(PrepDispatch::Half {
                 shadow: ctx.pipelines.compute.get(shadow).ok()?,
@@ -601,7 +588,6 @@ impl MaterialPrepRenderPass {
                 )
                 .into(),
         ));
-        compute_pass.set_bind_group(0, bind_group, None)?;
         compute_pass.set_bind_group(1, lights_bind_group, None)?;
         compute_pass.set_bind_group(2, shadows_bind_group, None)?;
 
@@ -622,7 +608,10 @@ impl MaterialPrepRenderPass {
                     // half-resolution samples are not needed (`cs_prep`
                     // then fills it from whatever the targets hold).
                     if ctx.shadows.any_active() {
+                        // Its own group 0 (the inputs only): see
+                        // `PrepPipelineSlot::group_layouts`.
                         compute_pass.set_pipeline(shadow);
+                        compute_pass.set_bind_group(0, &bindings.main_bind_group, None)?;
                         compute_pass.set_bind_group(3, &bindings.out_bind_group, None)?;
                         compute_pass.dispatch_workgroups(
                             bindings.targets.size.0.div_ceil(8),
@@ -634,6 +623,7 @@ impl MaterialPrepRenderPass {
                     compute_pass.set_bind_group(3, &bindings.in_bind_group, None)?;
                 }
             }
+            compute_pass.set_bind_group(0, bind_group, None)?;
             compute_pass.dispatch_workgroups(workgroups_x, Some(workgroups_y), Some(1));
         }
 
@@ -851,142 +841,126 @@ impl MaterialPrepRenderPass {
     }
 }
 
-/// Derives the `cs_prep` pipeline CACHE KEY for one MSAA-geometry variant —
-/// no compile; the key joins the cross-renderer pool. The `shaders.get_key`
-/// await is a cache hit (the pooled shader batch ran first).
-///
-/// `entry_point`: `cs_prep`, or `cs_prep_shadow_half` (half variant only).
-/// Under `prep_config.shadow_mask_half` the layout gains group(3): the
-/// half-resolution targets, written by `cs_prep_shadow_half` ("out") and read
-/// by `cs_prep` ("in").
-async fn main_cache_key(
-    ctx: &mut RenderPassInitContext<'_>,
-    bind_groups: &MaterialPrepBindGroups,
-    multisampled_geometry: bool,
-    velocity: bool,
-    entry_point: &str,
-) -> Result<ComputePipelineCacheKey> {
-    let half = ctx.prep_config.shadow_mask_half;
-    let bgl_key = if multisampled_geometry {
-        bind_groups.multisampled_bind_group_layout_key
-    } else if velocity {
-        bind_groups.velocity_bind_group_layout_key
-    } else {
-        bind_groups.singlesampled_bind_group_layout_key
-    };
-    let mut layout = vec![
-        bgl_key,
-        bind_groups.lights_bind_group_layout_key,
-        bind_groups.shadows_bind_group_layout_key,
-    ];
-    if half {
-        layout.push(if entry_point == "cs_prep_shadow_half" {
-            bind_groups.half_out_bind_group_layout_key
-        } else {
-            bind_groups.half_in_bind_group_layout_key
-        });
+impl PrepPipelineSlot {
+    /// The bind group layouts of this slot's pipeline layout, in group order.
+    /// The one place a prep pipeline layout is composed: `slot_cache_key`
+    /// builds from it, and the storage-texture budget test checks it.
+    pub fn group_layouts(self) -> Vec<PrepGroupLayout> {
+        use PrepGroupLayout as G;
+        let main = |multisampled: bool, velocity: bool| {
+            vec![
+                G::Main {
+                    multisampled,
+                    velocity,
+                },
+                G::Lights,
+                G::Shadows,
+            ]
+        };
+        let with = |mut groups: Vec<G>, last: G| {
+            groups.push(last);
+            groups
+        };
+        match self {
+            Self::Main { multisampled } => main(multisampled, false),
+            Self::MainVelocity => main(false, true),
+            Self::Edge | Self::HalfEdge => with(main(true, false), G::Edge),
+            Self::HalfMain { multisampled } => with(main(multisampled, false), G::HalfIn),
+            Self::HalfMainVelocity => with(main(false, true), G::HalfIn),
+            // Its own group 0: the main group's storage-texture outputs plus
+            // its two would exceed the per-stage storage-texture limit.
+            Self::HalfShadow { multisampled } => vec![
+                G::HalfMain { multisampled },
+                G::Lights,
+                G::Shadows,
+                G::HalfOut,
+            ],
+            Self::HalfShadowVelocity => vec![
+                G::HalfMain {
+                    multisampled: false,
+                },
+                G::Lights,
+                G::Shadows,
+                G::HalfOut,
+            ],
+            Self::BlurH { multisampled } | Self::BlurV { multisampled } => {
+                vec![G::Blur { multisampled }]
+            }
+        }
     }
+
+    /// `(entry point, multisampled, velocity, half)`: the entry point and,
+    /// for the prep megashader's slots, its module. The blur slots' module
+    /// is the blur shader (`multisampled` only).
+    fn shader(self) -> (&'static str, bool, bool, bool) {
+        match self {
+            Self::Main { multisampled } => ("cs_prep", multisampled, false, false),
+            Self::MainVelocity => ("cs_prep", false, true, false),
+            Self::Edge => ("cs_prep_edge", true, false, false),
+            Self::HalfMain { multisampled } => ("cs_prep", multisampled, false, true),
+            Self::HalfMainVelocity => ("cs_prep", false, true, true),
+            // The module `cs_prep` of the same branch uses, so the half path
+            // compiles one megashader module.
+            Self::HalfShadow { multisampled } => ("cs_prep_shadow_half", multisampled, false, true),
+            Self::HalfShadowVelocity => ("cs_prep_shadow_half", false, true, true),
+            Self::HalfEdge => ("cs_prep_edge", true, false, true),
+            Self::BlurH { multisampled } => ("cs_blur_h", multisampled, false, false),
+            Self::BlurV { multisampled } => ("cs_blur_v", multisampled, false, false),
+        }
+    }
+}
+
+/// Derives one prep pipeline's CACHE KEY — no compile; the key joins the
+/// cross-renderer pool. The `shaders.get_key` await is a cache hit (the
+/// pooled shader batch ran first). Layout: [`PrepPipelineSlot::group_layouts`].
+async fn slot_cache_key(
+    ctx: &mut RenderPassInitContext<'_>,
+    bind_groups: &MaterialPrepBindGroups,
+    slot: PrepPipelineSlot,
+) -> Result<ComputePipelineCacheKey> {
     let pipeline_layout_key = ctx.pipeline_layouts.get_key(
         ctx.gpu,
         ctx.bind_group_layouts,
-        PipelineLayoutCacheKey::new(layout),
+        PipelineLayoutCacheKey::new(
+            slot.group_layouts()
+                .into_iter()
+                .map(|layout| bind_groups.layout_key_for(layout))
+                .collect(),
+        ),
     )?;
-    let shader_key = ctx
-        .shaders
-        .get_key(
-            ctx.gpu,
-            ShaderCacheKeyMaterialPrep {
-                msaa_sample_count: if multisampled_geometry { Some(4) } else { None },
-                max_shadow_casters: ctx.prep_config.clamped_k(),
-                sscs_enabled: ctx.prep_config.sscs_enabled,
-                sscs_step_count: ctx.prep_config.sscs_step_count,
-                reverse_z: ctx.features.reverse_z,
-                velocity,
-                half_res_shadows: half,
-            },
-        )
-        .await?;
-    Ok(ComputePipelineCacheKey::new(shader_key, pipeline_layout_key).with_entry_point(entry_point))
-}
-
-/// Stage 5b-shadow: derives the `cs_prep_edge` pipeline CACHE KEY (MSAA only).
-/// Shares the MSAA prep shader module (same cache key as the multisampled
-/// `cs_prep`); its pipeline layout adds group(3) = the edge layout (edge_data +
-/// edge_layout + edge_shadow_out) on top of the multisampled main + lights +
-/// shadows groups.
-async fn edge_cache_key(
-    ctx: &mut RenderPassInitContext<'_>,
-    bind_groups: &MaterialPrepBindGroups,
-) -> Result<ComputePipelineCacheKey> {
-    let edge_bgl_key = bind_groups
-        .edge_bind_group_layout_key
-        .expect("edge bind group layout must exist under MSAA");
-    let pipeline_layout_key = ctx.pipeline_layouts.get_key(
-        ctx.gpu,
-        ctx.bind_group_layouts,
-        PipelineLayoutCacheKey::new(vec![
-            bind_groups.multisampled_bind_group_layout_key,
-            bind_groups.lights_bind_group_layout_key,
-            bind_groups.shadows_bind_group_layout_key,
-            edge_bgl_key,
-        ]),
-    )?;
-    let shader_key = ctx
-        .shaders
-        .get_key(
-            ctx.gpu,
-            ShaderCacheKeyMaterialPrep {
-                msaa_sample_count: Some(4),
-                max_shadow_casters: ctx.prep_config.clamped_k(),
-                sscs_enabled: ctx.prep_config.sscs_enabled,
-                sscs_step_count: ctx.prep_config.sscs_step_count,
-                reverse_z: ctx.features.reverse_z,
-                velocity: false,
-                // The live resolution's module, so the half path compiles
-                // one MSAA module, not two (the kernel is the same).
-                half_res_shadows: ctx.prep_config.shadow_mask_half,
-            },
-        )
-        .await?;
-    Ok(
-        ComputePipelineCacheKey::new(shader_key, pipeline_layout_key)
-            .with_entry_point("cs_prep_edge"),
-    )
-}
-
-/// Derives one shadow-denoise blur pipeline CACHE KEY (`entry_point` =
-/// `cs_blur_h` or `cs_blur_v`) for one MSAA-geometry variant. Both entry
-/// points share the one blur shader module (same `ShaderCacheKeyShadowBlur`);
-/// only the pipeline's entry point + the H/V bind group differ. Pipeline
-/// layout = the single blur bind group at group(0).
-async fn blur_cache_key(
-    ctx: &mut RenderPassInitContext<'_>,
-    bind_groups: &MaterialPrepBindGroups,
-    multisampled_geometry: bool,
-    entry_point: &str,
-) -> Result<ComputePipelineCacheKey> {
-    let bgl_key = if multisampled_geometry {
-        bind_groups.blur_multisampled_bind_group_layout_key
-    } else {
-        bind_groups.blur_singlesampled_bind_group_layout_key
+    let (entry_point, multisampled, velocity, half_res_shadows) = slot.shader();
+    let msaa_sample_count = if multisampled { Some(4) } else { None };
+    let shader_key = match slot {
+        PrepPipelineSlot::BlurH { .. } | PrepPipelineSlot::BlurV { .. } => {
+            ctx.shaders
+                .get_key(
+                    ctx.gpu,
+                    ShaderCacheKeyShadowBlur {
+                        msaa_sample_count,
+                        max_shadow_casters: ctx.prep_config.clamped_k(),
+                        radius: ctx.prep_config.clamped_denoise_radius(),
+                        reverse_z: ctx.features.reverse_z,
+                    },
+                )
+                .await?
+        }
+        _ => {
+            ctx.shaders
+                .get_key(
+                    ctx.gpu,
+                    ShaderCacheKeyMaterialPrep {
+                        msaa_sample_count,
+                        max_shadow_casters: ctx.prep_config.clamped_k(),
+                        sscs_enabled: ctx.prep_config.sscs_enabled,
+                        sscs_step_count: ctx.prep_config.sscs_step_count,
+                        reverse_z: ctx.features.reverse_z,
+                        velocity,
+                        half_res_shadows,
+                    },
+                )
+                .await?
+        }
     };
-    let pipeline_layout_key = ctx.pipeline_layouts.get_key(
-        ctx.gpu,
-        ctx.bind_group_layouts,
-        PipelineLayoutCacheKey::new(vec![bgl_key]),
-    )?;
-    let shader_key = ctx
-        .shaders
-        .get_key(
-            ctx.gpu,
-            ShaderCacheKeyShadowBlur {
-                msaa_sample_count: if multisampled_geometry { Some(4) } else { None },
-                max_shadow_casters: ctx.prep_config.clamped_k(),
-                radius: ctx.prep_config.clamped_denoise_radius(),
-                reverse_z: ctx.features.reverse_z,
-            },
-        )
-        .await?;
     Ok(ComputePipelineCacheKey::new(shader_key, pipeline_layout_key).with_entry_point(entry_point))
 }
 
@@ -1046,5 +1020,172 @@ impl crate::AwsmRenderer {
         if let Some(prep) = self.render_passes.material_prep.as_ref() {
             prep.debug_repeat.set(n.max(1));
         }
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::{MaterialPrepPipelines, PrepPipelineSlot};
+    use crate::bind_group_layout::{
+        storage_texture_counts, StageCounts, MAX_STORAGE_TEXTURES_PER_STAGE,
+    };
+
+    fn storage_textures(slot: PrepPipelineSlot) -> u32 {
+        let mut counts = StageCounts::default();
+        for layout in slot.group_layouts() {
+            counts += storage_texture_counts(&layout.entries());
+        }
+        counts.max()
+    }
+
+    /// Every prep pipeline layout (full and half, MSAA and not, velocity,
+    /// edge, blur) fits WebGPU's default `maxStorageTexturesPerShaderStage`.
+    /// A layout over it fails `createPipelineLayout` on every device that
+    /// offers only the default, and the scene does not load.
+    #[test]
+    fn prep_pipeline_layouts_fit_the_storage_texture_limit() {
+        for slot in MaterialPrepPipelines::ALL_SLOTS {
+            let n = storage_textures(slot);
+            assert!(
+                n <= MAX_STORAGE_TEXTURES_PER_STAGE,
+                "{slot:?}: {n} storage textures in the compute stage (limit {MAX_STORAGE_TEXTURES_PER_STAGE})"
+            );
+        }
+    }
+
+    /// Every prep entry point uses only bindings its pipeline layout holds,
+    /// with the layout's kind of resource: what `createComputePipeline`
+    /// checks, and nothing else does before a device. (`cs_prep_shadow_half`
+    /// has placeholders where the main group has bindings it must not use.)
+    #[test]
+    fn prep_entry_points_match_their_pipeline_layouts() {
+        use crate::render_passes::material_prep::shader::{
+            cache_key::{ShaderCacheKeyMaterialPrep, ShaderCacheKeyShadowBlur},
+            template::{ShaderTemplateMaterialPrep, ShaderTemplateShadowBlur},
+        };
+        use awsm_renderer_core::bind_groups::{BindGroupLayoutResource, BufferBindingType};
+
+        for slot in MaterialPrepPipelines::ALL_SLOTS {
+            let (entry_point, multisampled, velocity, half_res_shadows) = slot.shader();
+            let msaa_sample_count = if multisampled { Some(4) } else { None };
+            let src = match slot {
+                PrepPipelineSlot::BlurH { .. } | PrepPipelineSlot::BlurV { .. } => {
+                    ShaderTemplateShadowBlur::try_from(&ShaderCacheKeyShadowBlur {
+                        msaa_sample_count,
+                        max_shadow_casters: 4,
+                        radius: 4,
+                        reverse_z: false,
+                    })
+                    .unwrap()
+                    .into_source()
+                    .unwrap()
+                }
+                _ => ShaderTemplateMaterialPrep::try_from(&ShaderCacheKeyMaterialPrep {
+                    msaa_sample_count,
+                    max_shadow_casters: 4,
+                    // On, so the SSCS march's bindings are in use.
+                    sscs_enabled: true,
+                    sscs_step_count: 16,
+                    reverse_z: false,
+                    velocity,
+                    half_res_shadows,
+                })
+                .unwrap()
+                .into_source()
+                .unwrap(),
+            };
+            let module = naga::front::wgsl::parse_str(&src)
+                .unwrap_or_else(|e| panic!("{slot:?}: {}", e.emit_to_string(&src)));
+            let info = naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{slot:?}: {}", e.emit_to_string(&src)));
+            let index = module
+                .entry_points
+                .iter()
+                .position(|e| e.name == entry_point)
+                .unwrap_or_else(|| panic!("{slot:?}: no entry point `{entry_point}`"));
+            let uses = info.get_entry_point(index);
+            let groups: Vec<_> = slot
+                .group_layouts()
+                .into_iter()
+                .map(|layout| layout.entries())
+                .collect();
+
+            let mut used = 0;
+            for (handle, var) in module.global_variables.iter() {
+                let Some(binding) = var.binding.as_ref() else {
+                    continue;
+                };
+                if uses[handle].is_empty() {
+                    continue;
+                }
+                used += 1;
+                let name = var.name.as_deref().unwrap_or("?");
+                let at = format!(
+                    "{slot:?} `{entry_point}`: `{name}` @group({}) @binding({})",
+                    binding.group, binding.binding
+                );
+                let entry = groups
+                    .get(binding.group as usize)
+                    .and_then(|entries| entries.get(binding.binding as usize))
+                    .unwrap_or_else(|| panic!("{at} is not in the pipeline layout"));
+                let ok = match (&module.types[var.ty].inner, &entry.resource) {
+                    (
+                        naga::TypeInner::Image {
+                            class: naga::ImageClass::Storage { .. },
+                            ..
+                        },
+                        resource,
+                    ) => matches!(resource, BindGroupLayoutResource::StorageTexture(_)),
+                    (naga::TypeInner::Image { .. }, resource) => {
+                        matches!(resource, BindGroupLayoutResource::Texture(_))
+                    }
+                    (naga::TypeInner::Sampler { .. }, resource) => {
+                        matches!(resource, BindGroupLayoutResource::Sampler(_))
+                    }
+                    (_, BindGroupLayoutResource::Buffer(buffer)) => {
+                        let storage = matches!(
+                            buffer.binding_type,
+                            Some(BufferBindingType::Storage)
+                                | Some(BufferBindingType::ReadOnlyStorage)
+                        );
+                        storage == matches!(var.space, naga::AddressSpace::Storage { .. })
+                    }
+                    _ => false,
+                };
+                assert!(ok, "{at} does not match the layout's {:?}", entry.resource);
+            }
+            assert!(used > 0, "{slot:?} `{entry_point}` uses no binding");
+        }
+    }
+
+    /// The half-resolution shadow pass binds its two outputs and no other
+    /// storage texture; the half variant's `cs_prep` reads them sampled.
+    #[test]
+    fn half_shadow_pass_binds_only_its_outputs_as_storage() {
+        for slot in [
+            PrepPipelineSlot::HalfShadow { multisampled: true },
+            PrepPipelineSlot::HalfShadow {
+                multisampled: false,
+            },
+            PrepPipelineSlot::HalfShadowVelocity,
+        ] {
+            assert_eq!(storage_textures(slot), 2, "{slot:?}");
+        }
+        assert_eq!(
+            storage_textures(PrepPipelineSlot::HalfMain {
+                multisampled: false
+            }),
+            storage_textures(PrepPipelineSlot::Main {
+                multisampled: false
+            }),
+        );
+        assert_eq!(
+            storage_textures(PrepPipelineSlot::HalfMainVelocity),
+            storage_textures(PrepPipelineSlot::MainVelocity),
+        );
     }
 }

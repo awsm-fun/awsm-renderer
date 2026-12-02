@@ -7,13 +7,16 @@ use awsm_renderer_core::{
     error::AwsmCoreError,
     renderer::AwsmRendererWebGpu,
 };
-use slotmap::{new_key_type, SlotMap};
+use slotmap::{new_key_type, SecondaryMap, SlotMap};
 use thiserror::Error;
 
 /// Cache for GPU bind group layouts.
 pub struct BindGroupLayouts {
     lookup: SlotMap<BindGroupLayoutKey, web_sys::GpuBindGroupLayout>,
     cache: HashMap<BindGroupLayoutCacheKey, BindGroupLayoutKey>,
+    /// Storage textures per layout, per stage (see
+    /// [`Self::storage_textures`]).
+    storage_textures: SecondaryMap<BindGroupLayoutKey, StageCounts>,
     #[cfg(debug_assertions)]
     pub max: BindGroupLayoutCounter,
 }
@@ -24,6 +27,7 @@ impl BindGroupLayouts {
         Self {
             lookup: SlotMap::with_key(),
             cache: HashMap::new(),
+            storage_textures: SecondaryMap::new(),
             #[cfg(debug_assertions)]
             max: BindGroupLayoutCounter::default(),
         }
@@ -74,8 +78,17 @@ impl BindGroupLayouts {
             .map_err(AwsmBindGroupLayoutError::Create)?;
 
         let key = self.lookup.insert(bind_group_layout);
+        self.storage_textures
+            .insert(key, storage_texture_counts(&cache_key.entries));
         self.cache.insert(cache_key, key);
         Ok(key)
+    }
+
+    /// Storage-texture bindings of a layout, per shader stage. A pipeline
+    /// layout's sum per stage is limited by
+    /// `maxStorageTexturesPerShaderStage` ([`MAX_STORAGE_TEXTURES_PER_STAGE`]).
+    pub fn storage_textures(&self, key: BindGroupLayoutKey) -> StageCounts {
+        self.storage_textures.get(key).copied().unwrap_or_default()
     }
 
     /// Returns the layout for a given key.
@@ -172,6 +185,47 @@ impl Default for BindGroupLayouts {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// WebGPU's default `maxStorageTexturesPerShaderStage`, which the renderer
+/// does not raise (it is all a phone offers): the most storage textures the
+/// bind group layouts of ONE pipeline layout may hold per shader stage.
+pub const MAX_STORAGE_TEXTURES_PER_STAGE: u32 = 4;
+
+/// A per-shader-stage count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StageCounts {
+    pub compute: u32,
+    pub vertex: u32,
+    pub fragment: u32,
+}
+
+impl StageCounts {
+    /// The largest of the three.
+    pub fn max(self) -> u32 {
+        self.compute.max(self.vertex).max(self.fragment)
+    }
+}
+
+impl std::ops::AddAssign for StageCounts {
+    fn add_assign(&mut self, other: Self) {
+        self.compute += other.compute;
+        self.vertex += other.vertex;
+        self.fragment += other.fragment;
+    }
+}
+
+/// Storage-texture bindings in a layout's entries, per stage.
+pub fn storage_texture_counts(entries: &[BindGroupLayoutCacheKeyEntry]) -> StageCounts {
+    let mut counts = StageCounts::default();
+    for entry in entries {
+        if matches!(entry.resource, BindGroupLayoutResource::StorageTexture(_)) {
+            counts.compute += entry.visibility_compute as u32;
+            counts.vertex += entry.visibility_vertex as u32;
+            counts.fragment += entry.visibility_fragment as u32;
+        }
+    }
+    counts
 }
 
 #[derive(Hash, Debug, Clone, PartialEq, Eq)]

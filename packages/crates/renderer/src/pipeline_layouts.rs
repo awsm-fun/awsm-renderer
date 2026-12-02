@@ -36,6 +36,24 @@ impl PipelineLayouts {
             return Ok(*key);
         }
 
+        // The device rejects a layout over the per-stage storage-texture
+        // limit, and the pipeline built on it then fails far from the cause.
+        // Name the layout here (the unit tests cover the layouts that can be
+        // composed without a device; this covers every other one).
+        let mut storage_textures = crate::bind_group_layout::StageCounts::default();
+        for key in &cache_key.bind_group_layouts {
+            storage_textures += bind_group_layouts.storage_textures(*key);
+        }
+        if storage_textures.max() > crate::bind_group_layout::MAX_STORAGE_TEXTURES_PER_STAGE {
+            tracing::error!(
+                "pipeline layout {:?} binds {:?} storage textures; the per-stage limit is {} \
+                 (maxStorageTexturesPerShaderStage) and the device will reject it",
+                cache_key.bind_group_layouts,
+                storage_textures,
+                crate::bind_group_layout::MAX_STORAGE_TEXTURES_PER_STAGE,
+            );
+        }
+
         let pipeline_bind_group_layouts = cache_key
             .bind_group_layouts
             .iter()

@@ -41,6 +41,10 @@
 //!     1 half_guide_in (uint texture).
 //!   Under MSAA group(3) is also `cs_prep_edge`'s edge group; each entry point
 //!   uses one of the three.
+//!   `cs_prep_shadow_half` has its own group(0) without the main group's
+//!   storage-texture outputs ([`half_main_layout_entries`]): no prep pipeline
+//!   layout may hold more than
+//!   [`crate::bind_group_layout::MAX_STORAGE_TEXTURES_PER_STAGE`].
 //!
 //! Mirrors [`crate::render_passes::material_classify::bind_group`] for the dual
 //! MSAA layout (single- vs multi-sampled geometry textures).
@@ -67,6 +71,55 @@ use crate::render_passes::shared::material::bind_group::{
     build_shadow_bind_group_entries, shadow_bind_group_layout_entries,
 };
 use crate::render_passes::RenderPassInitContext;
+
+/// One bind group layout of the prep pass, by what it is. The pipelines'
+/// layouts are lists of these ([`PrepPipelineSlot::group_layouts`]), so the
+/// storage-texture budget can be checked without a device.
+///
+/// [`PrepPipelineSlot::group_layouts`]: super::render_pass::PrepPipelineSlot::group_layouts
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrepGroupLayout {
+    /// group(0) of `cs_prep` / `cs_prep_edge`.
+    Main {
+        multisampled: bool,
+        velocity: bool,
+    },
+    /// group(0) of `cs_prep_shadow_half`.
+    HalfMain {
+        multisampled: bool,
+    },
+    Lights,
+    Shadows,
+    /// group(3) of `cs_prep_edge`.
+    Edge,
+    /// group(3) of `cs_prep_shadow_half`.
+    HalfOut,
+    /// group(3) of the half variant's `cs_prep`.
+    HalfIn,
+    /// group(0) of the denoise blur.
+    Blur {
+        multisampled: bool,
+    },
+}
+
+impl PrepGroupLayout {
+    /// The layout's entries (binding = index).
+    pub fn entries(self) -> Vec<BindGroupLayoutCacheKeyEntry> {
+        match self {
+            Self::Main {
+                multisampled,
+                velocity,
+            } => main_layout_entries(multisampled, velocity),
+            Self::HalfMain { multisampled } => half_main_layout_entries(multisampled),
+            Self::Lights => lights_layout_entries(),
+            Self::Shadows => shadow_bind_group_layout_entries(true),
+            Self::Edge => edge_layout_entries(),
+            Self::HalfOut => half_out_layout_entries(),
+            Self::HalfIn => half_in_layout_entries(),
+            Self::Blur { multisampled } => blur_layout_entries(multisampled),
+        }
+    }
+}
 
 /// Bind group layout(s) + cached bind groups for the prep pass.
 pub struct MaterialPrepBindGroups {
@@ -103,6 +156,10 @@ pub struct MaterialPrepBindGroups {
     /// `cs_prep` (reads).
     pub half_out_bind_group_layout_key: BindGroupLayoutKey,
     pub half_in_bind_group_layout_key: BindGroupLayoutKey,
+    /// group(0) layouts of `cs_prep_shadow_half` (see
+    /// [`half_main_layout_entries`]), one per MSAA-geometry branch.
+    pub half_main_multisampled_bind_group_layout_key: BindGroupLayoutKey,
+    pub half_main_singlesampled_bind_group_layout_key: BindGroupLayoutKey,
     /// `ceil(K/4)`: layers of the packed shadow-visibility targets.
     shadow_layers: u32,
     /// The half-resolution targets and their two group(3) bind groups.
@@ -115,6 +172,10 @@ pub struct MaterialPrepBindGroups {
 /// The half-resolution shadow targets with the bind groups over them.
 pub struct HalfShadowBindings {
     pub targets: HalfShadowTargets,
+    /// group(0) of `cs_prep_shadow_half`, for the MSAA branch live when it
+    /// was built (`multisampled`).
+    pub main_bind_group: web_sys::GpuBindGroup,
+    pub multisampled: bool,
     pub out_bind_group: web_sys::GpuBindGroup,
     pub in_bind_group: web_sys::GpuBindGroup,
 }
@@ -152,8 +213,12 @@ impl MaterialPrepBindGroups {
         let blur_singlesampled_bind_group_layout_key =
             create_blur_bind_group_layout_key(ctx, false)?;
 
-        let (half_out_bind_group_layout_key, half_in_bind_group_layout_key) =
-            create_half_shadow_bind_group_layout_keys(ctx)?;
+        let half_out_bind_group_layout_key = layout_key(ctx, half_out_layout_entries())?;
+        let half_in_bind_group_layout_key = layout_key(ctx, half_in_layout_entries())?;
+        let half_main_multisampled_bind_group_layout_key =
+            layout_key(ctx, half_main_layout_entries(true))?;
+        let half_main_singlesampled_bind_group_layout_key =
+            layout_key(ctx, half_main_layout_entries(false))?;
 
         Ok(Self {
             multisampled_bind_group_layout_key,
@@ -172,9 +237,47 @@ impl MaterialPrepBindGroups {
             edge_bind_group: None,
             half_out_bind_group_layout_key,
             half_in_bind_group_layout_key,
+            half_main_multisampled_bind_group_layout_key,
+            half_main_singlesampled_bind_group_layout_key,
             shadow_layers: ctx.prep_config.shadow_visibility_layers(),
             half_shadow: None,
         })
+    }
+
+    /// The created layout for a [`PrepGroupLayout`].
+    pub fn layout_key_for(&self, layout: PrepGroupLayout) -> BindGroupLayoutKey {
+        match layout {
+            PrepGroupLayout::Main {
+                multisampled: true, ..
+            } => self.multisampled_bind_group_layout_key,
+            PrepGroupLayout::Main {
+                multisampled: false,
+                velocity: true,
+            } => self.velocity_bind_group_layout_key,
+            PrepGroupLayout::Main {
+                multisampled: false,
+                velocity: false,
+            } => self.singlesampled_bind_group_layout_key,
+            PrepGroupLayout::HalfMain { multisampled: true } => {
+                self.half_main_multisampled_bind_group_layout_key
+            }
+            PrepGroupLayout::HalfMain {
+                multisampled: false,
+            } => self.half_main_singlesampled_bind_group_layout_key,
+            PrepGroupLayout::Lights => self.lights_bind_group_layout_key,
+            PrepGroupLayout::Shadows => self.shadows_bind_group_layout_key,
+            PrepGroupLayout::Edge => self
+                .edge_bind_group_layout_key
+                .expect("the edge bind group layout is always built"),
+            PrepGroupLayout::HalfOut => self.half_out_bind_group_layout_key,
+            PrepGroupLayout::HalfIn => self.half_in_bind_group_layout_key,
+            PrepGroupLayout::Blur { multisampled: true } => {
+                self.blur_multisampled_bind_group_layout_key
+            }
+            PrepGroupLayout::Blur {
+                multisampled: false,
+            } => self.blur_singlesampled_bind_group_layout_key,
+        }
     }
 
     /// The half-resolution shadow targets and bind groups, if allocated.
@@ -204,10 +307,18 @@ impl MaterialPrepBindGroups {
             .as_ref()
             .is_some_and(|h| h.targets.size == size && h.targets.layers == self.shadow_layers)
         {
+            // The targets stand; group(0) binds the geometry views and the
+            // camera, which this call may be here for.
+            let (main_bind_group, multisampled) = self.build_half_main_bind_group(ctx)?;
+            if let Some(h) = self.half_shadow.as_mut() {
+                h.main_bind_group = main_bind_group;
+                h.multisampled = multisampled;
+            }
             return Ok(());
         }
         // Free the old pair before allocating the new one.
         self.half_shadow = None;
+        let (main_bind_group, multisampled) = self.build_half_main_bind_group(ctx)?;
         let targets = HalfShadowTargets::new(
             ctx.gpu,
             ctx.render_texture_views.render_size,
@@ -242,6 +353,8 @@ impl MaterialPrepBindGroups {
         )?;
         self.half_shadow = Some(HalfShadowBindings {
             targets,
+            main_bind_group,
+            multisampled,
             out_bind_group,
             in_bind_group,
         });
@@ -438,6 +551,52 @@ impl MaterialPrepBindGroups {
         Ok(ctx.gpu.create_bind_group(&descriptor.into()))
     }
 
+    /// group(0) of `cs_prep_shadow_half` against the live MSAA branch, and
+    /// that branch (see [`half_main_layout_entries`]).
+    fn build_half_main_bind_group(
+        &self,
+        ctx: &BindGroupRecreateContext<'_>,
+    ) -> Result<(web_sys::GpuBindGroup, bool)> {
+        let multisampled = ctx.anti_aliasing.msaa_sample_count.is_some();
+        let layout_key = if multisampled {
+            self.half_main_multisampled_bind_group_layout_key
+        } else {
+            self.half_main_singlesampled_bind_group_layout_key
+        };
+        let views = ctx.render_texture_views;
+        let texture = |binding: u32, view: &web_sys::GpuTextureView| {
+            BindGroupEntry::new(
+                binding,
+                BindGroupResource::TextureView(Cow::Owned(view.clone())),
+            )
+        };
+        let camera = |binding: u32| {
+            BindGroupEntry::new(
+                binding,
+                BindGroupResource::Buffer(BufferBinding::new(&ctx.camera.gpu_buffer)),
+            )
+        };
+        let entries = vec![
+            texture(0, &views.visibility_data),
+            texture(1, &views.barycentric),
+            // 2-5: placeholders for the main layout's slots this entry
+            // point does not use.
+            camera(2),
+            camera(3),
+            camera(4),
+            camera(5),
+            texture(6, &views.depth),
+            texture(7, &views.normal_tangent),
+            camera(8),
+        ];
+        let descriptor = BindGroupDescriptor::new(
+            ctx.bind_group_layouts.get(layout_key)?,
+            Some("Material Prep - Half Shadow Main"),
+            entries,
+        );
+        Ok((ctx.gpu.create_bind_group(&descriptor.into()), multisampled))
+    }
+
     fn recreate_main(&mut self, ctx: &BindGroupRecreateContext<'_>) -> Result<()> {
         let msaa = ctx.anti_aliasing.msaa_sample_count.is_some();
         let velocity = !msaa && ctx.render_texture_views.prep_velocity;
@@ -614,11 +773,10 @@ impl MaterialPrepBindGroups {
     }
 }
 
-fn create_main_bind_group_layout_key(
-    ctx: &mut RenderPassInitContext<'_>,
+pub(crate) fn main_layout_entries(
     multisampled_geometry: bool,
     velocity: bool,
-) -> Result<BindGroupLayoutKey> {
+) -> Vec<BindGroupLayoutCacheKeyEntry> {
     let compute = |resource: BindGroupLayoutResource| BindGroupLayoutCacheKeyEntry {
         resource,
         visibility_vertex: false,
@@ -704,18 +862,27 @@ fn create_main_bind_group_layout_key(
         )));
     }
 
-    Ok(ctx
-        .bind_group_layouts
-        .get_key(ctx.gpu, BindGroupLayoutCacheKey { entries })?)
+    entries
+}
+
+fn create_main_bind_group_layout_key(
+    ctx: &mut RenderPassInitContext<'_>,
+    multisampled_geometry: bool,
+    velocity: bool,
+) -> Result<BindGroupLayoutKey> {
+    Ok(ctx.bind_group_layouts.get_key(
+        ctx.gpu,
+        BindGroupLayoutCacheKey {
+            entries: main_layout_entries(multisampled_geometry, velocity),
+        },
+    )?)
 }
 
 /// group(3) layout for `cs_prep_edge` (Stage 5b-shadow, MSAA only):
 ///   0 edge_data        — RO storage (edge_to_xy + edge_count mirror).
 ///   1 edge_layout      — uniform (EdgeBufferLayout offsets).
 ///   2 edge_shadow_out  — storage texture array (rgba8unorm, write).
-fn create_edge_bind_group_layout_key(
-    ctx: &mut RenderPassInitContext<'_>,
-) -> Result<BindGroupLayoutKey> {
+pub(crate) fn edge_layout_entries() -> Vec<BindGroupLayoutCacheKeyEntry> {
     let compute = |resource: BindGroupLayoutResource| BindGroupLayoutCacheKeyEntry {
         resource,
         visibility_vertex: false,
@@ -740,64 +907,111 @@ fn create_edge_bind_group_layout_key(
         )),
     ];
 
-    Ok(ctx
-        .bind_group_layouts
-        .get_key(ctx.gpu, BindGroupLayoutCacheKey { entries })?)
+    entries
 }
 
-/// The two group(3) layouts of the half-resolution shadow path, `(out, in)`:
-///   out: 0 half_shadow_out (storage texture array, rgba8unorm, write),
-///        1 half_guide_out (storage texture, rgba32uint, write).
-///   in:  0 half_shadow_in (texture array, float), 1 half_guide_in (uint).
-fn create_half_shadow_bind_group_layout_keys(
+fn create_edge_bind_group_layout_key(
     ctx: &mut RenderPassInitContext<'_>,
-) -> Result<(BindGroupLayoutKey, BindGroupLayoutKey)> {
-    let compute = |resource: BindGroupLayoutResource| BindGroupLayoutCacheKeyEntry {
-        resource,
-        visibility_vertex: false,
-        visibility_fragment: false,
-        visibility_compute: true,
-    };
+) -> Result<BindGroupLayoutKey> {
+    Ok(ctx.bind_group_layouts.get_key(
+        ctx.gpu,
+        BindGroupLayoutCacheKey {
+            entries: edge_layout_entries(),
+        },
+    )?)
+}
 
-    let out_entries = vec![
-        compute(BindGroupLayoutResource::StorageTexture(
+/// group(3) "out" layout of the half-resolution shadow path
+/// (`cs_prep_shadow_half`): 0 half_shadow_out (storage texture array,
+/// rgba8unorm, write), 1 half_guide_out (storage texture, rgba32uint, write).
+pub(crate) fn half_out_layout_entries() -> Vec<BindGroupLayoutCacheKeyEntry> {
+    vec![
+        compute_entry(BindGroupLayoutResource::StorageTexture(
             StorageTextureBindingLayout::new(TextureFormat::Rgba8unorm)
                 .with_view_dimension(TextureViewDimension::N2dArray)
                 .with_access(StorageTextureAccess::WriteOnly),
         )),
-        compute(BindGroupLayoutResource::StorageTexture(
+        compute_entry(BindGroupLayoutResource::StorageTexture(
             StorageTextureBindingLayout::new(HALF_SHADOW_GUIDE_FORMAT)
                 .with_view_dimension(TextureViewDimension::N2d)
                 .with_access(StorageTextureAccess::WriteOnly),
         )),
-    ];
-    let in_entries = vec![
-        compute(BindGroupLayoutResource::Texture(
+    ]
+}
+
+/// group(3) "in" layout of the half-resolution shadow path (the half
+/// variant's `cs_prep`): 0 half_shadow_in (texture array, float),
+/// 1 half_guide_in (uint texture). Sampled, not storage.
+pub(crate) fn half_in_layout_entries() -> Vec<BindGroupLayoutCacheKeyEntry> {
+    vec![
+        compute_entry(BindGroupLayoutResource::Texture(
             TextureBindingLayout::new()
                 .with_view_dimension(TextureViewDimension::N2dArray)
                 .with_sample_type(TextureSampleType::Float),
         )),
-        compute(BindGroupLayoutResource::Texture(
+        compute_entry(BindGroupLayoutResource::Texture(
             TextureBindingLayout::new()
                 .with_view_dimension(TextureViewDimension::N2d)
                 .with_sample_type(TextureSampleType::Uint),
         )),
-    ];
+    ]
+}
 
-    Ok((
-        ctx.bind_group_layouts.get_key(
-            ctx.gpu,
-            BindGroupLayoutCacheKey {
-                entries: out_entries,
-            },
-        )?,
-        ctx.bind_group_layouts.get_key(
-            ctx.gpu,
-            BindGroupLayoutCacheKey {
-                entries: in_entries,
-            },
-        )?,
-    ))
+/// group(0) layout of `cs_prep_shadow_half`: the main layout's INPUTS at the
+/// main layout's binding numbers, and none of its storage-texture outputs.
+/// The half pass writes two storage textures of its own (group 3), and with
+/// the main group's three (four with TAA velocity) its pipeline layout would
+/// exceed `maxStorageTexturesPerShaderStage` (4 by default, and all a phone
+/// offers). Bindings are positional, so the slots the entry point does not
+/// use (2-5: geometry pool, mesh metas, uv_out, vcolor_out) are uniform
+/// placeholders, bound to the camera buffer:
+///   0 visibility_data_tex, 1 barycentric_tex, 2-5 placeholders,
+///   6 depth_tex, 7 normal_tangent_tex, 8 camera_raw.
+pub(crate) fn half_main_layout_entries(
+    multisampled_geometry: bool,
+) -> Vec<BindGroupLayoutCacheKeyEntry> {
+    let uniform = || {
+        compute_entry(BindGroupLayoutResource::Buffer(
+            BufferBindingLayout::new().with_binding_type(BufferBindingType::Uniform),
+        ))
+    };
+    let geometry_texture = |sample_type: TextureSampleType| {
+        compute_entry(BindGroupLayoutResource::Texture(
+            TextureBindingLayout::new()
+                .with_view_dimension(TextureViewDimension::N2d)
+                .with_sample_type(sample_type)
+                .with_multisampled(multisampled_geometry),
+        ))
+    };
+    vec![
+        geometry_texture(TextureSampleType::Uint),
+        geometry_texture(TextureSampleType::Uint),
+        uniform(),
+        uniform(),
+        uniform(),
+        uniform(),
+        geometry_texture(TextureSampleType::Depth),
+        geometry_texture(TextureSampleType::UnfilterableFloat),
+        uniform(),
+    ]
+}
+
+fn compute_entry(resource: BindGroupLayoutResource) -> BindGroupLayoutCacheKeyEntry {
+    BindGroupLayoutCacheKeyEntry {
+        resource,
+        visibility_vertex: false,
+        visibility_fragment: false,
+        visibility_compute: true,
+    }
+}
+
+fn layout_key(
+    ctx: &mut RenderPassInitContext<'_>,
+    entries: Vec<BindGroupLayoutCacheKeyEntry>,
+) -> Result<BindGroupLayoutKey> {
+    Ok(ctx
+        .bind_group_layouts
+        .get_key(ctx.gpu, BindGroupLayoutCacheKey { entries })?)
 }
 
 /// Layout for the optional shadow-denoise blur (`cs_blur_h` / `cs_blur_v`):
@@ -805,10 +1019,9 @@ fn create_half_shadow_bind_group_layout_keys(
 ///   1 blur_camera_raw  — uniform (depth → linear view-z).
 ///   2 blur_src         — sampled visibility array (Rgba8unorm read as f32).
 ///   3 blur_dst         — storage visibility array (Rgba8unorm, write).
-fn create_blur_bind_group_layout_key(
-    ctx: &mut RenderPassInitContext<'_>,
+pub(crate) fn blur_layout_entries(
     multisampled_geometry: bool,
-) -> Result<BindGroupLayoutKey> {
+) -> Vec<BindGroupLayoutCacheKeyEntry> {
     let compute = |resource: BindGroupLayoutResource| BindGroupLayoutCacheKeyEntry {
         resource,
         visibility_vertex: false,
@@ -842,14 +1055,22 @@ fn create_blur_bind_group_layout_key(
         )),
     ];
 
-    Ok(ctx
-        .bind_group_layouts
-        .get_key(ctx.gpu, BindGroupLayoutCacheKey { entries })?)
+    entries
 }
 
-fn create_lights_bind_group_layout_key(
+fn create_blur_bind_group_layout_key(
     ctx: &mut RenderPassInitContext<'_>,
+    multisampled_geometry: bool,
 ) -> Result<BindGroupLayoutKey> {
+    Ok(ctx.bind_group_layouts.get_key(
+        ctx.gpu,
+        BindGroupLayoutCacheKey {
+            entries: blur_layout_entries(multisampled_geometry),
+        },
+    )?)
+}
+
+pub(crate) fn lights_layout_entries() -> Vec<BindGroupLayoutCacheKeyEntry> {
     let compute = |binding_type: BufferBindingType| BindGroupLayoutCacheKeyEntry {
         resource: BindGroupLayoutResource::Buffer(
             BufferBindingLayout::new().with_binding_type(binding_type),
@@ -870,7 +1091,16 @@ fn create_lights_bind_group_layout_key(
         compute(BufferBindingType::Uniform),
     ];
 
-    Ok(ctx
-        .bind_group_layouts
-        .get_key(ctx.gpu, BindGroupLayoutCacheKey { entries })?)
+    entries
+}
+
+fn create_lights_bind_group_layout_key(
+    ctx: &mut RenderPassInitContext<'_>,
+) -> Result<BindGroupLayoutKey> {
+    Ok(ctx.bind_group_layouts.get_key(
+        ctx.gpu,
+        BindGroupLayoutCacheKey {
+            entries: lights_layout_entries(),
+        },
+    )?)
 }
