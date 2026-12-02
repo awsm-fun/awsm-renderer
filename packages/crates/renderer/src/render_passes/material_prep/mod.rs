@@ -79,6 +79,11 @@ pub struct PrepPassConfig {
     /// tile size), so it is part of the blur's cache key and a change re-keys
     /// the pair on the next config-ensure.
     pub denoise_radius: u32,
+    /// `ShadowsConfig::mask_resolution == Half`, mirrored (kept in sync by
+    /// `AwsmRenderer::set_shadows_config` and the builder): it selects the
+    /// prep shader variant and adds the half-resolution shadow pass, so it is
+    /// part of the prep cache keys.
+    pub shadow_mask_half: bool,
 }
 
 impl Default for PrepPassConfig {
@@ -92,6 +97,7 @@ impl Default for PrepPassConfig {
             sscs_step_count: 16,
             denoise: true,
             denoise_radius: crate::shadows::ShadowsConfig::DENOISE_RADIUS_DEFAULT,
+            shadow_mask_half: false,
         }
     }
 }

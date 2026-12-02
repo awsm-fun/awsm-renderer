@@ -779,6 +779,7 @@ impl AwsmRenderer {
                 self.render_textures
                     .formats
                     .taa_prep_velocity(&self.anti_aliasing),
+                self.prep_config.shadow_mask_half,
             )
         });
         if prep_branch_missing {

@@ -13,6 +13,7 @@ fn key(msaa: Option<u32>, velocity: bool) -> ShaderCacheKeyMaterialPrep {
         sscs_step_count: 16,
         reverse_z: true,
         velocity,
+        half_res_shadows: false,
     }
 }
 

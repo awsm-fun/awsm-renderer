@@ -30,6 +30,12 @@ pub struct ShaderCacheKeyMaterialPrep {
     /// the mesh's previous world matrix. Single-sampled only (TAA excludes
     /// MSAA). `false` renders exactly the pre-TAA shader.
     pub velocity: bool,
+    /// `ShadowMaskResolution::Half`: the module gains `cs_prep_shadow_half`
+    /// (shadow visibility at half resolution) and its `cs_prep` fills the
+    /// full-resolution mask from those samples instead of sampling the
+    /// shadow maps at every pixel. `false` renders exactly the shader without
+    /// the feature.
+    pub half_res_shadows: bool,
 }
 
 impl From<ShaderCacheKeyMaterialPrep> for ShaderCacheKey {

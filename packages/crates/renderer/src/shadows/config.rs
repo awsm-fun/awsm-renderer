@@ -83,6 +83,33 @@ pub struct ShadowsConfig {
     /// `AwsmRenderer::ensure_config_pipelines` (the blur keeps the old radius
     /// until then).
     pub denoise_radius: u32,
+    /// Resolution the prep pass resolves the per-pixel shadow mask at.
+    /// [`ShadowMaskResolution::Full`] (the default) is the original path,
+    /// unchanged. [`ShadowMaskResolution::Half`] samples the shadowed lights
+    /// at half resolution in each dimension and upsamples per surface — see
+    /// the enum. Compile-time for the prep pass: after changing it on a
+    /// running renderer, call `AwsmRenderer::ensure_config_pipelines` (or
+    /// `commit_load`); the old path keeps rendering until then.
+    pub mask_resolution: ShadowMaskResolution,
+}
+
+/// Resolution of the prep pass's per-pixel shadow mask
+/// ([`ShadowsConfig::mask_resolution`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ShadowMaskResolution {
+    /// Every shadowed light is sampled at every pixel.
+    #[default]
+    Full,
+    /// The shadowed lights (filter taps, PCSS blocker search, SSCS march) are
+    /// sampled once per 2x2 pixel quad, and each pixel takes the samples of
+    /// its neighbouring quads that lie on its own surface: same mesh and
+    /// instance, same light list, similar normal, same plane. A pixel with no
+    /// such sample (a thin object, a silhouette corner) is sampled at full
+    /// resolution like [`Self::Full`], so no shadow crosses a geometry edge.
+    /// The opaque pass still reads a full-resolution mask, and the denoise
+    /// blur still runs on it. Costs two half-resolution textures (4 and 16
+    /// bytes per texel).
+    Half,
 }
 
 impl Default for ShadowsConfig {
@@ -117,6 +144,7 @@ impl Default for ShadowsConfig {
             // light-count-independent). Toggleable off in the editor.
             denoise: true,
             denoise_radius: Self::DENOISE_RADIUS_DEFAULT,
+            mask_resolution: ShadowMaskResolution::Full,
         }
     }
 }

@@ -1435,6 +1435,11 @@ pub struct ShadowsParams {
     /// (authoring aid). Live uniform.
     #[serde(default)]
     pub debug_cascade_colors: Option<bool>,
+    /// Shadow-mask resolution: "full" (default) or "half" — half resolves the
+    /// per-pixel shadow mask at half resolution and upsamples it per surface.
+    /// Compile-time for the prep pass (recompiles its pipelines).
+    #[serde(default)]
+    pub mask_resolution: Option<awsm_renderer_scene::ShadowMaskResolution>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -4985,7 +4990,7 @@ impl EditorMcp {
     }
 
     #[tool(
-        description = "Set the renderer-wide shadow config (the [shadows] block persisted in project.toml + carried in the player bundle; applied to the LIVE renderer immediately). Every field is optional — PATCH semantics, only the fields you pass change. Fields: sscs_enabled (bool) + sscs_step_count (u32, >=1) — screen-space contact shadows master toggle + ray-march step count, COMPILE-TIME (recompile the shadow pipelines; wait_render_settled after); sscs_step_world (f32, metres per step), sscs_thickness (f32, metres), sscs_directional_darkening / sscs_punctual_darkening (f32, 0..1 max darkening) — LIVE uniforms; atlas_size (u32 texels, square pow2 64..8192) — the 2D PCF/spot depth atlas, STRUCTURAL (texture + bind-group recreate next frame); evsm_atlas_size (u32 texels, square pow2 1..8192, RGBA16F ~8 B/texel, 1 = EVSM unused) — STRUCTURAL; evsm_exponent (f32, 0.5..18 fp16-safe depth-warp; higher = crisper contact hardening) and evsm_blur_radius (u32 texels, 0..8 Gaussian half-width; higher = softer) — LIVE; max_point_shadows (u32, 1..32 simultaneous point-light casters; VRAM ~24*res^2 bytes each) and point_shadow_resolution (u32 texels/cube face, pow2 64..8192) — STRUCTURAL; debug_cascade_colors (bool, tints each directional cascade range for authoring) — LIVE. Out-of-range values are clamped, sizes rounded up to a power of two. STRUCTURAL fields are cheap from authoring/level-load but don't poke them at frame rate. Read the current values back with get_shadows."
+        description = "Set the renderer-wide shadow config (the [shadows] block persisted in project.toml + carried in the player bundle; applied to the LIVE renderer immediately). Every field is optional — PATCH semantics, only the fields you pass change. Fields: sscs_enabled (bool) + sscs_step_count (u32, >=1) — screen-space contact shadows master toggle + ray-march step count, COMPILE-TIME (recompile the shadow pipelines; wait_render_settled after); sscs_step_world (f32, metres per step), sscs_thickness (f32, metres), sscs_directional_darkening / sscs_punctual_darkening (f32, 0..1 max darkening) — LIVE uniforms; atlas_size (u32 texels, square pow2 64..8192) — the 2D PCF/spot depth atlas, STRUCTURAL (texture + bind-group recreate next frame); evsm_atlas_size (u32 texels, square pow2 1..8192, RGBA16F ~8 B/texel, 1 = EVSM unused) — STRUCTURAL; evsm_exponent (f32, 0.5..18 fp16-safe depth-warp; higher = crisper contact hardening) and evsm_blur_radius (u32 texels, 0..8 Gaussian half-width; higher = softer) — LIVE; max_point_shadows (u32, 1..32 simultaneous point-light casters; VRAM ~24*res^2 bytes each) and point_shadow_resolution (u32 texels/cube face, pow2 64..8192) — STRUCTURAL; debug_cascade_colors (bool, tints each directional cascade range for authoring) — LIVE; mask_resolution (`full` | `half`: half resolves the per-pixel shadow mask at half resolution and upsamples it per surface) — COMPILE-TIME (recompiles the prep pipelines; wait_render_settled after). Out-of-range values are clamped, sizes rounded up to a power of two. STRUCTURAL fields are cheap from authoring/level-load but don't poke them at frame rate. Read the current values back with get_shadows."
     )]
     async fn set_shadows(
         &self,
@@ -5006,6 +5011,7 @@ impl EditorMcp {
                 max_point_shadows: p.max_point_shadows,
                 point_shadow_resolution: p.point_shadow_resolution,
                 debug_cascade_colors: p.debug_cascade_colors,
+                mask_resolution: p.mask_resolution,
             },
         })
         .await

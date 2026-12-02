@@ -232,6 +232,14 @@ pub fn start() {
                 cfg.max_point_shadows = sh.max_point_shadows;
                 cfg.point_shadow_resolution = sh.point_shadow_resolution;
                 cfg.debug_cascade_colors = sh.debug_cascade_colors;
+                cfg.mask_resolution = match sh.mask_resolution {
+                    awsm_renderer_scene::ShadowMaskResolution::Full => {
+                        awsm_renderer::shadows::ShadowMaskResolution::Full
+                    }
+                    awsm_renderer_scene::ShadowMaskResolution::Half => {
+                        awsm_renderer::shadows::ShadowMaskResolution::Half
+                    }
+                };
                 if cfg == *r.shadows_config() {
                     return;
                 }

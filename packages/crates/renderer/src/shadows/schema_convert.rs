@@ -27,7 +27,7 @@
 
 use awsm_renderer_scene as schema;
 
-use crate::shadows::config::ShadowsConfig;
+use crate::shadows::config::{ShadowMaskResolution, ShadowsConfig};
 use crate::shadows::light_shadow::{
     CubeFaceUpdateRate, EvsmCutoff, FarCascadeUpdateRate, LightShadowHardness, LightShadowParams,
     MeshShadowFlags,
@@ -49,11 +49,21 @@ impl From<schema::ShadowsConfig> for ShadowsConfig {
             max_point_shadows: s.max_point_shadows,
             point_shadow_resolution: s.point_shadow_resolution,
             debug_cascade_colors: s.debug_cascade_colors,
+            mask_resolution: s.mask_resolution.into(),
             // `denoise` is not in the on-disk schema (it's a runtime/editor
             // quality knob); it falls back to the renderer default (on) here.
             // Cascade-array fields likewise aren't authored yet — fall back to
             // defaults. Once the editor exposes them, thread them through here.
             ..ShadowsConfig::default()
+        }
+    }
+}
+
+impl From<schema::ShadowMaskResolution> for ShadowMaskResolution {
+    fn from(s: schema::ShadowMaskResolution) -> Self {
+        match s {
+            schema::ShadowMaskResolution::Full => Self::Full,
+            schema::ShadowMaskResolution::Half => Self::Half,
         }
     }
 }

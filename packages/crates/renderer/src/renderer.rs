@@ -1350,6 +1350,19 @@ impl AwsmRenderer {
             );
             self.pipelines.compute.release_reserved(stale);
         }
+        // Back at full resolution with its pipeline in place: free the
+        // half-resolution shadow targets.
+        let half = self.prep_config.shadow_mask_half;
+        let velocity = self
+            .render_textures
+            .formats
+            .taa_prep_velocity(&self.anti_aliasing);
+        if let Some(prep) = self.render_passes.material_prep.as_mut() {
+            let compute = &self.pipelines.compute;
+            prep.drop_unused_half_shadow(half, multisampled, velocity, |key| {
+                compute.get(key).is_ok()
+            });
+        }
         Ok(())
     }
 
@@ -2461,6 +2474,14 @@ impl AwsmRendererBuilder {
         // Reject an unsupported AA mode before any GPU work (TAA combined with
         // MSAA / SMAA, a TAA scale outside 0.5..=1, an unsupported MSAA count).
         anti_aliasing.validate()?;
+
+        // The shadow-mask resolution selects the prep pass's pipelines (see
+        // `PrepPassConfig::shadow_mask_half`), so a boot-time shadow config
+        // must reach the first pipeline build.
+        let mut prep_config = prep_config;
+        prep_config.shadow_mask_half = shadows_config
+            .as_ref()
+            .is_some_and(|c| c.mask_resolution == shadows::ShadowMaskResolution::Half);
 
         let mut phase_handler = phase_handler;
         let build_start_ms = crate::profiling::boot_clock_ms();

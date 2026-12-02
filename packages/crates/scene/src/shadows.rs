@@ -81,6 +81,15 @@ pub struct ShadowsConfig {
     /// visible during authoring.
     #[serde(default)]
     pub debug_cascade_colors: bool,
+    /// Resolution the per-pixel shadow mask is resolved at. `full` (the
+    /// default) samples every shadowed light at every pixel; `half` samples
+    /// them at half resolution in each dimension (a quarter of the pixels) and
+    /// upsamples with a surface-aware filter, recomputing at full resolution
+    /// the pixels no half-resolution sample can stand in for. Compile-time for
+    /// the prep pass: applied by the commit / `ensure_config_pipelines` that
+    /// follows `set_shadows_config`.
+    #[serde(default)]
+    pub mask_resolution: ShadowMaskResolution,
     // NOTE: the shadow-denoise blur is intentionally NOT persisted here.
     // It's a renderer-runtime quality knob (`renderer::ShadowsConfig::denoise`,
     // default on) toggled live in the editor's Settings drawer, exactly like
@@ -106,8 +115,23 @@ impl Default for ShadowsConfig {
             max_point_shadows: default_max_point_shadows(),
             point_shadow_resolution: default_point_shadow_resolution(),
             debug_cascade_colors: false,
+            mask_resolution: ShadowMaskResolution::Full,
         }
     }
+}
+
+/// Resolution of the per-pixel shadow mask (`[shadows] mask_resolution`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub enum ShadowMaskResolution {
+    /// Every shadowed light is sampled at every pixel.
+    #[default]
+    Full,
+    /// Shadowed lights are sampled at half resolution in each dimension and
+    /// upsampled per surface; pixels no half-resolution sample covers are
+    /// sampled at full resolution.
+    Half,
 }
 
 fn default_sscs_enabled() -> bool {

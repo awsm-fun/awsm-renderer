@@ -145,3 +145,96 @@ impl EdgeShadowBuffer {
         })
     }
 }
+
+/// Format of the half-resolution shadow pass's guide texture: per sample, what
+/// a full-resolution pixel needs to decide whether that sample lies on its own
+/// surface (`ShadowMaskResolution::Half`). `x` = the sample's raw depth bits,
+/// `y` = its octahedral normal (two f16s), `z` = mesh + instance id (`U32_MAX`
+/// for sky), `w` = its froxel (the light list its slots were assigned from).
+pub const HALF_SHADOW_GUIDE_FORMAT: TextureFormat = TextureFormat::Rgba32uint;
+
+/// The half-resolution shadow targets (`ShadowMaskResolution::Half`):
+/// `cs_prep_shadow_half` writes them, `cs_prep` reads them back to fill the
+/// full-resolution mask. Owned by the prep bind groups; allocated only while
+/// the half path is configured (`MaterialPrepBindGroups::recreate`).
+pub struct HalfShadowTargets {
+    pub visibility: web_sys::GpuTexture,
+    pub guide: web_sys::GpuTexture,
+    pub visibility_view: web_sys::GpuTextureView,
+    pub guide_view: web_sys::GpuTextureView,
+    /// Texel size: `ceil(render_size / 2)`.
+    pub size: (u32, u32),
+    pub layers: u32,
+}
+
+/// Size of the half-resolution shadow targets for a render size.
+pub fn half_shadow_size(render_size: (u32, u32)) -> (u32, u32) {
+    (
+        render_size.0.div_ceil(2).max(1),
+        render_size.1.div_ceil(2).max(1),
+    )
+}
+
+impl HalfShadowTargets {
+    /// Allocates the two targets for `render_size` and `layers = ceil(K/4)`
+    /// packed slot groups.
+    pub fn new(
+        gpu: &AwsmRendererWebGpu,
+        render_size: (u32, u32),
+        layers: u32,
+    ) -> Result<Self, AwsmCoreError> {
+        let layers = layers.max(1);
+        let size = half_shadow_size(render_size);
+        let usage = TextureUsage::new()
+            .with_storage_binding()
+            .with_texture_binding();
+        let visibility = gpu.create_texture(
+            &TextureDescriptor::new(
+                TextureFormat::Rgba8unorm,
+                Extent3d::new(size.0, Some(size.1), Some(layers)),
+                usage.clone(),
+            )
+            .with_label("PrepShadowVisibilityHalf")
+            .into(),
+        )?;
+        let guide = gpu.create_texture(
+            &TextureDescriptor::new(
+                HALF_SHADOW_GUIDE_FORMAT,
+                Extent3d::new(size.0, Some(size.1), Some(1)),
+                usage,
+            )
+            .with_label("PrepShadowGuideHalf")
+            .into(),
+        )?;
+        let visibility_view = visibility
+            .create_view_with_descriptor(
+                &TextureViewDescriptor::new(Some("PrepShadowVisibilityHalf"))
+                    .with_dimension(TextureViewDimension::N2dArray)
+                    .with_array_layer_count(layers)
+                    .into(),
+            )
+            .map_err(AwsmCoreError::create_texture_view)?;
+        let guide_view = guide
+            .create_view_with_descriptor(
+                &TextureViewDescriptor::new(Some("PrepShadowGuideHalf"))
+                    .with_dimension(TextureViewDimension::N2d)
+                    .into(),
+            )
+            .map_err(AwsmCoreError::create_texture_view)?;
+        Ok(Self {
+            visibility,
+            guide,
+            visibility_view,
+            guide_view,
+            size,
+            layers,
+        })
+    }
+}
+
+impl Drop for HalfShadowTargets {
+    fn drop(&mut self) {
+        self.visibility.destroy();
+        self.guide.destroy();
+    }
+}

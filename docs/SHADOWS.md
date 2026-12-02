@@ -89,12 +89,47 @@ they don't expose toggles.
 | `point_shadow_resolution`   | 256 / 512 / 1024 / 2048             | Live (tears down the cube pool).                                |
 | `debug_cascade_colors`      | bool                                | Live.                                                           |
 | `denoise`                   | bool (default `true`)               | Live. Edge-aware denoise blur on the per-pixel shadow-visibility buffer (see [Shadow denoise](#shadow-denoise-blur)). Editor toggle: **Settings → Shadow denoise**. |
+| `mask_resolution`           | `full` (default) / `half`           | After the next `commit_load` / `ensure_config_pipelines` (recompiles the prep pass; the previous path renders until then). See [Half-resolution shadow mask](#half-resolution-shadow-mask). |
 
 The "tears down" fields recreate the underlying GPU textures + bind
 groups at the start of the next `write_gpu` — fine from the inspector
 (the user-facing latency is one frame) but don't drive them at frame
 rate. The 2D PCF atlas additionally auto-grows when the row-pack
 allocator overflows, on top of the explicit size users may set here.
+
+## Half-resolution shadow mask
+
+`mask_resolution = "half"` (scene file: `[shadows] mask_resolution = "half"`;
+Rust: `ShadowsConfig { mask_resolution: ShadowMaskResolution::Half, .. }`)
+makes the prep pass sample the shadowed lights (filter taps, PCSS blocker
+search, SSCS march) once per 2x2 pixel quad instead of at every pixel. The
+opaque pass still reads a full-resolution mask, and the denoise blur still
+runs on it at full resolution.
+
+- `cs_prep_shadow_half` computes the visibility of one pixel of each quad
+  (exactly what the full path computes for that pixel) and records that
+  pixel's depth, normal, mesh + instance and froxel.
+- `cs_prep` then fills every pixel from the samples of its four nearest quads
+  that are on the pixel's own surface: same mesh and instance, same froxel
+  (so a visibility slot means the same light), normals within ~25 degrees, and
+  the sample within 1.5 pixel footprints of the pixel's plane. Bilinear
+  weights; a pixel that is itself a sample keeps its own value.
+- A pixel with no such sample (a thin object, a silhouette corner, a crease)
+  is sampled at full resolution in the same kernel. A shadow value therefore
+  never crosses a geometry edge, and such a pixel costs what it costs in
+  `full`.
+- Without TAA the sampled pixel of each quad is fixed, so a static image is
+  stable. With TAA it follows the frame's jitter quadrant, so the resolve
+  accumulates full-resolution detail.
+- MSAA: `cs_prep` reads sample 0 as before, and the edge samples
+  (`cs_prep_edge`) are always sampled at full resolution.
+
+Cost: the half pass is a quarter of the shadow sampling; the fill adds four
+guide texel loads and up to four visibility loads per pixel, plus the
+full-resolution sampling of the pixels that fall back. Memory: two
+half-resolution textures (`rgba8unorm` x `ceil(K/4)` layers and `rgba32uint`),
+allocated only while `half` is configured. Contact shadows (SSCS) are part of
+the sampled visibility, so they are half resolution too.
 
 ## Shadow denoise blur
 

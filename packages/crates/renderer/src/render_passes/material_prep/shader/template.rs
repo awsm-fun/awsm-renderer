@@ -54,6 +54,9 @@ pub struct ShaderTemplateMaterialPrepBindGroups {
     /// TAA prep-pass velocity bindings. See
     /// [`ShaderCacheKeyMaterialPrep::velocity`].
     pub velocity: bool,
+    /// The half-resolution shadow bindings (group 3). See
+    /// [`ShaderCacheKeyMaterialPrep::half_res_shadows`].
+    pub half_res_shadows: bool,
 }
 
 /// Compute body (`cs_prep`).
@@ -85,6 +88,9 @@ pub struct ShaderTemplateMaterialPrepCompute {
     /// TAA prep-pass velocity reconstruction. See
     /// [`ShaderCacheKeyMaterialPrep::velocity`].
     pub velocity: bool,
+    /// `cs_prep_shadow_half` and the upsampling `cs_prep`. See
+    /// [`ShaderCacheKeyMaterialPrep::half_res_shadows`].
+    pub half_res_shadows: bool,
 }
 
 impl TryFrom<&ShaderCacheKeyMaterialPrep> for ShaderTemplateMaterialPrep {
@@ -108,6 +114,7 @@ impl TryFrom<&ShaderCacheKeyMaterialPrep> for ShaderTemplateMaterialPrep {
                 froxel_slice_count,
                 reverse_z: key.reverse_z,
                 velocity: key.velocity,
+                half_res_shadows: key.half_res_shadows,
             },
             compute: ShaderTemplateMaterialPrepCompute {
                 multisampled_geometry,
@@ -120,6 +127,7 @@ impl TryFrom<&ShaderCacheKeyMaterialPrep> for ShaderTemplateMaterialPrep {
                 edge_shadow_tex_width:
                     crate::render_passes::material_prep::buffers::EDGE_SHADOW_TEX_WIDTH,
                 velocity: key.velocity,
+                half_res_shadows: key.half_res_shadows,
             },
         })
     }

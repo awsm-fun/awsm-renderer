@@ -30,7 +30,7 @@ mod record;
 mod state;
 
 pub use cascade::Cascade;
-pub use config::ShadowsConfig;
+pub use config::{ShadowMaskResolution, ShadowsConfig};
 pub use error::AwsmShadowError;
 pub use evsm::{EvsmDescriptors, EvsmPass};
 pub use light_shadow::{

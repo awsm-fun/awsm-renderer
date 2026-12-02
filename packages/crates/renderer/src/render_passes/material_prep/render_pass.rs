@@ -13,7 +13,9 @@
 //! geometry/classify passes):
 //! - `cs_prep` for the active MSAA-geometry branch only;
 //! - `cs_prep_edge` only under MSAA on a device with edge-resolve support;
-//! - the denoise blur pair only while `ShadowsConfig::denoise` is on.
+//! - the denoise blur pair only while `ShadowsConfig::denoise` is on;
+//! - under `ShadowMaskResolution::Half`, the half variants INSTEAD of the
+//!   three above's `cs_prep` / `cs_prep_edge`, plus `cs_prep_shadow_half`.
 //!
 //! The other MSAA branch compiles on the first `set_anti_aliasing` flip (which
 //! is already a modal-covered, material-recompiling operation); a runtime
@@ -55,6 +57,21 @@ pub enum PrepPipelineSlot {
     MainVelocity,
     /// `cs_prep_edge` (multisampled main layout + edge group(3)). MSAA-only.
     Edge,
+    /// `cs_prep` of the half-resolution shadow variant
+    /// (`ShadowMaskResolution::Half`) for one MSAA-geometry branch: fills the
+    /// mask from the half-resolution samples.
+    HalfMain { multisampled: bool },
+    /// [`Self::HalfMain`] with TAA's motion-vector reconstruction.
+    HalfMainVelocity,
+    /// `cs_prep_shadow_half` for one MSAA-geometry branch: the
+    /// half-resolution shadow pass that runs before [`Self::HalfMain`].
+    HalfShadow { multisampled: bool },
+    /// `cs_prep_shadow_half` against the velocity main layout (the group 0
+    /// bound while [`Self::HalfMainVelocity`] is live).
+    HalfShadowVelocity,
+    /// `cs_prep_edge` from the half variant's MSAA module (the same kernel as
+    /// [`Self::Edge`]; keyed apart so the half path compiles one module).
+    HalfEdge,
     /// `cs_blur_h` for one MSAA-geometry branch.
     BlurH { multisampled: bool },
     /// `cs_blur_v` for one MSAA-geometry branch.
@@ -85,6 +102,13 @@ pub struct MaterialPrepPipelines {
     /// `cs_prep` + TAA velocity (`PrepPipelineSlot::MainVelocity`).
     velocity: Option<ComputePipelineKey>,
     edge: Option<ComputePipelineKey>,
+    half_main_multisampled: Option<ComputePipelineKey>,
+    half_main_singlesampled: Option<ComputePipelineKey>,
+    half_main_velocity: Option<ComputePipelineKey>,
+    half_shadow_multisampled: Option<ComputePipelineKey>,
+    half_shadow_singlesampled: Option<ComputePipelineKey>,
+    half_shadow_velocity: Option<ComputePipelineKey>,
+    half_edge: Option<ComputePipelineKey>,
     blur_h_multisampled: Option<ComputePipelineKey>,
     blur_h_singlesampled: Option<ComputePipelineKey>,
     blur_v_multisampled: Option<ComputePipelineKey>,
@@ -122,6 +146,7 @@ impl MaterialPrepPipelines {
             sscs_step_count: prep_config.sscs_step_count,
             reverse_z,
             velocity,
+            half_res_shadows: prep_config.shadow_mask_half,
         }
         .into()];
         if prep_config.denoise {
@@ -162,19 +187,47 @@ impl MaterialPrepPipelines {
             && ctx
                 .render_texture_formats
                 .taa_prep_velocity(ctx.anti_aliasing);
-        pipeline_cache_keys
-            .push(main_cache_key(ctx, bind_groups, multisampled_geometry, velocity).await?);
-        slots.push(if velocity {
-            PrepPipelineSlot::MainVelocity
-        } else {
-            PrepPipelineSlot::Main {
+        let half = ctx.prep_config.shadow_mask_half;
+        pipeline_cache_keys.push(
+            main_cache_key(ctx, bind_groups, multisampled_geometry, velocity, "cs_prep").await?,
+        );
+        slots.push(match (half, velocity) {
+            (false, true) => PrepPipelineSlot::MainVelocity,
+            (false, false) => PrepPipelineSlot::Main {
                 multisampled: multisampled_geometry,
-            }
+            },
+            (true, true) => PrepPipelineSlot::HalfMainVelocity,
+            (true, false) => PrepPipelineSlot::HalfMain {
+                multisampled: multisampled_geometry,
+            },
         });
+        if half {
+            pipeline_cache_keys.push(
+                main_cache_key(
+                    ctx,
+                    bind_groups,
+                    multisampled_geometry,
+                    velocity,
+                    "cs_prep_shadow_half",
+                )
+                .await?,
+            );
+            slots.push(if velocity {
+                PrepPipelineSlot::HalfShadowVelocity
+            } else {
+                PrepPipelineSlot::HalfShadow {
+                    multisampled: multisampled_geometry,
+                }
+            });
+        }
 
         if multisampled_geometry && edge_resolve_enabled {
             pipeline_cache_keys.push(edge_cache_key(ctx, bind_groups).await?);
-            slots.push(PrepPipelineSlot::Edge);
+            slots.push(if half {
+                PrepPipelineSlot::HalfEdge
+            } else {
+                PrepPipelineSlot::Edge
+            });
         }
 
         if ctx.prep_config.denoise {
@@ -206,6 +259,19 @@ impl MaterialPrepPipelines {
             } => &mut self.singlesampled,
             PrepPipelineSlot::MainVelocity => &mut self.velocity,
             PrepPipelineSlot::Edge => &mut self.edge,
+            PrepPipelineSlot::HalfMain { multisampled: true } => &mut self.half_main_multisampled,
+            PrepPipelineSlot::HalfMain {
+                multisampled: false,
+            } => &mut self.half_main_singlesampled,
+            PrepPipelineSlot::HalfMainVelocity => &mut self.half_main_velocity,
+            PrepPipelineSlot::HalfShadow { multisampled: true } => {
+                &mut self.half_shadow_multisampled
+            }
+            PrepPipelineSlot::HalfShadow {
+                multisampled: false,
+            } => &mut self.half_shadow_singlesampled,
+            PrepPipelineSlot::HalfShadowVelocity => &mut self.half_shadow_velocity,
+            PrepPipelineSlot::HalfEdge => &mut self.half_edge,
             PrepPipelineSlot::BlurH { multisampled: true } => &mut self.blur_h_multisampled,
             PrepPipelineSlot::BlurH {
                 multisampled: false,
@@ -218,13 +284,24 @@ impl MaterialPrepPipelines {
     }
 
     /// Every slot, in a fixed order.
-    const ALL_SLOTS: [PrepPipelineSlot; 8] = [
+    const ALL_SLOTS: [PrepPipelineSlot; 15] = [
         PrepPipelineSlot::Main { multisampled: true },
         PrepPipelineSlot::Main {
             multisampled: false,
         },
         PrepPipelineSlot::MainVelocity,
         PrepPipelineSlot::Edge,
+        PrepPipelineSlot::HalfMain { multisampled: true },
+        PrepPipelineSlot::HalfMain {
+            multisampled: false,
+        },
+        PrepPipelineSlot::HalfMainVelocity,
+        PrepPipelineSlot::HalfShadow { multisampled: true },
+        PrepPipelineSlot::HalfShadow {
+            multisampled: false,
+        },
+        PrepPipelineSlot::HalfShadowVelocity,
+        PrepPipelineSlot::HalfEdge,
         PrepPipelineSlot::BlurH { multisampled: true },
         PrepPipelineSlot::BlurH {
             multisampled: false,
@@ -303,15 +380,20 @@ impl MaterialPrepPipelines {
         denoise: bool,
         denoise_radius: u32,
         velocity: bool,
+        half: bool,
     ) -> bool {
-        let main = if multisampled_geometry {
-            self.multisampled.is_some()
-        } else if velocity {
-            self.velocity.is_some()
+        let velocity = velocity && !multisampled_geometry;
+        let main = if half {
+            self.half_keys(multisampled_geometry, velocity).is_some()
         } else {
-            self.singlesampled.is_some()
+            self.full_key(multisampled_geometry, velocity).is_some()
         };
-        let edge = !(multisampled_geometry && edge_resolve_enabled) || self.edge.is_some();
+        let edge = !(multisampled_geometry && edge_resolve_enabled)
+            || if half {
+                self.half_edge.is_some()
+            } else {
+                self.edge.is_some()
+            };
         let blur = !denoise
             || (self.blur_radius[multisampled_geometry as usize] == Some(denoise_radius)
                 && if multisampled_geometry {
@@ -320,6 +402,34 @@ impl MaterialPrepPipelines {
                     self.blur_h_singlesampled.is_some() && self.blur_v_singlesampled.is_some()
                 });
         main && edge && blur
+    }
+
+    /// The full-resolution `cs_prep` of one branch.
+    fn full_key(&self, multisampled_geometry: bool, velocity: bool) -> Option<ComputePipelineKey> {
+        if multisampled_geometry {
+            self.multisampled
+        } else if velocity {
+            self.velocity
+        } else {
+            self.singlesampled
+        }
+    }
+
+    /// The half-resolution path of one branch: `(cs_prep_shadow_half,
+    /// cs_prep)`, when both exist.
+    fn half_keys(
+        &self,
+        multisampled_geometry: bool,
+        velocity: bool,
+    ) -> Option<(ComputePipelineKey, ComputePipelineKey)> {
+        let (shadow, main) = if multisampled_geometry {
+            (self.half_shadow_multisampled, self.half_main_multisampled)
+        } else if velocity {
+            (self.half_shadow_velocity, self.half_main_velocity)
+        } else {
+            (self.half_shadow_singlesampled, self.half_main_singlesampled)
+        };
+        shadow.zip(main)
     }
 }
 
@@ -341,6 +451,21 @@ pub struct MaterialPrepRenderPass {
     /// `cs_prep` dispatches per frame (`AwsmRenderer::set_debug_prep_repeat`):
     /// 1 normally, N > 1 only to measure the pass by repetition.
     debug_repeat: std::cell::Cell<u32>,
+    /// One-shot "rendering the other shadow-mask resolution" warning latch:
+    /// a runtime `ShadowsConfig::mask_resolution` change is only picked up by
+    /// the next config-ensure/commit, and the frames in between render the
+    /// path that is compiled.
+    mask_resolution_warned: std::cell::Cell<bool>,
+}
+
+/// What [`MaterialPrepRenderPass::render`] dispatches.
+enum PrepDispatch<'a> {
+    Full(&'a web_sys::GpuComputePipeline),
+    Half {
+        shadow: &'a web_sys::GpuComputePipeline,
+        main: &'a web_sys::GpuComputePipeline,
+        bindings: &'a crate::render_passes::material_prep::bind_group::HalfShadowBindings,
+    },
 }
 
 impl MaterialPrepRenderPass {
@@ -358,7 +483,75 @@ impl MaterialPrepRenderPass {
             edge_shadow,
             blur_warned: std::cell::Cell::new(false),
             debug_repeat: std::cell::Cell::new(1),
+            mask_resolution_warned: std::cell::Cell::new(false),
         }
+    }
+
+    /// Frees the half-resolution shadow targets once nothing renders with
+    /// them: `ShadowMaskResolution::Full` is configured and the live branch's
+    /// full-resolution `cs_prep` is compiled (`is_compiled`; a key that is
+    /// only reserved cannot render yet). Called after a config-ensure merged
+    /// that branch's pipelines.
+    pub fn drop_unused_half_shadow(
+        &mut self,
+        half: bool,
+        multisampled: bool,
+        velocity: bool,
+        is_compiled: impl Fn(ComputePipelineKey) -> bool,
+    ) {
+        if !half
+            && self
+                .pipelines
+                .full_key(multisampled, velocity && !multisampled)
+                .is_some_and(is_compiled)
+        {
+            self.bind_groups.drop_half_shadow();
+        }
+    }
+
+    /// Picks the path `render` dispatches: the configured shadow-mask
+    /// resolution when its pipelines (and, for half, its targets at the
+    /// current size) are ready, else the other one. A runtime resolution
+    /// change compiles on the next config-ensure, so until then the frames
+    /// keep the path they had. `None`: neither is ready.
+    fn dispatch_for<'a>(&'a self, ctx: &'a RenderContext) -> Option<PrepDispatch<'a>> {
+        let multisampled = ctx.anti_aliasing.msaa_sample_count.is_some();
+        let velocity = !multisampled && ctx.render_texture_views.prep_velocity;
+        let want_half =
+            ctx.shadows.config().mask_resolution == crate::shadows::ShadowMaskResolution::Half;
+
+        let full = || {
+            let key = self.pipelines.full_key(multisampled, velocity)?;
+            Some(PrepDispatch::Full(ctx.pipelines.compute.get(key).ok()?))
+        };
+        let half = || {
+            let (shadow, main) = self.pipelines.half_keys(multisampled, velocity)?;
+            let bindings = self.bind_groups.half_shadow().filter(|h| {
+                h.targets.size
+                    == crate::render_passes::material_prep::buffers::half_shadow_size(
+                        ctx.render_texture_views.render_size,
+                    )
+            })?;
+            Some(PrepDispatch::Half {
+                shadow: ctx.pipelines.compute.get(shadow).ok()?,
+                main: ctx.pipelines.compute.get(main).ok()?,
+                bindings,
+            })
+        };
+        let wanted = if want_half { half() } else { full() };
+        if wanted.is_some() {
+            self.mask_resolution_warned.set(false);
+            return wanted;
+        }
+        let other = if want_half { full() } else { half() };
+        if other.is_some() && !self.mask_resolution_warned.replace(true) {
+            tracing::warn!(
+                "shadow mask resolution {:?} is not compiled for the live MSAA branch — \
+                 rendering the other resolution until the next commit_load / config ensure",
+                ctx.shadows.config().mask_resolution
+            );
+        }
+        other
     }
 
     /// Stage 5b-shadow: allocate the compact edge-shadow texture if absent
@@ -386,18 +579,16 @@ impl MaterialPrepRenderPass {
     /// visibility buffer. Picks the pipeline variant matching the live MSAA
     /// state — which MUST be compiled (boot compiles the active branch;
     /// `set_anti_aliasing` compiles the incoming one before flipping).
+    ///
+    /// Under `ShadowMaskResolution::Half` the same compute pass first
+    /// dispatches `cs_prep_shadow_half` over the half-resolution targets
+    /// (one workgroup per 8×8 half-resolution texels), then the half
+    /// variant's `cs_prep`, which reads them. One pass, so the "Material
+    /// Prep" timestamp is the whole prep cost in either mode.
     pub fn render(&self, ctx: &RenderContext) -> Result<()> {
-        let pipeline_key = if ctx.anti_aliasing.msaa_sample_count.is_some() {
-            self.pipelines.multisampled
-        } else if ctx.render_texture_views.prep_velocity {
-            self.pipelines.velocity
-        } else {
-            self.pipelines.singlesampled
-        };
-        let pipeline_key = pipeline_key.ok_or(crate::error::AwsmError::PipelineVariantNotCompiled(
+        let dispatch = self.dispatch_for(ctx).ok_or(crate::error::AwsmError::PipelineVariantNotCompiled(
             "material prep pipeline for the live MSAA branch (set_anti_aliasing must compile the incoming branch before flipping)",
         ))?;
-        let pipeline = ctx.pipelines.compute.get(pipeline_key)?;
         let bind_group = self.bind_groups.get_bind_group()?;
         let lights_bind_group = self.bind_groups.get_lights_bind_group()?;
         let shadows_bind_group = self.bind_groups.get_shadows_bind_group()?;
@@ -410,7 +601,6 @@ impl MaterialPrepRenderPass {
                 )
                 .into(),
         ));
-        compute_pass.set_pipeline(pipeline);
         compute_pass.set_bind_group(0, bind_group, None)?;
         compute_pass.set_bind_group(1, lights_bind_group, None)?;
         compute_pass.set_bind_group(2, shadows_bind_group, None)?;
@@ -419,6 +609,31 @@ impl MaterialPrepRenderPass {
         let workgroups_y = ctx.render_texture_views.render_size.1.div_ceil(8);
         // `repeat > 1`: cost measurement only (same work, same output).
         for _ in 0..self.debug_repeat.get().max(1) {
+            match &dispatch {
+                PrepDispatch::Full(pipeline) => {
+                    compute_pass.set_pipeline(pipeline);
+                }
+                PrepDispatch::Half {
+                    shadow,
+                    main,
+                    bindings,
+                } => {
+                    // Nothing casts: no light reads the mask, so the
+                    // half-resolution samples are not needed (`cs_prep`
+                    // then fills it from whatever the targets hold).
+                    if ctx.shadows.any_active() {
+                        compute_pass.set_pipeline(shadow);
+                        compute_pass.set_bind_group(3, &bindings.out_bind_group, None)?;
+                        compute_pass.dispatch_workgroups(
+                            bindings.targets.size.0.div_ceil(8),
+                            Some(bindings.targets.size.1.div_ceil(8)),
+                            Some(1),
+                        );
+                    }
+                    compute_pass.set_pipeline(main);
+                    compute_pass.set_bind_group(3, &bindings.in_bind_group, None)?;
+                }
+            }
             compute_pass.dispatch_workgroups(workgroups_x, Some(workgroups_y), Some(1));
         }
 
@@ -492,12 +707,24 @@ impl MaterialPrepRenderPass {
         // Past this point the edge path IS live — a missing pipeline/texture is
         // a broken invariant (cs_edge reads the compact texture this dispatch
         // fills; skipping silently would shade edges with garbage shadows).
-        let edge_pipeline_key =
-            self.pipelines
-                .edge
-                .ok_or(crate::error::AwsmError::PipelineVariantNotCompiled(
-                    "cs_prep_edge (edge buffers live but the edge prep pipeline never compiled)",
-                ))?;
+        // `cs_prep_edge` is the same kernel in the full and the half module
+        // (edge samples are always sampled at full resolution), so either
+        // serves; prefer the configured resolution's.
+        let half =
+            ctx.shadows.config().mask_resolution == crate::shadows::ShadowMaskResolution::Half;
+        let (preferred, other) = if half {
+            (self.pipelines.half_edge, self.pipelines.edge)
+        } else {
+            (self.pipelines.edge, self.pipelines.half_edge)
+        };
+        let compiled = |key: ComputePipelineKey| ctx.pipelines.compute.get(key).is_ok();
+        let edge_pipeline_key = preferred
+            .filter(|k| compiled(*k))
+            .or(other.filter(|k| compiled(*k)))
+            .or(preferred)
+            .ok_or(crate::error::AwsmError::PipelineVariantNotCompiled(
+                "cs_prep_edge (edge buffers live but the edge prep pipeline never compiled)",
+            ))?;
         let pipeline = ctx.pipelines.compute.get(edge_pipeline_key)?;
         let bind_group = self.bind_groups.get_bind_group()?;
         let lights_bind_group = self.bind_groups.get_lights_bind_group()?;
@@ -627,12 +854,19 @@ impl MaterialPrepRenderPass {
 /// Derives the `cs_prep` pipeline CACHE KEY for one MSAA-geometry variant —
 /// no compile; the key joins the cross-renderer pool. The `shaders.get_key`
 /// await is a cache hit (the pooled shader batch ran first).
+///
+/// `entry_point`: `cs_prep`, or `cs_prep_shadow_half` (half variant only).
+/// Under `prep_config.shadow_mask_half` the layout gains group(3): the
+/// half-resolution targets, written by `cs_prep_shadow_half` ("out") and read
+/// by `cs_prep` ("in").
 async fn main_cache_key(
     ctx: &mut RenderPassInitContext<'_>,
     bind_groups: &MaterialPrepBindGroups,
     multisampled_geometry: bool,
     velocity: bool,
+    entry_point: &str,
 ) -> Result<ComputePipelineCacheKey> {
+    let half = ctx.prep_config.shadow_mask_half;
     let bgl_key = if multisampled_geometry {
         bind_groups.multisampled_bind_group_layout_key
     } else if velocity {
@@ -640,14 +874,22 @@ async fn main_cache_key(
     } else {
         bind_groups.singlesampled_bind_group_layout_key
     };
+    let mut layout = vec![
+        bgl_key,
+        bind_groups.lights_bind_group_layout_key,
+        bind_groups.shadows_bind_group_layout_key,
+    ];
+    if half {
+        layout.push(if entry_point == "cs_prep_shadow_half" {
+            bind_groups.half_out_bind_group_layout_key
+        } else {
+            bind_groups.half_in_bind_group_layout_key
+        });
+    }
     let pipeline_layout_key = ctx.pipeline_layouts.get_key(
         ctx.gpu,
         ctx.bind_group_layouts,
-        PipelineLayoutCacheKey::new(vec![
-            bgl_key,
-            bind_groups.lights_bind_group_layout_key,
-            bind_groups.shadows_bind_group_layout_key,
-        ]),
+        PipelineLayoutCacheKey::new(layout),
     )?;
     let shader_key = ctx
         .shaders
@@ -660,10 +902,11 @@ async fn main_cache_key(
                 sscs_step_count: ctx.prep_config.sscs_step_count,
                 reverse_z: ctx.features.reverse_z,
                 velocity,
+                half_res_shadows: half,
             },
         )
         .await?;
-    Ok(ComputePipelineCacheKey::new(shader_key, pipeline_layout_key).with_entry_point("cs_prep"))
+    Ok(ComputePipelineCacheKey::new(shader_key, pipeline_layout_key).with_entry_point(entry_point))
 }
 
 /// Stage 5b-shadow: derives the `cs_prep_edge` pipeline CACHE KEY (MSAA only).
@@ -699,6 +942,9 @@ async fn edge_cache_key(
                 sscs_step_count: ctx.prep_config.sscs_step_count,
                 reverse_z: ctx.features.reverse_z,
                 velocity: false,
+                // The live resolution's module, so the half path compiles
+                // one MSAA module, not two (the kernel is the same).
+                half_res_shadows: ctx.prep_config.shadow_mask_half,
             },
         )
         .await?;

@@ -94,6 +94,17 @@ impl AwsmRenderer {
         // branch remembers the radius its blur pair was keyed with, so a
         // later MSAA flip recompiles a branch keyed for an older radius.
         self.prep_config.denoise_radius = config.denoise_radius;
+        // The mask resolution picks which prep pipelines exist (the half
+        // path is its own shader variant plus a half-resolution pass), so it
+        // rides the same config-ensure. The prep pass keeps rendering the
+        // path it has compiled until the new one is. The bind-group mark
+        // makes the pass allocate (or drop) its half-resolution targets.
+        let half = config.mask_resolution == crate::shadows::ShadowMaskResolution::Half;
+        if self.prep_config.shadow_mask_half != half {
+            self.prep_config.shadow_mask_half = half;
+            self.bind_groups
+                .mark_create(crate::bind_groups::BindGroupCreate::ShadowsResourcesChange);
+        }
         if recompile {
             self.last_ensured_bucket_layout = None;
             self.materials.mark_variants_dirty();

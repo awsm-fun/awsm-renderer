@@ -9,7 +9,7 @@
 //! on the renderer, so the bounds are restated here with their source
 //! named; keep them in lockstep.
 
-use awsm_renderer_scene::ShadowsConfig;
+use awsm_renderer_scene::{ShadowMaskResolution, ShadowsConfig};
 
 /// A partial update of the renderer-wide shadow config. `None` fields
 /// preserve the current value. Built by the MCP `set_shadows` tool and
@@ -67,6 +67,10 @@ pub struct ShadowsPatch {
     /// Tint each directional cascade range for authoring (live uniform).
     #[serde(default)]
     pub debug_cascade_colors: Option<bool>,
+    /// Shadow-mask resolution: `full` or `half` (compile-time for the prep
+    /// pass — flipping recompiles its pipelines).
+    #[serde(default)]
+    pub mask_resolution: Option<ShadowMaskResolution>,
 }
 
 /// Round `v` up to the nearest power of two inside `[min, max]` (both
@@ -120,6 +124,9 @@ impl ShadowsPatch {
         if let Some(v) = self.debug_cascade_colors {
             cfg.debug_cascade_colors = v;
         }
+        if let Some(v) = self.mask_resolution {
+            cfg.mask_resolution = v;
+        }
         cfg
     }
 
@@ -140,6 +147,7 @@ impl ShadowsPatch {
             max_point_shadows: Some(cfg.max_point_shadows),
             point_shadow_resolution: Some(cfg.point_shadow_resolution),
             debug_cascade_colors: Some(cfg.debug_cascade_colors),
+            mask_resolution: Some(cfg.mask_resolution),
         }
     }
 }
@@ -221,6 +229,7 @@ mod tests {
             max_point_shadows: 4,
             point_shadow_resolution: 512,
             debug_cascade_colors: true,
+            mask_resolution: ShadowMaskResolution::Half,
             ..ShadowsConfig::default()
         };
         // Applying the full-replace patch of `cfg` onto anything yields `cfg`.

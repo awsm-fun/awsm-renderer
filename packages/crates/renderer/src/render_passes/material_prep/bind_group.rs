@@ -31,6 +31,17 @@
 //! group(2) — shadows (`shadow_bind_group_layout_entries(true)` — the 10 shadow
 //!   sampling bindings prep needs as a shadow sampler).
 //!
+//! group(3) — half-resolution shadow targets (`ShadowMaskResolution::Half`
+//!   only; two layouts, one per direction — a texture cannot be written and
+//!   read in one dispatch):
+//!   "out" (`cs_prep_shadow_half`): 0 half_shadow_out (storage texture array,
+//!     rgba8unorm, write), 1 half_guide_out (storage texture, rgba32uint,
+//!     write).
+//!   "in" (the half variant's `cs_prep`): 0 half_shadow_in (texture array),
+//!     1 half_guide_in (uint texture).
+//!   Under MSAA group(3) is also `cs_prep_edge`'s edge group; each entry point
+//!   uses one of the three.
+//!
 //! Mirrors [`crate::render_passes::material_classify::bind_group`] for the dual
 //! MSAA layout (single- vs multi-sampled geometry textures).
 
@@ -49,6 +60,9 @@ use crate::bind_group_layout::{
 };
 use crate::bind_groups::{AwsmBindGroupError, BindGroupRecreateContext};
 use crate::error::Result;
+use crate::render_passes::material_prep::buffers::{
+    half_shadow_size, HalfShadowTargets, HALF_SHADOW_GUIDE_FORMAT,
+};
 use crate::render_passes::shared::material::bind_group::{
     build_shadow_bind_group_entries, shadow_bind_group_layout_entries,
 };
@@ -84,6 +98,25 @@ pub struct MaterialPrepBindGroups {
     /// `AntiAliasingChange` (was rebuilt inline every frame before). `None` when
     /// MSAA is off (no edge buffers) — `render_edge` never fetches it then.
     edge_bind_group: Option<web_sys::GpuBindGroup>,
+    /// group(3) layouts of the half-resolution shadow path: "out" for
+    /// `cs_prep_shadow_half` (storage writes), "in" for the half variant's
+    /// `cs_prep` (reads).
+    pub half_out_bind_group_layout_key: BindGroupLayoutKey,
+    pub half_in_bind_group_layout_key: BindGroupLayoutKey,
+    /// `ceil(K/4)`: layers of the packed shadow-visibility targets.
+    shadow_layers: u32,
+    /// The half-resolution targets and their two group(3) bind groups.
+    /// `Some` while `ShadowMaskResolution::Half` is configured (and after,
+    /// until the full path's pipelines are compiled: see
+    /// [`Self::drop_half_shadow`]).
+    half_shadow: Option<HalfShadowBindings>,
+}
+
+/// The half-resolution shadow targets with the bind groups over them.
+pub struct HalfShadowBindings {
+    pub targets: HalfShadowTargets,
+    pub out_bind_group: web_sys::GpuBindGroup,
+    pub in_bind_group: web_sys::GpuBindGroup,
 }
 
 impl MaterialPrepBindGroups {
@@ -119,6 +152,9 @@ impl MaterialPrepBindGroups {
         let blur_singlesampled_bind_group_layout_key =
             create_blur_bind_group_layout_key(ctx, false)?;
 
+        let (half_out_bind_group_layout_key, half_in_bind_group_layout_key) =
+            create_half_shadow_bind_group_layout_keys(ctx)?;
+
         Ok(Self {
             multisampled_bind_group_layout_key,
             singlesampled_bind_group_layout_key,
@@ -134,7 +170,82 @@ impl MaterialPrepBindGroups {
             blur_h_bind_group: None,
             blur_v_bind_group: None,
             edge_bind_group: None,
+            half_out_bind_group_layout_key,
+            half_in_bind_group_layout_key,
+            shadow_layers: ctx.prep_config.shadow_visibility_layers(),
+            half_shadow: None,
         })
+    }
+
+    /// The half-resolution shadow targets and bind groups, if allocated.
+    pub fn half_shadow(&self) -> Option<&HalfShadowBindings> {
+        self.half_shadow.as_ref()
+    }
+
+    /// Frees the half-resolution shadow targets. For the caller that knows
+    /// the full path's pipelines are compiled: until then the pass keeps
+    /// rendering the half path, which reads them.
+    pub fn drop_half_shadow(&mut self) {
+        self.half_shadow = None;
+    }
+
+    /// Allocates the half-resolution shadow targets while
+    /// `ShadowMaskResolution::Half` is configured, and keeps existing ones at
+    /// half the render size. Never frees them (see [`Self::drop_half_shadow`]).
+    fn recreate_half_shadow(&mut self, ctx: &BindGroupRecreateContext<'_>) -> Result<()> {
+        let wanted =
+            ctx.shadows.config().mask_resolution == crate::shadows::ShadowMaskResolution::Half;
+        if !wanted && self.half_shadow.is_none() {
+            return Ok(());
+        }
+        let size = half_shadow_size(ctx.render_texture_views.render_size);
+        if self
+            .half_shadow
+            .as_ref()
+            .is_some_and(|h| h.targets.size == size && h.targets.layers == self.shadow_layers)
+        {
+            return Ok(());
+        }
+        // Free the old pair before allocating the new one.
+        self.half_shadow = None;
+        let targets = HalfShadowTargets::new(
+            ctx.gpu,
+            ctx.render_texture_views.render_size,
+            self.shadow_layers,
+        )?;
+        let build =
+            |layout_key: BindGroupLayoutKey, label: &str| -> Result<web_sys::GpuBindGroup> {
+                let entries = vec![
+                    BindGroupEntry::new(
+                        0,
+                        BindGroupResource::TextureView(Cow::Borrowed(&targets.visibility_view)),
+                    ),
+                    BindGroupEntry::new(
+                        1,
+                        BindGroupResource::TextureView(Cow::Borrowed(&targets.guide_view)),
+                    ),
+                ];
+                let descriptor = BindGroupDescriptor::new(
+                    ctx.bind_group_layouts.get(layout_key)?,
+                    Some(label),
+                    entries,
+                );
+                Ok(ctx.gpu.create_bind_group(&descriptor.into()))
+            };
+        let out_bind_group = build(
+            self.half_out_bind_group_layout_key,
+            "Material Prep - Half Shadow Out",
+        )?;
+        let in_bind_group = build(
+            self.half_in_bind_group_layout_key,
+            "Material Prep - Half Shadow In",
+        )?;
+        self.half_shadow = Some(HalfShadowBindings {
+            targets,
+            out_bind_group,
+            in_bind_group,
+        });
+        Ok(())
     }
 
     /// Returns the live group(0) prep bind group.
@@ -248,6 +359,7 @@ impl MaterialPrepBindGroups {
         self.recreate_lights(ctx)?;
         self.recreate_shadows(ctx)?;
         self.recreate_blur(ctx)?;
+        self.recreate_half_shadow(ctx)?;
         Ok(())
     }
 
@@ -631,6 +743,61 @@ fn create_edge_bind_group_layout_key(
     Ok(ctx
         .bind_group_layouts
         .get_key(ctx.gpu, BindGroupLayoutCacheKey { entries })?)
+}
+
+/// The two group(3) layouts of the half-resolution shadow path, `(out, in)`:
+///   out: 0 half_shadow_out (storage texture array, rgba8unorm, write),
+///        1 half_guide_out (storage texture, rgba32uint, write).
+///   in:  0 half_shadow_in (texture array, float), 1 half_guide_in (uint).
+fn create_half_shadow_bind_group_layout_keys(
+    ctx: &mut RenderPassInitContext<'_>,
+) -> Result<(BindGroupLayoutKey, BindGroupLayoutKey)> {
+    let compute = |resource: BindGroupLayoutResource| BindGroupLayoutCacheKeyEntry {
+        resource,
+        visibility_vertex: false,
+        visibility_fragment: false,
+        visibility_compute: true,
+    };
+
+    let out_entries = vec![
+        compute(BindGroupLayoutResource::StorageTexture(
+            StorageTextureBindingLayout::new(TextureFormat::Rgba8unorm)
+                .with_view_dimension(TextureViewDimension::N2dArray)
+                .with_access(StorageTextureAccess::WriteOnly),
+        )),
+        compute(BindGroupLayoutResource::StorageTexture(
+            StorageTextureBindingLayout::new(HALF_SHADOW_GUIDE_FORMAT)
+                .with_view_dimension(TextureViewDimension::N2d)
+                .with_access(StorageTextureAccess::WriteOnly),
+        )),
+    ];
+    let in_entries = vec![
+        compute(BindGroupLayoutResource::Texture(
+            TextureBindingLayout::new()
+                .with_view_dimension(TextureViewDimension::N2dArray)
+                .with_sample_type(TextureSampleType::Float),
+        )),
+        compute(BindGroupLayoutResource::Texture(
+            TextureBindingLayout::new()
+                .with_view_dimension(TextureViewDimension::N2d)
+                .with_sample_type(TextureSampleType::Uint),
+        )),
+    ];
+
+    Ok((
+        ctx.bind_group_layouts.get_key(
+            ctx.gpu,
+            BindGroupLayoutCacheKey {
+                entries: out_entries,
+            },
+        )?,
+        ctx.bind_group_layouts.get_key(
+            ctx.gpu,
+            BindGroupLayoutCacheKey {
+                entries: in_entries,
+            },
+        )?,
+    ))
 }
 
 /// Layout for the optional shadow-denoise blur (`cs_blur_h` / `cs_blur_v`):

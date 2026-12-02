@@ -91,7 +91,155 @@ fn compute_shadow_visibility_packed(
     }
 
     return layers;
+}{% if half_res_shadows %}
+
+// ── Half-resolution shadow mask (ShadowMaskResolution::Half) ────────────────
+// `cs_prep_shadow_half` runs `compute_shadow_visibility_packed` once per 2x2
+// pixel quad, at one pixel of the quad (the "sample pixel"), and records what
+// surface that pixel is. `cs_prep` then fills each full-resolution pixel from
+// the samples of the four nearest quads that are on the pixel's OWN surface,
+// and runs `compute_shadow_visibility_packed` itself where there is none.
+//
+// "Own surface" is all of:
+//  - same mesh and instance (a sample never crosses to another object);
+//  - same froxel (the visibility slots are assigned in froxel light-list
+//    order, so only then does slot j mean the same light);
+//  - normals within HALF_NORMAL_COS_MIN;
+//  - the sample lies in the pixel's plane, within HALF_PLANE_TOL_PIXELS pixel
+//    footprints (an absolute distance, so a surface behind at any distance or
+//    grazing angle fails it; measured along the mean of the two normals, which
+//    is exact across a curved surface).
+// A pixel that IS a sample pixel passes all four with itself and gets its own
+// value. So a value only ever moves along one surface, between pixels at most
+// two apart, and a pixel no sample qualifies for (a thin object, a silhouette
+// corner, a crease) costs exactly what it costs at full resolution.
+
+// Cosine of the largest normal difference a sample may have.
+const HALF_NORMAL_COS_MIN: f32 = 0.9;
+// Largest distance of a sample from the pixel's plane, in pixel footprints.
+const HALF_PLANE_TOL_PIXELS: f32 = 1.5;
+// Weight of a sample two pixels away on an axis where the pixel has one at
+// distance zero: it only counts when that one is on another surface.
+const HALF_BACKUP_WEIGHT: f32 = 0.001;
+
+// Which pixel of each 2x2 quad is sampled this frame. Without TAA the jitter
+// is zero and it is always the top-left one, so a static image is stable. With
+// TAA it follows the jitter's quadrant, so over the jitter sequence every
+// pixel is a sample pixel in some frames and the resolve accumulates them.
+fn half_res_offset() -> vec2<i32> {
+    return vec2<i32>(
+        select(0, 1, camera_raw.jitter.x > 0.0),
+        select(0, 1, camera_raw.jitter.y > 0.0),
+    );
 }
+
+// The pixel half-resolution texel `h` samples (clamped: with an odd size or
+// an offset the last quad's pixel can lie outside the image).
+fn half_sample_pixel(h: vec2<i32>, offset: vec2<i32>, dims: vec2<i32>) -> vec2<i32> {
+    return min(h * 2 + offset, dims - vec2<i32>(1, 1));
+}
+
+// Mesh + instance identity of a pixel, from its visibility and barycentric
+// texels. Not U32_MAX-safe by construction; a sky sample (U32_MAX) that
+// collides still fails the normal and plane tests.
+fn half_surface_id(material_meta_offset: u32, bary_raw: vec4<u32>) -> u32 {
+    return material_meta_offset ^ (join32(bary_raw.z, bary_raw.w) * 0x9E3779B1u);
+}
+
+// World position of a pixel from its depth: the same reconstruction `cs_prep`
+// does inline.
+fn half_world_pos(cam: Camera, coords: vec2<i32>, depth: f32, dims: vec2<f32>) -> vec3<f32> {
+    let pix_uv = (vec2<f32>(coords) + vec2<f32>(0.5, 0.5)) / dims;
+    let ndc = vec3<f32>(pix_uv.x * 2.0 - 1.0, 1.0 - pix_uv.y * 2.0, depth);
+    let view_h = cam.inv_proj * vec4<f32>(ndc, 1.0);
+    return (cam.inv_view * vec4<f32>(view_h.xyz / max(view_h.w, 1e-8), 1.0)).xyz;
+}
+
+// The full-resolution pixel's packed shadow visibility, from the
+// half-resolution samples on its surface (see the block comment above).
+fn half_res_shadow_visibility(
+    cam: Camera,
+    coords: vec2<i32>,
+    dims: vec2<u32>,
+    world_pos: vec3<f32>,
+    view_z: f32,
+    normal: vec3<f32>,
+    surface_id: u32,
+) -> array<vec4<f32>, MAX_PREP_SHADOW_LAYERS> {
+    let pixel_xy = vec2<f32>(f32(coords.x), f32(coords.y));
+    let dims_i = vec2<i32>(dims);
+    let dims_f = vec2<f32>(dims);
+    let half_dims = vec2<i32>(textureDimensions(half_guide_in));
+    let offset = half_res_offset();
+    let froxel = froxel_base_for_pixel(pixel_xy, view_z);
+
+    // World size of one pixel at this depth (clip w = view z under a
+    // perspective projection, 1 under an orthographic one).
+    let clip_w = abs(cam.proj[3][3] - cam.proj[2][3] * view_z);
+    let footprint = 2.0 * clip_w / (abs(cam.proj[1][1]) * dims_f.y);
+    // Compared against dot(normal + sample normal, delta), hence the 2.
+    let plane_tol = 2.0 * HALF_PLANE_TOL_PIXELS * footprint;
+
+    // The 2x2 quads around the pixel: `h0` is the one whose sample pixel is
+    // at or before it on each axis (floor((coords - offset) / 2), written for
+    // the -1 the offset can produce), `odd` whether the pixel sits between
+    // two sample pixels on that axis (1) or on one (0).
+    let rel = coords - offset;
+    let h0 = (rel + vec2<i32>(2, 2)) / 2 - vec2<i32>(1, 1);
+    let odd = rel - h0 * 2;
+
+    var sums: array<vec4<f32>, MAX_PREP_SHADOW_LAYERS>;
+    for (var l: u32 = 0u; l < MAX_PREP_SHADOW_LAYERS; l = l + 1u) {
+        sums[l] = vec4<f32>(0.0);
+    }
+    var wsum = 0.0;
+    for (var j: i32 = 0; j < 2; j = j + 1) {
+        for (var i: i32 = 0; i < 2; i = i + 1) {
+            let h = h0 + vec2<i32>(i, j);
+            if (any(h < vec2<i32>(0, 0)) || any(h >= half_dims)) {
+                continue;
+            }
+            let guide = textureLoad(half_guide_in, h, 0);
+            if (guide.z != surface_id || guide.w != froxel) {
+                continue;
+            }
+            let sample_normal = decode_octahedral(unpack2x16float(guide.y));
+            if (dot(sample_normal, normal) < HALF_NORMAL_COS_MIN) {
+                continue;
+            }
+            let sample_pos = half_world_pos(
+                cam,
+                half_sample_pixel(h, offset, dims_i),
+                bitcast<f32>(guide.x),
+                dims_f,
+            );
+            if (abs(dot(normal + sample_normal, sample_pos - world_pos)) > plane_tol) {
+                continue;
+            }
+            // Bilinear over the sample pixels: 1/2 each between two, all on
+            // the one the pixel sits on (the other is the backup).
+            let wx = select(select(1.0, HALF_BACKUP_WEIGHT, i == 1), 0.5, odd.x == 1);
+            let wy = select(select(1.0, HALF_BACKUP_WEIGHT, j == 1), 0.5, odd.y == 1);
+            let w = wx * wy;
+            for (var l: u32 = 0u; l < MAX_PREP_SHADOW_LAYERS; l = l + 1u) {
+                sums[l] = sums[l] + textureLoad(half_shadow_in, h, i32(l), 0) * w;
+            }
+            wsum = wsum + w;
+        }
+    }
+
+    if (wsum <= 0.0) {
+        // No sample on this pixel's surface: full resolution, as without the
+        // half-resolution path.
+        return compute_shadow_visibility_packed(pixel_xy, world_pos, view_z, normal);
+    }
+    let inv_wsum = 1.0 / wsum;
+    for (var l: u32 = 0u; l < MAX_PREP_SHADOW_LAYERS; l = l + 1u) {
+        sums[l] = sums[l] * inv_wsum;
+    }
+    return sums;
+}
+{% endif %}
 {% endif %}
 
 // One vertex's UV set, read from the geometry pool at the given float offset
@@ -199,7 +347,7 @@ fn cs_prep(@builtin(global_invocation_id) gid: vec3<u32>) {
     let normal = nt.N;
     let pixel_xy = vec2<f32>(f32(coords.x), f32(coords.y));
 
-    let packed = compute_shadow_visibility_packed(pixel_xy, world_pos, view_z, normal);
+    {%+ if half_res_shadows +%}let packed = half_res_shadow_visibility(cam, coords, dims, world_pos, view_z, normal, half_surface_id(material_meta_offset, bary_raw));{%+ else +%}let packed = compute_shadow_visibility_packed(pixel_xy, world_pos, view_z, normal);{%+ endif +%}
     for (var l: u32 = 0u; l < MAX_PREP_SHADOW_LAYERS; l = l + 1u) {
         textureStore(shadow_visibility_out, coords, i32(l), packed[l]);
     }{% if velocity %}
@@ -259,7 +407,58 @@ fn cs_prep(@builtin(global_invocation_id) gid: vec3<u32>) {
 {% endif %}
 }
 
-{% if shadows && multisampled_geometry %}
+{% if shadows && half_res_shadows %}
+// ════════════════════════════════════════════════════════════════════════════
+// cs_prep_shadow_half — shadow visibility at half resolution
+// (ShadowMaskResolution::Half). Dispatched over the half-resolution targets
+// BEFORE `cs_prep`, which reads them (`half_res_shadow_visibility`). One
+// thread per 2x2 pixel quad: the quad's sample pixel gets exactly the
+// visibility `cs_prep` computes for it at full resolution (same position,
+// normal and froxel), plus the guide texel describing its surface. Under MSAA
+// it reads sample 0, as `cs_prep` does; edge samples stay `cs_prep_edge`'s.
+@compute @workgroup_size(8, 8)
+fn cs_prep_shadow_half(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let half_dims = textureDimensions(half_guide_out);
+    if (gid.x >= half_dims.x || gid.y >= half_dims.y) {
+        return;
+    }
+    let h = vec2<i32>(i32(gid.x), i32(gid.y));
+    let dims = textureDimensions(depth_tex);
+    let coords = half_sample_pixel(h, half_res_offset(), vec2<i32>(dims));
+
+    let vis = textureLoad(visibility_data_tex, coords, 0);
+    if (join32(vis.x, vis.y) == U32_MAX) {
+        // Sky: no surface takes this sample (and nothing reads its visibility).
+        textureStore(half_guide_out, h, vec4<u32>(0u, 0u, U32_MAX, 0u));
+        return;
+    }
+    let bary_raw = textureLoad(barycentric_tex, coords, 0);
+
+    let cam = camera_from_raw(camera_raw);
+    let depth = textureLoad(depth_tex, coords, 0);
+    let world_pos = half_world_pos(cam, coords, depth, vec2<f32>(dims));
+    let view_z = -(cam.view * vec4<f32>(world_pos, 1.0)).z;
+    let packed_nt = textureLoad(normal_tangent_tex, coords, 0);
+    let normal = unpack_normal_tangent(packed_nt).N;
+    let pixel_xy = vec2<f32>(f32(coords.x), f32(coords.y));
+
+    let packed = compute_shadow_visibility_packed(pixel_xy, world_pos, view_z, normal);
+    for (var l: u32 = 0u; l < MAX_PREP_SHADOW_LAYERS; l = l + 1u) {
+        textureStore(half_shadow_out, h, i32(l), packed[l]);
+    }
+    textureStore(
+        half_guide_out,
+        h,
+        vec4<u32>(
+            bitcast<u32>(depth),
+            pack2x16float(packed_nt.xy),
+            half_surface_id(join32(vis.z, vis.w), bary_raw),
+            froxel_base_for_pixel(pixel_xy, view_z),
+        ),
+    );
+}
+
+{% endif %}{% if shadows && multisampled_geometry %}
 // ════════════════════════════════════════════════════════════════════════════
 // cs_prep_edge — per-edge-sample shadow visibility (Plan B Stage 5b-shadow).
 //

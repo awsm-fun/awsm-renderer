@@ -123,6 +123,23 @@ struct EdgeBufferLayout {
 // slot/4, keyed by `(edge_pixel_id * MAX_EDGE_SHADOW_SAMPLES + sample)` mapped to
 // 2D via EDGE_SHADOW_TEX_WIDTH).
 @group(3) @binding(2) var edge_shadow_out: texture_storage_2d_array<rgba8unorm, write>;
+{% endif %}{% if half_res_shadows %}
+
+// ── Half-resolution shadow mask (ShadowMaskResolution::Half) — group 3 ──────
+// `cs_prep_shadow_half` writes the "out" pair; `cs_prep` reads the same two
+// textures through the "in" pair. Two bind group layouts (a texture cannot be
+// written and read in one dispatch), so the two pairs share binding numbers:
+// each entry point uses one pair only (and `cs_prep_edge` the edge group
+// above), which is what a pipeline's group-3 layout is checked against.
+//
+// half_shadow: packed visibility, as `shadow_visibility_out`, one texel per
+// 2x2 pixel quad. half_guide: what a pixel needs to tell whether that sample
+// is on its own surface. x = raw depth bits, y = octahedral normal
+// (pack2x16float), z = mesh + instance id (U32_MAX = sky), w = froxel base.
+@group(3) @binding(0) var half_shadow_out: texture_storage_2d_array<rgba8unorm, write>;
+@group(3) @binding(1) var half_guide_out: texture_storage_2d<rgba32uint, write>;
+@group(3) @binding(0) var half_shadow_in: texture_2d_array<f32>;
+@group(3) @binding(1) var half_guide_in: texture_2d<u32>;
 {% endif %}
 {% endif %}{% if velocity %}
 

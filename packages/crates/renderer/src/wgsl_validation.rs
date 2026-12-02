@@ -166,6 +166,7 @@ fn sscs_enabled_shaders_validate() {
                 sscs_step_count: step_count,
                 reverse_z: false,
                 velocity: false,
+                half_res_shadows: false,
             })
             .unwrap_or_else(|e| panic!("{label}: template build failed: {e:?}"))
             .into_source()
@@ -216,6 +217,7 @@ fn reverse_z_shadow_shaders_validate() {
             sscs_step_count: 16,
             reverse_z: true,
             velocity: false,
+            half_res_shadows: false,
         })
         .unwrap_or_else(|e| panic!("{label}: template build failed: {e:?}"))
         .into_source()
@@ -251,6 +253,7 @@ fn reverse_z_shadow_shaders_validate() {
         sscs_step_count: 16,
         reverse_z: false,
         velocity: false,
+        half_res_shadows: false,
     })
     .unwrap_or_else(|e| panic!("{label}: template build failed: {e:?}"))
     .into_source()
@@ -1058,6 +1061,7 @@ fn material_prep_shader_validates() {
             sscs_step_count: 16,
             reverse_z: false,
             velocity: false,
+            half_res_shadows: false,
         })
         .unwrap_or_else(|e| panic!("{label}: template build failed: {e:?}"))
         .into_source()
@@ -1089,6 +1093,82 @@ fn material_prep_shader_validates() {
                 !src.contains("fn cs_prep_edge("),
                 "{label}: no-MSAA prep module must NOT emit `cs_prep_edge` (no edges)"
             );
+        }
+    }
+}
+
+#[test]
+fn material_prep_half_res_shadow_shaders_validate() {
+    // `ShadowMaskResolution::Half`: every permutation of the half variant
+    // (MSAA branch, TAA velocity, SSCS, depth convention, one and two packed
+    // layers) must validate with all its entry points, and the full variant
+    // must carry none of it.
+    use crate::render_passes::material_prep::shader::cache_key::ShaderCacheKeyMaterialPrep;
+    use crate::render_passes::material_prep::shader::template::ShaderTemplateMaterialPrep;
+    let render = |key: &ShaderCacheKeyMaterialPrep, label: &str| {
+        ShaderTemplateMaterialPrep::try_from(key)
+            .unwrap_or_else(|e| panic!("{label}: template build failed: {e:?}"))
+            .into_source()
+            .unwrap_or_else(|e| panic!("{label}: render failed: {e:?}"))
+    };
+    for (msaa, velocity) in [(None, false), (None, true), (Some(4u32), false)] {
+        for sscs_enabled in [false, true] {
+            for reverse_z in [false, true] {
+                for max_shadow_casters in [4u32, 8] {
+                    let mut key = ShaderCacheKeyMaterialPrep {
+                        msaa_sample_count: msaa,
+                        max_shadow_casters,
+                        sscs_enabled,
+                        sscs_step_count: 16,
+                        reverse_z,
+                        velocity,
+                        half_res_shadows: true,
+                    };
+                    let label = format!("material_prep half {key:?}");
+                    let src = render(&key, &label);
+                    naga_validate(&src, &label);
+                    assert!(
+                        src.contains("fn cs_prep_shadow_half("),
+                        "{label}: missing the half-resolution shadow entry point"
+                    );
+                    assert!(
+                        src.contains("let packed = half_res_shadow_visibility(cam, coords, dims,"),
+                        "{label}: cs_prep must fill the mask from the half-resolution samples"
+                    );
+                    // The fallback, the half pass and (MSAA) the edge kernel.
+                    let full_res_calls = src
+                        .matches(
+                            "compute_shadow_visibility_packed(pixel_xy, world_pos, view_z, normal)",
+                        )
+                        .count();
+                    assert_eq!(
+                        full_res_calls,
+                        if msaa.is_some() { 3 } else { 2 },
+                        "{label}: unexpected full-resolution shadow call sites"
+                    );
+                    assert_eq!(
+                        src.contains("fn cs_prep_edge("),
+                        msaa.is_some(),
+                        "{label}: cs_prep_edge is MSAA-only"
+                    );
+
+                    key.half_res_shadows = false;
+                    let label = format!("material_prep full {key:?}");
+                    let src = render(&key, &label);
+                    for name in [
+                        "half_res_",
+                        "half_shadow_",
+                        "half_guide_",
+                        "cs_prep_shadow_half",
+                        "HALF_",
+                    ] {
+                        assert!(
+                            !src.contains(name),
+                            "{label}: the full variant must not contain `{name}`"
+                        );
+                    }
+                }
+            }
         }
     }
 }
