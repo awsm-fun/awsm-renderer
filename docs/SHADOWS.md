@@ -118,9 +118,17 @@ runs on it at full resolution.
   is sampled at full resolution in the same kernel. A shadow value therefore
   never crosses a geometry edge, and such a pixel costs what it costs in
   `full`.
-- Without TAA the sampled pixel of each quad is fixed, so a static image is
-  stable. With TAA it follows the frame's jitter quadrant, so the resolve
-  accumulates full-resolution detail.
+- The sampled pixel of each quad is fixed (the top-left one), with or
+  without TAA, so a still image is stable. 0.46.4 moved it with TAA's jitter
+  quadrant, meaning the resolve to accumulate full-resolution detail; instead
+  shadow edges flickered: a pixel took its own sharp value in one frame and
+  an interpolated one in the next (up to two pixels of swing in a four-frame
+  cycle), and the resolve's variance clip keeps both as plausible history.
+  Fixed in 0.46.6. Measured on Dreidel Derby, paused, under native TAA at a
+  65% canvas, two screenshots 2 s apart: ~1.7% of pixels changed before
+  (some by up to 181/255; a full-resolution mask: ~1.3%, up to 86), none
+  after. The shadow term reaches every lit pixel, so its swing kept the whole
+  frame from settling, not only the shadow edges.
 - MSAA: `cs_prep` reads sample 0 as before, and the edge samples
   (`cs_prep_edge`) are always sampled at full resolution.
 

@@ -122,15 +122,16 @@ const HALF_PLANE_TOL_PIXELS: f32 = 1.5;
 // distance zero: it only counts when that one is on another surface.
 const HALF_BACKUP_WEIGHT: f32 = 0.001;
 
-// Which pixel of each 2x2 quad is sampled this frame. Without TAA the jitter
-// is zero and it is always the top-left one, so a static image is stable. With
-// TAA it follows the jitter's quadrant, so over the jitter sequence every
-// pixel is a sample pixel in some frames and the resolve accumulates them.
+// Which pixel of each 2x2 quad is sampled: always the top-left one, with or
+// without TAA. (0.46.4 moved it with TAA's jitter quadrant, meaning every pixel
+// to be a sample pixel in some frames for the resolve to accumulate. It
+// flickered instead: a pixel took its own sharp value in one frame and an
+// interpolated one in the next, so shadow edges swung up to two pixels in a
+// four-frame cycle, and the resolve's variance clip keeps both values as
+// plausible history, so a still frame never settled. Under TAA the sample
+// still moves by the sub-pixel jitter itself, which the resolve converges.)
 fn half_res_offset() -> vec2<i32> {
-    return vec2<i32>(
-        select(0, 1, camera_raw.jitter.x > 0.0),
-        select(0, 1, camera_raw.jitter.y > 0.0),
-    );
+    return vec2<i32>(0, 0);
 }
 
 // The pixel half-resolution texel `h` samples (clamped: with an odd size or
