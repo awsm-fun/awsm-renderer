@@ -330,6 +330,16 @@ pub struct TaaTuningSettings {
     /// starts from a history of itself, not of what was behind it. 1.0
     /// (default); 0 = off.
     pub reactive_new_objects: f32,
+    /// Current-frame weight per unit of clip amount, and the share of the
+    /// history's length a clip takes away. 1.0 (default); ~0.3 lets moving,
+    /// turning surfaces accumulate (a flat surface's tiny clip box reads any
+    /// shading change as a full clip).
+    pub clip_alpha: f32,
+    /// How far a pixel whose history is rejected displays a softer
+    /// reconstruction of the current frame (0 = off, default; 1 = fully at
+    /// alpha 1). Removes the blocky single-frame upsample on moving
+    /// silhouettes when upscaling; the stored history stays sharp.
+    pub reject_soften: f32,
 }
 
 impl Default for TaaTuningSettings {
@@ -355,6 +365,8 @@ impl Default for TaaTuningSettings {
             motion_edge_speed: 0.5,
             edge_release: 0.0,
             reactive_new_objects: 1.0,
+            clip_alpha: 1.0,
+            reject_soften: 0.0,
         }
     }
 }

@@ -182,6 +182,10 @@ pub struct TaaTuningPatch {
     pub motion_edge_alpha: Option<f32>,
     #[serde(default)]
     pub motion_edge_speed: Option<f32>,
+    #[serde(default)]
+    pub clip_alpha: Option<f32>,
+    #[serde(default)]
+    pub reject_soften: Option<f32>,
 }
 
 impl TaaTuningPatch {
@@ -208,6 +212,8 @@ impl TaaTuningPatch {
             max_history_moving_speed: Some(t.max_history_moving_speed),
             motion_edge_alpha: Some(t.motion_edge_alpha),
             motion_edge_speed: Some(t.motion_edge_speed),
+            clip_alpha: Some(t.clip_alpha),
+            reject_soften: Some(t.reject_soften),
         }
     }
 
@@ -241,6 +247,8 @@ impl TaaTuningPatch {
         );
         set(&mut t.motion_edge_alpha, self.motion_edge_alpha);
         set(&mut t.motion_edge_speed, self.motion_edge_speed);
+        set(&mut t.clip_alpha, self.clip_alpha);
+        set(&mut t.reject_soften, self.reject_soften);
     }
 }
 

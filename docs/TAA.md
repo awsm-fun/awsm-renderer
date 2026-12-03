@@ -247,6 +247,8 @@ output pixels per frame.
 | `max_history_moving_speed` | 1.0 | The speed at which the cap reaches `max_history_moving` | | |
 | `motion_edge_alpha` | 1.0 | Minimum current-frame weight on a motion boundary (3x3 with surfaces moving differently) | | Smoother moving silhouettes, more trail on them |
 | `motion_edge_speed` | 0.5 | The relative speed at which `motion_edge_alpha` is reached (2.0 before round 3: slow silhouettes kept part of their history and ghosted for 15-45 frames) | Slow silhouettes keep more history (ghosting risk) | Even slow edges show only this frame |
+| `clip_alpha` | 1.0 | Current-frame weight per unit of clip amount, and the share of the history's length a clip takes (`n_next *= 1 − clip_alpha · clip_amount`). The clip amount is relative to the box, which on a flat surface sits at its floor, so any small shading change (a turning object's highlight) reads as a full clip: at 1.0 a moving flat surface never keeps more than one frame. Was the constant `CLIP_ALPHA` | | ~0.3 lets moving, turning surfaces accumulate (more lag on a real colour change) |
+| `reject_soften` | 0.0 (off) | How far a pixel whose history is (mostly) rejected DISPLAYS a softer reconstruction of the current frame (same 3x3 taps, kernel exponent × 0.4, about 1.6x as wide), eased in from alpha 0.5 to 1; the history stores the sharp one. When upscaling, a rejected pixel otherwise shows the sharp kernel's near-nearest-neighbour upsample: 1.5-px blocks that crawl with the jitter on every moving silhouette | | 1.0: soft, stable edges where history is rejected (cost ~0.05 ms at 3024x1720) |
 | `reactive_transparent` | 0.3 | Reactive value per unit of alpha written by transparent surfaces (glass, water; not particles or lines) | Fewer trails behind transparents, more shimmer on still glass and water | More trail, steadier glass |
 | `reactive_particles` | 1.0 | Reactive value on every pixel a particle mesh covers, whatever the sprite's alpha (meshes flagged by `set_mesh_taa_particles`; the scene loader flags every emitter). Nothing reprojects a particle (§3.6) | | Particles and their soft skirts keep some history (trails behind them) |
 | `reactive_lines` | 0.3 | Reactive value per unit of alpha written by lines (§3.6). Lines have no motion vectors | An app that animates lines raises it to 1.0: no faint double behind a moving line, but aliased line edges | Steadier still lines, longer double behind moving ones |
@@ -256,11 +258,23 @@ output pixels per frame.
 | `reactive_ssr` | 0.0 | Extra reactivity from SSR reflectivity | For mirrors that trail under camera motion | |
 | `mip_bias_extra` | 0.0 | Added to `log2(render_scale)` for the texture LOD bias | Blurrier textures | Sharper textures, more shimmer (−0.5 raised flicker p99 from 4 to 6 at 0.67) |
 
-Two values are constants, not tuning: the clip weight (`CLIP_ALPHA`, 1.0 per
-unit of clip amount) and the reconstruction kernel's exponent
+One value is a constant, not tuning: the reconstruction kernel's exponent
 (`RECONSTRUCTION_SHARPNESS`, 2.29 per output pixel squared), which the
 reference capture shares. Below scale 1 the resolve scales it to render
-pixels (§3.7).
+pixels (§3.7). (`CLIP_ALPHA`, 1.0, is now `TaaTuning::clip_alpha`'s default.)
+
+**Scenes where the important objects never stop moving.** The defaults are
+tuned for the least error against a reference built on FROZEN frames (§7):
+they give up history on anything moving by a pixel a frame or more
+(`max_history_moving` 1 at 1 px/frame, `motion_edge_alpha` 1 at 0.5 px/frame,
+`clip_alpha` 1). In a game whose subjects always slide and turn, that is
+one jittered sample per pixel on exactly what the player watches: stepped,
+crawling silhouettes, worst when upscaling. Dreidel Derby (2026-12-03, judged
+on consecutive captured frames in motion) runs: `max_history_moving` 8 and
+`max_history_moving_speed` 8, `motion_edge_alpha` 0.25 and
+`motion_edge_speed` 4, `gamma_moving` 1.0 and `gamma_moving_speed` 4,
+`clip_alpha` 0.3, `reject_soften` 1.0. No trail or doubled edge showed on
+its fastest motion (a charged ram, then tumbling off the table).
 
 ### 2.5 Render scale at runtime
 
@@ -312,6 +326,17 @@ a constant 0.5 for about 6 frames.
   (`MaterialDefinition::temporal`); absent = auto.
 
 No effect without TAA.
+
+**Check the reactive debug view.** A custom material that reads
+`frame_globals` for anything (a slow glow, a twinkle on one variant) is
+`Reactive` under `Auto`, on every pixel of every mesh that uses it, all the
+time: the resolve then takes at least `reactive_material` of the current
+frame there, and TAA barely anti-aliases those surfaces, moving or not. The
+same goes for a material an animation clip drives (a pulse that plays only
+now and then still marks it for good). In Dreidel Derby both the dreidels'
+body shader and the board's brass edge strip were reactive this way, which
+made the dreidels alias while everything else was smooth. If the change is
+slow, or rare, the clip follows it: set `temporal = "stable"`.
 
 ### 2.7 Resets
 
@@ -684,12 +709,17 @@ For output pixel `q`:
    alpha  = max(alpha, motion_edge_alpha · edge_factor)       // motion boundary
    alpha  = max(alpha, motion_alpha · ramp(speed))
    alpha  = max(alpha, reactive)                               // 3x3 max of the mask
-   alpha  = max(alpha, clip_amount · CLIP_ALPHA)
+   alpha  = max(alpha, clip_amount · clip_alpha)
    alpha *= mix(0.3, 1, confidence)      // upscaling only
    alpha  = 1 on reset, off screen, disoccluded
-   result = mix(history_clipped, current, alpha)               // in W
-   n_next = min(n + 1, 1 / alpha_before_clip, cap) · (1 − clip_amount)  // 1 on reset
+   result = mix(history_clipped, current, alpha)               // in W, stored
+   n_next = min(n + 1, 1 / alpha_before_clip, cap) · (1 − clip_alpha · clip_amount)  // 1 on reset
+   shown  = mix(history_clipped, mix(current, current_soft, reject_soften · smoothstep(0.5, 1, alpha)), alpha)
    ```
+
+   `current_soft` is the same 3x3 with a kernel about 1.6x as wide
+   (`TaaTuning::reject_soften`, off by default): only the displayed colour,
+   never the stored history.
 
    `n_next` never exceeds what the boosts (motion boundary, speed, reactive)
    leave of the history: a pixel whose weight was raised to ~1 holds about
@@ -1631,6 +1661,16 @@ on the title), MSAA 13.58 / 10.90 at 1560x1166, TAA native 10.66 / 8.85 at
 1560x1166, TAA 0.67 10.42 / 8.87 (the governor raised it to 1920x1435).
 
 ### 7.7 Converged quality in Dreidel Derby
+
+> **2026-12-03, in motion.** Everything below is measured on frozen,
+> converged frames ("for a frame in motion the game is frozen at that frame").
+> It does not see what the defaults do to an object that keeps moving: on
+> consecutive frames captured from the running game, every moving dreidel
+> kept at most a frame or two of history (stepped, crawling silhouettes at
+> 0.67), and their body shader was `Reactive` through `Auto` (§2.6). The game
+> now sets its own tuning (§2.4, "Scenes where the important objects never
+> stop moving") and marks the body shader stable. Judge motion on
+> consecutive frames, never on a frozen one.
 
 The 05 §4.3 gate on the game itself: Dreidel Derby (scratch build of the game
 with debug hooks, renderer `ec35a6fd`; the ghost hunt repeated at

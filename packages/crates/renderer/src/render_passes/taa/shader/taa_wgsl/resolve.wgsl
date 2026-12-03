@@ -67,7 +67,9 @@ struct TaaParams {
     exposure: f32,
     // `TaaTuning::edge_release` (the id variant reads it; 0 = off).
     edge_release: f32,
-    _pad1: f32,
+    // `TaaTuning::reject_soften`: how far a pixel whose history is rejected
+    // displays the soft reconstruction (0 = off).
+    reject_soften: f32,
     // The unjittered view-projection of the frame BEFORE last (the camera
     // buffer's `prev_view_projection` is last frame's): a static surface's
     // own motion vector LAST frame, which last frame's velocity copy holds
@@ -819,6 +821,14 @@ fn cs_main(
     let w0 = exp(-k * dxy0 * dxy0);
     let w1 = exp(-k * dxy1 * dxy1);
     let w2 = exp(-k * dxy2 * dxy2);
+    // The soft reconstruction a rejected pixel displays (TaaTuning::
+    // reject_soften): the same taps, a kernel about 1.6x as wide. The sharp
+    // kernel is built for accumulation; alone (no history) it is close to a
+    // nearest-neighbour upsample, whose blocks crawl with the jitter.
+    let ks = k * 0.4;
+    let s0 = exp(-ks * dxy0 * dxy0);
+    let s1 = exp(-ks * dxy1 * dxy1);
+    let s2 = exp(-ks * dxy2 * dxy2);
 
     // ---- 4.2 / 4.6 The colours of the 3x3 render pixels ------------------
     // Accumulates the reconstructed current colour (in YCoCg), the
@@ -827,6 +837,8 @@ fn cs_main(
     // phase A's depths) costs no texture load.
     var current_y = vec3<f32>(0.0);
     var weight_sum = 0.0;
+    var soft_y = vec3<f32>(0.0);
+    var soft_sum = 0.0;
     var confidence = 0.0;
     var m1 = vec3<f32>(0.0);
     var m2 = vec3<f32>(0.0);
@@ -875,6 +887,9 @@ fn cs_main(
         let w = w{{ dx }}.x * w{{ dy }}.y * keep * inside;
         current_y += y * w;
         weight_sum += w;
+        let ws = s{{ dx }}.x * s{{ dy }}.y * keep * inside;
+        soft_y += y * ws;
+        soft_sum += ws;
         {% if id_test %}
         if (tile_id[ti] == centre_id) {
             own_y += y * w;
@@ -899,6 +914,7 @@ fn cs_main(
         kept = 1.0;
     }
     var current = max(ycocg_to_rgb(current_y / weight_sum), vec3<f32>(0.0));
+    let current_soft = select(current, max(ycocg_to_rgb(soft_y / soft_sum), vec3<f32>(0.0)), soft_sum > 0.0);
 
     // ---- 4.6 Variance clip (G5). UNCONDITIONAL: wgsl_validation pins it. -
     // The box comes from the current frame's plain 3x3, in YCoCg of the
@@ -968,12 +984,18 @@ fn cs_main(
         alpha = 1.0;
     }
     var result = mix(history_clipped, current, alpha);
+    // What is displayed: a rejected pixel leans to the soft reconstruction
+    // (eased in from alpha 0.5); the history keeps `result`, the sharp one.
+    let soften = params.reject_soften * smoothstep(0.5, 1.0, alpha);
+    var result_display = mix(history_clipped, mix(current, current_soft, soften), alpha);
     // The history's length after this blend: one more frame, but never more
     // than the boosts leave it (`1 / alpha` frames: a pixel whose weight was
     // raised to ~1 by a motion boundary or a reactive value holds about one
     // frame of history, and must not be trusted as a long one the frame the
     // boost ends). Equal to `n + 1` whenever no boost applies.
-    var n_next = min(min(n + 1.0, 1.0 / max(alpha_kept, 1.0e-4)), history_cap) * (1.0 - clip_amount);
+    // What a clip takes from the length: all of it at clip_alpha 1 (the
+    // behaviour before TaaTuning::clip_alpha), less below.
+    var n_next = min(min(n + 1.0, 1.0 / max(alpha_kept, 1.0e-4)), history_cap) * (1.0 - params.clip_alpha * clip_amount);
     if (!has_history) {
         n_next = 1.0;
     }
@@ -1008,6 +1030,7 @@ fn cs_main(
             hud_f.x,
         );
         result = mix(top, bottom, hud_f.y);
+        result_display = result;
         n_next = 1.0;
     }
     {% endif %}
@@ -1020,9 +1043,11 @@ fn cs_main(
     let finite = all(result >= vec3<f32>(0.0)) && all(result <= vec3<f32>(WORK_MAX * 1.001)) && n_next >= 0.0 && n_next <= 1024.0;
     if (!finite) {
         result = current;
+        result_display = current;
         n_next = 0.0;
     }
     result = min(result, vec3<f32>(WORK_MAX));
+    result_display = min(max(result_display, vec3<f32>(0.0)), vec3<f32>(WORK_MAX));
     // Back to linear HDR (out_tex) and to the stored space (the history).
     let result_linear = sanitize(from_work(result));
     {% if id_test %}
@@ -1045,10 +1070,11 @@ fn cs_main(
     // short and is rebuilt from the cap every frame, so it does not compound.
     textureStore(history_curr_tex, q, vec4<f32>(taa_round_f16(stored), n_next));
 
+    let display_linear = sanitize(from_work(result_display));
     {% if debug_views %}
-    var out_color = result_linear;
+    var out_color = display_linear;
     {% else %}
-    let out_color = result_linear;
+    let out_color = display_linear;
     {% endif %}
     // The debug views live in their own variant: the branch, even never
     // taken, cost about 0.12 ms at 1920x1435 (register pressure).

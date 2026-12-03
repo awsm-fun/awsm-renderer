@@ -1684,6 +1684,16 @@ pub struct AntiAliasingParams {
     /// the 3x3 at which taa_motion_edge_alpha is reached.
     #[serde(default)]
     pub taa_motion_edge_speed: Option<f32>,
+    /// Current-frame weight per unit of clip amount, and the share of the
+    /// history's length a clip takes. Default 1.0; ~0.3 lets moving, turning
+    /// surfaces accumulate.
+    #[serde(default)]
+    pub taa_clip_alpha: Option<f32>,
+    /// How far a pixel whose history is rejected shows a softer
+    /// reconstruction of the current frame (0 = off, default; 1 = full).
+    /// Removes blocky moving silhouettes when upscaling.
+    #[serde(default)]
+    pub taa_reject_soften: Option<f32>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -5126,7 +5136,7 @@ impl EditorMcp {
     }
 
     #[tool(
-        description = "Set the anti-aliasing. mode: 'none' | 'msaa' (4x) | 'smaa' | 'msaa_smaa' (the pre-TAA combination) | 'taa' (temporal AA: smooths geometric edges AND shading/specular aliasing; can upscale below taa_render_scale 1). The modes are EXCLUSIVE; changing the mode is STRUCTURAL (pipelines recompile — wait_render_settled after). TAA settings: taa_preset ('native' 1.0 | 'quality' 0.67 | 'balanced' 0.58 | 'performance' 0.5; sets taa_render_scale + taa_sharpen), taa_render_scale (0.5..=1.0), taa_sharpen (0..=1), taa_disocclusion ('depth' | 'depth_and_motion' | 'depth_motion_and_id' (default): which tests drop a pixel's history when another surface now covers it; each level costs more GPU time than the one before; STRUCTURAL while TAA is on — the TAA pass is rebuilt and history restarts, wait_render_settled after), taa_bloom_source ('current_frame' | 'resolved': what bloom reads under TAA; this frame's HDR render keeps the glow of thin and small very bright sources; LIVE), taa_dof_order ('before_resolve' (default) | 'after_resolve': where depth of field runs under TAA; before the resolve, bright out-of-focus highlights keep their energy and slight defocus is steadier; with DoF on it recompiles the effects pass), and the advanced tuning knobs taa_gamma_still / taa_gamma_moving / taa_gamma_moving_speed / taa_disocclusion_threshold / taa_max_history_native / taa_max_history_upscaling / taa_motion_alpha / taa_motion_alpha_speed / taa_reactive_transparent / taa_reactive_material / taa_reactive_particles / taa_reactive_lines / taa_edge_release (depth_motion_and_id only) / taa_reactive_new_objects / taa_reactive_ssr / taa_mip_bias_extra / taa_max_history_moving / taa_max_history_moving_speed / taa_motion_edge_alpha / taa_motion_edge_speed (defaults: the renderer's shipped tuning, readable via get_post_process; the weights motion_alpha, motion_edge_alpha, edge_release and reactive_* are 0..=1, larger values are clamped) — all LIVE (no recompile, no history reset); TAA settings sent while another mode is active are kept for when TAA is selected. taa_debug_view (transient, never saved): 'none' | 'velocity' | 'reprojection_error' | 'history_length' | 'rejection' | 'reactive' | 'confidence' | 'freeze_jitter' | 'history_only' | 'current_only'. Persisted on scene.post_process.anti_aliasing (project + player bundle); read back with get_post_process (anti_aliasing block) and get_view_options (anti_aliasing mode, taa_debug_view). Errors: TAA on a device without its motion-vector path. Selecting TAA turns supersampling (set_view_options render_scale) back to 1.0 — the two are exclusive. Every field optional (patch semantics)."
+        description = "Set the anti-aliasing. mode: 'none' | 'msaa' (4x) | 'smaa' | 'msaa_smaa' (the pre-TAA combination) | 'taa' (temporal AA: smooths geometric edges AND shading/specular aliasing; can upscale below taa_render_scale 1). The modes are EXCLUSIVE; changing the mode is STRUCTURAL (pipelines recompile — wait_render_settled after). TAA settings: taa_preset ('native' 1.0 | 'quality' 0.67 | 'balanced' 0.58 | 'performance' 0.5; sets taa_render_scale + taa_sharpen), taa_render_scale (0.5..=1.0), taa_sharpen (0..=1), taa_disocclusion ('depth' | 'depth_and_motion' | 'depth_motion_and_id' (default): which tests drop a pixel's history when another surface now covers it; each level costs more GPU time than the one before; STRUCTURAL while TAA is on — the TAA pass is rebuilt and history restarts, wait_render_settled after), taa_bloom_source ('current_frame' | 'resolved': what bloom reads under TAA; this frame's HDR render keeps the glow of thin and small very bright sources; LIVE), taa_dof_order ('before_resolve' (default) | 'after_resolve': where depth of field runs under TAA; before the resolve, bright out-of-focus highlights keep their energy and slight defocus is steadier; with DoF on it recompiles the effects pass), and the advanced tuning knobs taa_gamma_still / taa_gamma_moving / taa_gamma_moving_speed / taa_disocclusion_threshold / taa_max_history_native / taa_max_history_upscaling / taa_motion_alpha / taa_motion_alpha_speed / taa_reactive_transparent / taa_reactive_material / taa_reactive_particles / taa_reactive_lines / taa_edge_release (depth_motion_and_id only) / taa_reactive_new_objects / taa_reactive_ssr / taa_mip_bias_extra / taa_max_history_moving / taa_max_history_moving_speed / taa_motion_edge_alpha / taa_motion_edge_speed / taa_clip_alpha / taa_reject_soften (defaults: the renderer's shipped tuning, readable via get_post_process; the weights motion_alpha, motion_edge_alpha, edge_release, clip_alpha, reject_soften and reactive_* are 0..=1, larger values are clamped) — all LIVE (no recompile, no history reset); TAA settings sent while another mode is active are kept for when TAA is selected. taa_debug_view (transient, never saved): 'none' | 'velocity' | 'reprojection_error' | 'history_length' | 'rejection' | 'reactive' | 'confidence' | 'freeze_jitter' | 'history_only' | 'current_only'. Persisted on scene.post_process.anti_aliasing (project + player bundle); read back with get_post_process (anti_aliasing block) and get_view_options (anti_aliasing mode, taa_debug_view). Errors: TAA on a device without its motion-vector path. Selecting TAA turns supersampling (set_view_options render_scale) back to 1.0 — the two are exclusive. Every field optional (patch semantics)."
     )]
     async fn set_anti_aliasing(
         &self,
@@ -5230,6 +5240,8 @@ impl EditorMcp {
             max_history_moving_speed: p.taa_max_history_moving_speed,
             motion_edge_alpha: p.taa_motion_edge_alpha,
             motion_edge_speed: p.taa_motion_edge_speed,
+            clip_alpha: p.taa_clip_alpha,
+            reject_soften: p.taa_reject_soften,
         };
         self.dispatch(EditorCommand::SetAntiAliasing {
             mode,

@@ -392,6 +392,23 @@ pub struct TaaTuning {
     /// part of its history and ghosted for 15-45 frames (skinned legs, a
     /// deforming edge; `docs/TAA.md` §6, §7.5).
     pub motion_edge_speed: f32,
+    /// Current weight per unit of clip amount, and how much of the history's
+    /// LENGTH a clip takes away (`n *= 1 - clip_alpha * clip_amount`). The
+    /// clip amount is relative to the clip box, which on a flat surface is at
+    /// its floor: any small shading change (a spinning object's highlight)
+    /// reads as a full clip, and at 1.0 that wipes the history every frame,
+    /// so nothing moving ever accumulates. 1.0 (default) is the behaviour
+    /// before this field existed ([`CLIP_ALPHA`]); a game of constantly
+    /// moving objects wants ~0.3.
+    pub clip_alpha: f32,
+    /// How far a pixel whose history is (mostly) rejected shows a softer
+    /// reconstruction of the current frame instead of the sharp
+    /// accumulation kernel (0 = off, the default; 1 = fully soft at alpha 1,
+    /// eased in from alpha 0.5). The sharp kernel is what the history
+    /// stores; only the displayed colour changes. When upscaling, a rejected
+    /// pixel otherwise shows the narrow kernel's near-nearest-neighbour
+    /// upsample: blocky stair-steps that crawl with the jitter.
+    pub reject_soften: f32,
 }
 
 impl Default for TaaTuning {
@@ -417,6 +434,8 @@ impl Default for TaaTuning {
             max_history_moving_speed: 1.0,
             motion_edge_alpha: 1.0,
             motion_edge_speed: 0.5,
+            clip_alpha: CLIP_ALPHA,
+            reject_soften: 0.0,
         }
     }
 }

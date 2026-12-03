@@ -94,6 +94,9 @@ pub struct TaaParamsValues {
     pub exposure: f32,
     /// `TaaTuning::edge_release` (the id level only; 0 = off).
     pub edge_release: f32,
+    /// `TaaTuning::reject_soften` (0 = off). Packed in the slot that was
+    /// padding before the matrix: the layout is unchanged.
+    pub reject_soften: f32,
     /// The unjittered view-projection of the frame before last (column
     /// major): a static surface's own motion vector LAST frame, for the
     /// resolve's contact test.
@@ -140,7 +143,8 @@ impl TaaParamsValues {
             max_history_moving_speed: tuning.max_history_moving_speed,
             motion_edge_alpha: tuning.motion_edge_alpha,
             motion_edge_speed: tuning.motion_edge_speed,
-            clip_alpha: crate::taa::CLIP_ALPHA,
+            clip_alpha: tuning.clip_alpha,
+            reject_soften: tuning.reject_soften,
             exposure: 1.0,
             edge_release: tuning.edge_release,
             prev_prev_view_projection: glam::Mat4::IDENTITY.to_cols_array(),
@@ -174,8 +178,8 @@ impl TaaParamsValues {
             self.clip_alpha,
             self.exposure,
             self.edge_release,
-            // `_pad1`: the matrix below is 16-byte aligned.
-            0.0,
+            // Was `_pad1`; the matrix below is 16-byte aligned.
+            self.reject_soften,
         ];
         let mut out = [0u8; TaaParams::BYTE_SIZE];
         for (i, f) in floats
@@ -951,7 +955,11 @@ mod tests {
         let t = &config.tuning;
         assert_eq!(bytes.len(), 160);
         assert_eq!(f(22), v.edge_release, "edge_release");
-        assert_eq!(f(23), 0.0, "padding before the matrix");
+        assert_eq!(
+            f(23),
+            t.reject_soften,
+            "reject_soften (the slot before the matrix)"
+        );
         assert_eq!(
             f(24),
             1.0,
@@ -1044,7 +1052,7 @@ mod tests {
                 "clip_alpha",
                 "exposure",
                 "edge_release",
-                "_pad1",
+                "reject_soften",
                 "prev_prev_view_projection",
             ]
         );

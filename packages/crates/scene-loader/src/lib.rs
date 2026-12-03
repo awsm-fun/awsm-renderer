@@ -1098,6 +1098,8 @@ pub fn taa_settings_to_renderer(
             max_history_moving_speed: pos(t.max_history_moving_speed, d.max_history_moving_speed),
             motion_edge_alpha: weight(t.motion_edge_alpha, d.motion_edge_alpha),
             motion_edge_speed: pos(t.motion_edge_speed, d.motion_edge_speed),
+            clip_alpha: weight(t.clip_alpha, d.clip_alpha),
+            reject_soften: weight(t.reject_soften, d.reject_soften),
         },
     }
 }
