@@ -141,6 +141,7 @@ you declare its **shader-include** (`set_material_includes`), NOT a fragment-inp
 |---|---|
 | `material_vertex_color(input, n)` | `"vertex_color"` |
 | `material_uv(input, n)` | `"textures"` |
+| `material_uv_derivs(input)` | `"textures"` |
 
 > ⚠️ These are **shader-includes**, not `fragment_inputs`. Declaring
 > `fragment_inputs:["uv"]` does **not** bring `material_uv` into scope (it only
@@ -314,14 +315,29 @@ helper functions** for you — use these instead of decoding the raw slot
 words by hand:
 
 ```wgsl
-// Sample the bound texture at `uv` (LOD 0 in the opaque/edge kernels,
-// hardware-derivative in the transparent kernel). Returns transparent
-// black when the slot is unbound.
+// Sample the bound texture at `uv`, mip-filtered: in the opaque/edge kernels by
+// UV set 0's screen-space derivatives at this pixel (the same gradients
+// built-in PBR uses; LOD 0 only when mipmaps are off), in the transparent
+// kernel by hardware derivatives. Returns transparent black when the slot is
+// unbound.
 fn material_sample_<name>(m: MaterialData, uv: vec2<f32>) -> vec4<f32>
+
+// UV set 0's screen-space derivatives at this pixel, (du/dx, dv/dx, du/dy,
+// dv/dy): how many uv units one pixel spans. For filtering procedural detail
+// (fade a pattern as it gets finer than a pixel) and specular anti-aliasing.
+// Zero where unknown (mipmaps off, no UV set, the transparent kernel).
+fn material_uv_derivs(input: OpaqueShadingInput) -> vec4<f32>
 
 // The reconstructed descriptor, if you need array/layer/sampler directly.
 fn material_<name>_texture_info(m: MaterialData) -> TextureInfo
 ```
+
+The opaque kernels have no automatic derivatives, so the gradients are UV set
+0's. A uv derived from set 0 by a scale (`uv * 4.0`) gets the mip chosen for
+set 0 itself: a little sharper than the true footprint, never blurrier.
+(Before 0.46.5 the opaque kernels sampled LOD 0 always, so a texture on a
+small or distant custom-material object was point-sampled from its full size
+and aliased.)
 
 So sampling is a one-liner:
 

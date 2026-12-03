@@ -261,16 +261,48 @@ fn _texture_uv_per_vertex(attribute_data_offset: u32, set_index: u32, vertex_ind
 {% endmatch %}
 
 
-// ─── Variant-agnostic sampler for CUSTOM (dynamic-WGSL) materials ───────────
-// `texture_pool_sample_grad` / `texture_pool_sample_no_mips` above are each
-// emitted in ONLY one mipmap variant, but a custom material's fragment is
-// compiled into ALL of them (mipmaps on AND off, MSAA on AND off) — so calling
-// either from author WGSL fails to resolve in the other variant. This LOD-0
-// sampler is emitted unconditionally (both mipmap modes, both the primary opaque
-// + edge-resolve kernels), so authors have one stable, always-present entry
-// point. Compute shaders have no automatic derivatives, so LOD 0 is the correct
-// behavior regardless of the pipeline's mipmap mode.
+{# ─── Variant-agnostic sampler for CUSTOM (dynamic-WGSL) materials ───────────
+   `texture_pool_sample_grad` / `texture_pool_sample_no_mips` above are each
+   emitted in ONLY one mipmap variant, but a custom material's fragment is
+   compiled into ALL of them (mipmaps on AND off, MSAA on AND off) — so calling
+   either from author WGSL fails to resolve in the other variant. This sampler
+   is emitted unconditionally (both mipmap modes, both the primary opaque +
+   edge-resolve kernels), so authors have one stable, always-present entry
+   point.
+   
+   Under the gradient mipmap mode it filters like built-in PBR: compute shaders
+   have no automatic derivatives, so the kernel sets the screen-space
+   derivatives of UV set 0 at the pixel being shaded (`g_material_uv_derivs`,
+   from the geometry pass's barycentric derivatives) before it calls the
+   material, and every sample takes those gradients. A material that samples
+   with a uv derived from set 0 by a scale (`uv * 4.0`) gets a mip chosen for
+   set 0 itself: a little sharper than the true footprint, never blurrier.
+   (Before 0.46.5 this sampled LOD 0 always: a texture on a small or distant
+   custom-material object was point-sampled from its full size and aliased.)
+   Under MipmapMode::None it samples LOD 0, as every built-in does there. #}
+{% if mipmap.is_gradient() %}
+var<private> g_material_uv_derivs: UvDerivs;
+{% endif %}
+
+{# The screen-space derivatives of UV set 0 at the pixel being shaded, as
+   (du/dx, dv/dx, du/dy, dv/dy): how many uv units one pixel spans. For a
+   material to filter its own procedural detail (fade a pattern finer than a
+   pixel). Zero where they are not known (MipmapMode::None, no UV set).
+   (Emitted for a custom material's kernel only: the input type is its contract.) #}
+{% if base == ShadingBase::Custom %}
+fn material_uv_derivs(input: OpaqueShadingInput) -> vec4<f32> {
+{% if mipmap.is_gradient() %}
+    return vec4<f32>(g_material_uv_derivs.ddx, g_material_uv_derivs.ddy);
+{% else %}
+    return vec4<f32>(0.0);
+{% endif %}
+}
+{% endif %}
+
 fn texture_pool_sample(info: TextureInfo, attribute_uv: vec2<f32>) -> vec4<f32> {
+{% if mipmap.is_gradient() %}
+    return texture_pool_sample_grad(info, attribute_uv, g_material_uv_derivs);
+{% else %}
     let uv = texture_transform_uvs(attribute_uv, info);
     // single-exit-switch (see the transparent pass's texture_pool_sample).
     var color = vec4<f32>(0.0, 0.0, 0.0, 0.0);
@@ -283,6 +315,7 @@ fn texture_pool_sample(info: TextureInfo, attribute_uv: vec2<f32>) -> vec4<f32> 
         default: {}
     }
     return color;
+{% endif %}
 }
 
 fn _texture_pool_sample_lod0(

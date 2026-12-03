@@ -382,6 +382,15 @@ fn cs_opaque(
         base_alpha = flipbook_result.a;
     {% else if base == ShadingBase::Custom %}
         // Dynamic custom material — wrapped fragment lives above.
+        {% if inc.textures && mipmap.is_gradient() %}
+        {# The material's samples filter by UV set 0's screen-space derivatives
+           (texture_uvs.wgsl, `g_material_uv_derivs`). #}
+        if (uv_set_count > 0u) {
+            g_material_uv_derivs = uv_set_derivatives(textureLoad(barycentric_derivatives_tex, coords, 0), triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index, 0u);
+        } else {
+            g_material_uv_derivs = UvDerivs(vec2<f32>(0.0), vec2<f32>(0.0));
+        }
+        {% endif %}
         let dyn_material = material_data_load(material_offset);
         let dyn_input = OpaqueShadingInput(
             coords,
@@ -783,6 +792,15 @@ fn shade_sample(
         color = flipbook_result.rgb;
         base_alpha = flipbook_result.a;
     {% else if base == ShadingBase::Custom %}
+        {% if inc.textures && mipmap.is_gradient() %}
+        {# The material's samples filter by UV set 0's screen-space derivatives
+           (texture_uvs.wgsl, `g_material_uv_derivs`). #}
+        if (sample_uv_set_count > 0u) {
+            g_material_uv_derivs = uv_set_derivatives(textures.bary_derivs, sample_tri_indices, sample_data_off, sample_stride, sample_uv_sets_idx, 0u);
+        } else {
+            g_material_uv_derivs = UvDerivs(vec2<f32>(0.0), vec2<f32>(0.0));
+        }
+        {% endif %}
         let dyn_material = material_data_load(sample_mat_offset);
         let dyn_input = OpaqueShadingInput(
             coords,
@@ -1117,6 +1135,15 @@ fn cs_shade(
             color = flipbook_result.rgb;
             base_alpha = flipbook_result.a;
         {% else if base == ShadingBase::Custom %}
+            {% if inc.textures && mipmap.is_gradient() %}
+            {# The material's samples filter by UV set 0's screen-space derivatives
+               (texture_uvs.wgsl, `g_material_uv_derivs`). #}
+            if (uv_set_count > 0u) {
+                g_material_uv_derivs = uv_set_derivatives(textureLoad(barycentric_derivatives_tex, coords, 0), triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index, 0u);
+            } else {
+                g_material_uv_derivs = UvDerivs(vec2<f32>(0.0), vec2<f32>(0.0));
+            }
+            {% endif %}
             let dyn_material = material_data_load(material_offset);
             let dyn_input = OpaqueShadingInput(
                 coords,

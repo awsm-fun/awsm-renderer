@@ -211,6 +211,14 @@ fn material_uv(input: TransparentShadingInput, set_index: u32) -> vec2<f32> {
     return vec2<f32>(0.0);
 }
 
+// The opaque kernel's `material_uv_derivs` (UV set 0's screen-space
+// derivatives, for filtering procedural detail), so one material compiles in
+// both passes. Zero here: derivatives in the fragment stage need uniform
+// control flow, which a material's own code cannot promise.
+fn material_uv_derivs(input: TransparentShadingInput) -> vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
 fn custom_shade_transparent_dynamic(input: TransparentShadingInput) -> TransparentShadingOutput {
 {{ dynamic_wgsl_fragment|safe }}
 }

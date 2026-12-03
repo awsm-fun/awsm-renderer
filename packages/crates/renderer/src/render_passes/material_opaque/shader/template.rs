@@ -1218,8 +1218,13 @@ mod size_regression {
     // `view_projection_unjittered`, `jitter` and `prev_position` (end-appended, shared by
     // every pass that includes `camera.wgsl`): +0.4 KB on both.
     // Measured 101.1 KB empty / 147.3 KB all.
+    // **Custom materials sample with gradients:** under `textures` and the
+    // gradient mipmap mode, the custom sampler takes UV set 0's screen-space
+    // derivatives (set per pixel before the material runs) instead of LOD 0,
+    // and `material_uv_derivs` exposes them. ALL only, ~+1 KB.
+    // Measured 101.3 KB empty / 148.3 KB all.
     const CEIL_EMPTY_MSAA4_MIPS: usize = 101_500;
-    const CEIL_ALL_MSAA4_MIPS: usize = 147_800;
+    const CEIL_ALL_MSAA4_MIPS: usize = 148_800;
 
     #[test]
     fn custom_shader_sizes_within_ceiling() {
