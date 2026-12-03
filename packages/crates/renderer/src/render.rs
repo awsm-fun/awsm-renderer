@@ -76,6 +76,8 @@ impl AwsmRenderer {
         // Tell the measurements that have no `logging` at hand whether any
         // is wanted (profiling::cpu_timing_enabled).
         crate::profiling::set_cpu_timing(&self.logging);
+        // Per-pass call counts (profiling::pass_counts): one more frame.
+        awsm_renderer_core::pass_stats::end_frame();
         // The GPU timing tier was turned on after the renderer was built:
         // this is where its query set is created.
         if self.logging.gpu.enabled() && !self.gpu_timestamps_tried {

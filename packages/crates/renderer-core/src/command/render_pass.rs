@@ -12,12 +12,149 @@ use crate::error::Result;
 #[derive(Debug, Clone)]
 pub struct RenderPassEncoder {
     inner: web_sys::GpuRenderPassEncoder,
+    /// Its row in `pass_stats` (`None` while counting is off).
+    stats_slot: Option<usize>,
 }
 
 impl RenderPassEncoder {
     /// Wraps a render pass encoder.
     pub fn new(inner: web_sys::GpuRenderPassEncoder) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            stats_slot: None,
+        }
+    }
+
+    /// Counts this pass's draws under `slot` (`crate::pass_stats`).
+    pub fn with_stats_slot(mut self, slot: Option<usize>) -> Self {
+        self.stats_slot = slot;
+        self
+    }
+
+    // The web-sys draw methods, shadowing the `Deref` ones so every draw is
+    // counted (`crate::pass_stats`).
+
+    pub fn draw(&self, vertex_count: u32) {
+        crate::pass_stats::count_draw(self.stats_slot, 1);
+        self.inner.draw(vertex_count);
+    }
+
+    pub fn draw_with_instance_count(&self, vertex_count: u32, instance_count: u32) {
+        crate::pass_stats::count_draw(self.stats_slot, instance_count);
+        self.inner
+            .draw_with_instance_count(vertex_count, instance_count);
+    }
+
+    pub fn draw_with_instance_count_and_first_vertex(
+        &self,
+        vertex_count: u32,
+        instance_count: u32,
+        first_vertex: u32,
+    ) {
+        crate::pass_stats::count_draw(self.stats_slot, instance_count);
+        self.inner.draw_with_instance_count_and_first_vertex(
+            vertex_count,
+            instance_count,
+            first_vertex,
+        );
+    }
+
+    pub fn draw_with_instance_count_and_first_vertex_and_first_instance(
+        &self,
+        vertex_count: u32,
+        instance_count: u32,
+        first_vertex: u32,
+        first_instance: u32,
+    ) {
+        crate::pass_stats::count_draw(self.stats_slot, instance_count);
+        self.inner
+            .draw_with_instance_count_and_first_vertex_and_first_instance(
+                vertex_count,
+                instance_count,
+                first_vertex,
+                first_instance,
+            );
+    }
+
+    pub fn draw_indexed(&self, index_count: u32) {
+        crate::pass_stats::count_draw(self.stats_slot, 1);
+        self.inner.draw_indexed(index_count);
+    }
+
+    pub fn draw_indexed_with_instance_count(&self, index_count: u32, instance_count: u32) {
+        crate::pass_stats::count_draw(self.stats_slot, instance_count);
+        self.inner
+            .draw_indexed_with_instance_count(index_count, instance_count);
+    }
+
+    pub fn draw_indexed_with_instance_count_and_first_index(
+        &self,
+        index_count: u32,
+        instance_count: u32,
+        first_index: u32,
+    ) {
+        crate::pass_stats::count_draw(self.stats_slot, instance_count);
+        self.inner.draw_indexed_with_instance_count_and_first_index(
+            index_count,
+            instance_count,
+            first_index,
+        );
+    }
+
+    pub fn draw_indexed_with_instance_count_and_first_index_and_base_vertex(
+        &self,
+        index_count: u32,
+        instance_count: u32,
+        first_index: u32,
+        base_vertex: i32,
+    ) {
+        crate::pass_stats::count_draw(self.stats_slot, instance_count);
+        self.inner
+            .draw_indexed_with_instance_count_and_first_index_and_base_vertex(
+                index_count,
+                instance_count,
+                first_index,
+                base_vertex,
+            );
+    }
+
+    pub fn draw_indexed_with_instance_count_and_first_index_and_base_vertex_and_first_instance(
+        &self,
+        index_count: u32,
+        instance_count: u32,
+        first_index: u32,
+        base_vertex: i32,
+        first_instance: u32,
+    ) {
+        crate::pass_stats::count_draw(self.stats_slot, instance_count);
+        self.inner
+            .draw_indexed_with_instance_count_and_first_index_and_base_vertex_and_first_instance(
+                index_count,
+                instance_count,
+                first_index,
+                base_vertex,
+                first_instance,
+            );
+    }
+
+    pub fn draw_indirect_with_u32(&self, buffer: &web_sys::GpuBuffer, offset: u32) {
+        crate::pass_stats::count_draw(self.stats_slot, 1);
+        self.inner.draw_indirect_with_u32(buffer, offset);
+    }
+
+    pub fn draw_indirect_with_f64(&self, buffer: &web_sys::GpuBuffer, offset: f64) {
+        crate::pass_stats::count_draw(self.stats_slot, 1);
+        self.inner.draw_indirect_with_f64(buffer, offset);
+    }
+
+    pub fn draw_indexed_indirect_with_u32(&self, buffer: &web_sys::GpuBuffer, offset: u32) {
+        crate::pass_stats::count_draw(self.stats_slot, 1);
+        self.inner.draw_indexed_indirect_with_u32(buffer, offset);
+    }
+
+    pub fn draw_indexed_indirect_with_f64(&self, buffer: &web_sys::GpuBuffer, offset: f64) {
+        crate::pass_stats::count_draw(self.stats_slot, 1);
+        self.inner.draw_indexed_indirect_with_f64(buffer, offset);
     }
 
     /// Sets a vertex buffer binding.

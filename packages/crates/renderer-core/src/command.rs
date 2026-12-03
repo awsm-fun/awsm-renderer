@@ -11,6 +11,16 @@ use crate::error::{AwsmCoreError, Result};
 use compute_pass::ComputePassEncoder;
 use render_pass::RenderPassEncoder;
 
+/// A pass descriptor's `label` (only read while pass counting is on).
+fn label_of(descriptor: &impl AsRef<wasm_bindgen::JsValue>) -> Option<String> {
+    js_sys::Reflect::get(
+        descriptor.as_ref(),
+        &wasm_bindgen::JsValue::from_str("label"),
+    )
+    .ok()
+    .and_then(|label| label.as_string())
+}
+
 /// Wrapper around a WebGPU command encoder.
 #[derive(Debug, Clone)]
 pub struct CommandEncoder {
@@ -37,10 +47,12 @@ impl CommandEncoder {
         &self,
         descriptor: Option<&web_sys::GpuComputePassDescriptor>,
     ) -> ComputePassEncoder {
+        let slot = crate::pass_stats::begin_pass(|| descriptor.and_then(label_of), true);
         ComputePassEncoder::new(match descriptor {
             Some(descriptor) => self.inner.begin_compute_pass_with_descriptor(descriptor),
             None => self.inner.begin_compute_pass(),
         })
+        .with_stats_slot(slot)
     }
 
     /// Begins a render pass.
@@ -48,11 +60,13 @@ impl CommandEncoder {
         &self,
         descriptor: &web_sys::GpuRenderPassDescriptor,
     ) -> Result<RenderPassEncoder> {
+        let slot = crate::pass_stats::begin_pass(|| label_of(descriptor), false);
         Ok(RenderPassEncoder::new(
             self.inner
                 .begin_render_pass(descriptor)
                 .map_err(AwsmCoreError::command_render_pass)?,
-        ))
+        )
+        .with_stats_slot(slot))
     }
 
     /// Clears a buffer range.

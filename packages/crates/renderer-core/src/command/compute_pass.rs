@@ -7,12 +7,57 @@ use std::ops::Deref;
 #[derive(Debug, Clone)]
 pub struct ComputePassEncoder {
     inner: web_sys::GpuComputePassEncoder,
+    /// Its row in `pass_stats` (`None` while counting is off).
+    stats_slot: Option<usize>,
 }
 
 impl ComputePassEncoder {
     /// Wraps a compute pass encoder.
     pub fn new(inner: web_sys::GpuComputePassEncoder) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            stats_slot: None,
+        }
+    }
+
+    /// Counts this pass's dispatches under `slot` (`crate::pass_stats`).
+    pub fn with_stats_slot(mut self, slot: Option<usize>) -> Self {
+        self.stats_slot = slot;
+        self
+    }
+
+    // The web-sys dispatch methods, shadowing the `Deref` ones so every
+    // dispatch is counted (`crate::pass_stats`).
+
+    pub fn dispatch_workgroups_with_workgroup_count_y(&self, x: u32, y: u32) {
+        crate::pass_stats::count_dispatch(self.stats_slot, u64::from(x) * u64::from(y));
+        self.inner.dispatch_workgroups_with_workgroup_count_y(x, y);
+    }
+
+    pub fn dispatch_workgroups_with_workgroup_count_y_and_workgroup_count_z(
+        &self,
+        x: u32,
+        y: u32,
+        z: u32,
+    ) {
+        crate::pass_stats::count_dispatch(
+            self.stats_slot,
+            u64::from(x) * u64::from(y) * u64::from(z),
+        );
+        self.inner
+            .dispatch_workgroups_with_workgroup_count_y_and_workgroup_count_z(x, y, z);
+    }
+
+    pub fn dispatch_workgroups_indirect_with_u32(&self, buffer: &web_sys::GpuBuffer, offset: u32) {
+        crate::pass_stats::count_dispatch(self.stats_slot, 1);
+        self.inner
+            .dispatch_workgroups_indirect_with_u32(buffer, offset);
+    }
+
+    pub fn dispatch_workgroups_indirect_with_f64(&self, buffer: &web_sys::GpuBuffer, offset: f64) {
+        crate::pass_stats::count_dispatch(self.stats_slot, 1);
+        self.inner
+            .dispatch_workgroups_indirect_with_f64(buffer, offset);
     }
 
     /// Dispatches compute workgroups.
@@ -22,6 +67,12 @@ impl ComputePassEncoder {
         workgroup_count_y: Option<u32>,
         workgroup_count_z: Option<u32>,
     ) {
+        crate::pass_stats::count_dispatch(
+            self.stats_slot,
+            u64::from(workgroup_count_x)
+                * u64::from(workgroup_count_y.unwrap_or(1))
+                * u64::from(workgroup_count_z.unwrap_or(1)),
+        );
         match (workgroup_count_y, workgroup_count_z) {
             (Some(y), Some(z)) => {
                 self.inner

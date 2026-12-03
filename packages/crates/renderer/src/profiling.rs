@@ -54,6 +54,15 @@ use wasm_bindgen::prelude::*;
 
 use crate::AwsmRendererLogging;
 
+/// Per-pass call counts (how many times each pass runs, its draws and
+/// dispatches): off by default; see `awsm_renderer_core::pass_stats`.
+/// `set_pass_counting(true)`, then `pass_counts()` twice and the difference
+/// over the frames between (the first value) is per frame.
+pub use awsm_renderer_core::pass_stats::{
+    clear as clear_pass_counts, enabled as pass_counting, set_enabled as set_pass_counting,
+    totals as pass_counts, PassCounts,
+};
+
 // ---------------------------------------------------------------------------
 // Rolling per-scope stats
 // ---------------------------------------------------------------------------

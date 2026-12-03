@@ -109,6 +109,24 @@ sum can exceed the frame.
 > timestamps). It is *not* tonemap cost. Judge real GPU work from the other
 > passes; treat `Display` as "present overhead," not compute.
 
+### Per-pass call counts (0.46.9)
+
+How many times each render / compute pass runs per frame, with its draw
+calls (and the instances they ask for) and dispatches (and their
+workgroups): how many transparent draws a frame takes, how many opaque
+material dispatches, which passes run more than once.
+
+- `awsm_renderer::profiling::set_pass_counting(true)`, then
+  `pass_counts()` returns `(frames, Vec<(label, PassCounts)>)` running
+  totals; the difference of two reads over the frames between is per frame.
+  `clear_pass_counts()` starts over.
+- Counted in `awsm_renderer_core`'s pass encoders (`pass_stats`): every
+  `draw*` / `dispatch_workgroups*` call goes through them, keyed by the pass
+  descriptor's label (`render (unlabeled)` / `compute (unlabeled)` without
+  one). An indirect draw or dispatch counts one instance / workgroup.
+- Off by default: a draw then costs one flag check. awsm-renderer-kit's
+  stats panel (0.1.7) turns it on while its "render passes" group is open.
+
 ### On-screen HUD (`?perfhud`)
 
 A shared overlay ([`web-shared/src/perf_hud.rs`](../packages/frontend/web-shared/src/perf_hud.rs))

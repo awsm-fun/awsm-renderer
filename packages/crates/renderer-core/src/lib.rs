@@ -16,6 +16,7 @@ pub mod image;
 pub(crate) mod in_flight;
 pub mod keys;
 pub mod methods;
+pub mod pass_stats;
 pub mod pipeline;
 pub mod renderer;
 pub mod sampler;
