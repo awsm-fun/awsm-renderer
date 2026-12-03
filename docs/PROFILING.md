@@ -75,7 +75,7 @@ Real GPU pass durations (not CPU submit time) via WebGPU **timestamp queries**.
 When `AwsmRendererLogging::gpu` is on and the device has the `timestamp-query`
 feature, instrumented passes attach `timestampWrites`; after submit the renderer
 `resolveQuerySet`s into a ring-buffered readback, and a few frames later folds
-`(end − begin)` nanoseconds into the **GPU aggregator**
+each pass's **share** of the frame into the **GPU aggregator**
 (`awsm_renderer::profiling::gpu_timing_stats()`, `memory_stats.gpu_span_timings`).
 
 Instrumented passes: **Geometry**, **Shadow Generation** (summed over every
@@ -88,6 +88,17 @@ Denoise Blur H / V**, **Material Opaque** (unified shade) + **Final Blend**,
 than once in a frame is summed first, so every row reads "per frame". Zero-cost
 when off: no query set is created, no timestamp writes are attached.
 
+**A pass's share, not its raw interval (0.46.10).** A pass's begin timestamp
+is not when its work runs: on tile-based GPUs (Apple) a render pass records
+its begin as it is scheduled and then waits for the passes it depends on, so
+raw `end − begin` intervals overlap. Before 0.46.10 that showed as `Display`
+reading 8 ms of an 8.5 ms frame, and `Material Transparent` 4+ ms with three
+draws. Each pass is now charged only the part of its interval past everything
+submitted before it (`profiling::exclusive_pass_ms`): the shares never overlap,
+they add up to the time the GPU was busy, and never to more than the frame.
+Where two passes really run at once the shared time goes to the one submitted
+first, so a small compute pass hidden behind a long one reads near zero.
+
 **Whole-frame GPU time** — the `"Frame"` row
 (`awsm_renderer::profiling::GPU_FRAME_SCOPE`): per frame, the latest pass end
 minus the earliest pass begin across every timed pass. Apps read it with
@@ -97,17 +108,14 @@ the number to show next to a CPU frame time: once the CPU side is cheap, it is
 GPU time that decides whether a frame makes vsync (8.3 ms at 120 Hz). It is an
 upper bound — it spans gaps between passes, including GPU work another process
 interleaves — and starts at Geometry (the virtual-geometry cluster-cut dispatch,
-when enabled, runs before it untimed). Don't sum the per-pass rows instead: on
-tile-based GPUs (Apple) render-pass timestamps overlap neighbouring work, so the
-sum can exceed the frame.
+when enabled, runs before it untimed). The per-pass rows add up to the frame
+minus its idle gaps (0.46.10; before, their raw intervals overlapped and could
+add up to more than the frame).
 
 > **Reading the Display number.** `Display` is the final fullscreen-triangle
-> tonemap into the **swapchain** texture. Its timestamp routinely reads a few ms
-> even though the shader is trivial — that's the GPU **present / vsync
-> backpressure** wait (the frame is vsync-capped, so with only ~1-2 ms of real
-> work the GPU idles and that wait lands inside the presenting pass's
-> timestamps). It is *not* tonemap cost. Judge real GPU work from the other
-> passes; treat `Display` as "present overhead," not compute.
+> tonemap into the **swapchain** texture. Its raw interval used to read a few ms
+> (it is scheduled early and waits for the frame); its share is now its own
+> work, under 0.1 ms in Dreidel Derby at 1.3 MP.
 
 ### Per-pass call counts (0.46.9)
 

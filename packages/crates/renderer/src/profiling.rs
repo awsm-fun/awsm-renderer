@@ -369,6 +369,34 @@ pub fn cpu_scope(
 // GPU timestamp queries
 // ---------------------------------------------------------------------------
 
+/// Each pass's share of a frame's GPU time, from its begin / end timestamps
+/// (ns) in submission order: the part of its interval past everything
+/// submitted before it. A pass's begin timestamp is not when its work runs:
+/// on Apple GPUs (tile-based, passes overlap) a render pass records its
+/// begin as it is scheduled, then waits for the passes it depends on, so its
+/// raw interval covers theirs ("Display" read 8 ms of an 8.5 ms frame, a
+/// transparent pass with nothing to draw 4+ ms). Attributed this way the
+/// shares never overlap and add up to the time the GPU was busy, never more
+/// than the frame. Returns (name, ms) in submission order, a name once
+/// (summed: a pass can run several times a frame).
+pub fn exclusive_pass_ms(intervals: &[(&'static str, u64, u64)]) -> Vec<(&'static str, f64)> {
+    let mut covered = 0u64;
+    let mut out: Vec<(&'static str, f64)> = Vec::new();
+    for &(name, begin, end) in intervals {
+        if end <= begin {
+            continue;
+        }
+        let start = begin.max(covered);
+        let ms = end.saturating_sub(start) as f64 / 1_000_000.0;
+        covered = covered.max(end);
+        match out.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, total)) => *total += ms,
+            None => out.push((name, ms)),
+        }
+    }
+    out
+}
+
 /// Max timestamp slots (2 per instrumented pass) in the query set. Passes beyond
 /// this simply aren't timed for that frame.
 const GPU_MAX_SLOTS: u32 = 256;
@@ -541,11 +569,11 @@ impl GpuTimestamps {
                         let st = state.lock().unwrap();
                         st.pending.clone()
                     };
-                    // A name can be timed several times in one frame (one
-                    // shadow pass per view, say): sum those first, so each
-                    // name folds ONE per-frame sample and its stats read as
-                    // "per frame", not "per pass".
-                    let mut per_name: Vec<(&'static str, f64)> = Vec::new();
+                    // Raw intervals in submission order; each pass is then
+                    // charged only the time it adds (`exclusive_pass_ms`), and
+                    // a name timed several times a frame folds ONE per-frame
+                    // sample.
+                    let mut intervals: Vec<(&'static str, u64, u64)> = Vec::new();
                     let mut frame_begin = u64::MAX;
                     let mut frame_end = 0u64;
                     for (name, base) in records {
@@ -563,13 +591,9 @@ impl GpuTimestamps {
                         }
                         frame_begin = frame_begin.min(begin);
                         frame_end = frame_end.max(end);
-                        let ms = (end - begin) as f64 / 1_000_000.0;
-                        match per_name.iter_mut().find(|(n, _)| *n == name) {
-                            Some((_, total)) => *total += ms,
-                            None => per_name.push((name, ms)),
-                        }
+                        intervals.push((name, begin, end));
                     }
-                    for (name, ms) in per_name {
+                    for (name, ms) in exclusive_pass_ms(&intervals) {
                         record(&GPU_TIMINGS, name, ms);
                     }
                     if frame_end > frame_begin {
@@ -627,6 +651,33 @@ mod tests {
         };
         assert!(cpu_scope(&logging, "Geometry RenderPass", true).is_none());
         assert!(CpuLaps::start(&logging).since_ms.is_none());
+    }
+
+    #[test]
+    fn pass_shares_never_overlap() {
+        let ms = |ns: u64| ns * 1_000_000;
+        // A compute pass 0..4, a render pass scheduled at 1 that really runs
+        // 4..6 (its raw interval 1..6 covers the first), one fully inside
+        // the others (0 added), a gap, and a name timed twice.
+        let got = exclusive_pass_ms(&[
+            ("Opaque", ms(0), ms(4)),
+            ("Transparent", ms(1), ms(6)),
+            ("Inside", ms(2), ms(5)),
+            ("Shadow", ms(7), ms(8)),
+            ("Shadow", ms(8), ms(9)),
+        ]);
+        assert_eq!(
+            got,
+            vec![
+                ("Opaque", 4.0),
+                ("Transparent", 2.0),
+                ("Inside", 0.0),
+                ("Shadow", 2.0)
+            ]
+        );
+        let total: f64 = got.iter().map(|(_, v)| v).sum();
+        // The busy time (0..6 and 7..9), never more than the 9 ms span.
+        assert_eq!(total, 8.0);
     }
 
     #[test]
