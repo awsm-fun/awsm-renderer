@@ -275,6 +275,27 @@ pub fn popjump_scenario(base: &str) -> Scenario {
     }
 }
 
+/// `taa-motion@spin` (round 5, `?mode=motion-aa`): the cube spins fast
+/// (1080°/s, the way a spinning top or a wheel does) while drifting slowly
+/// (0.5 m/s, about 1 px/frame), after a still half second. Its surface
+/// vectors differ across every 3x3 though nothing is a silhouette there: the
+/// case a game's spinning objects hit and taa-motion's 90°/s never did.
+pub fn spin_scenario(base: &str) -> Scenario {
+    Scenario {
+        scene: base.to_string(),
+        frames: 150,
+        phases: vec![("still", 0, 30), ("spin", 30, 150)],
+        tracked: Some(("cube", Vec3::splat(0.5))),
+        hud_nodes: vec![],
+        appear: vec![],
+        displaced: vec![],
+        rescaled: vec![],
+        emissive_gain: vec![],
+        still_camera: false,
+        dof: None,
+    }
+}
+
 /// The scenario for a scene. Unknown scenes (the existing test scenes, used
 /// for the TAA-off baseline) get the generic slow orbit.
 pub fn scenario_for(scene: &str) -> Scenario {
@@ -447,6 +468,20 @@ pub fn drive(sc: &Scenario, k: u32, setup: &SceneSetup) -> FrameDrive {
     let k = if sc.still_camera { 0 } else { k };
 
     match sc.scene.as_str() {
+        "taa-motion" if sc.phase_range("spin").is_some() => {
+            // `@spin`: 1080°/s yaw, +x drift at 0.5 m/s.
+            let base = setup.base("cube");
+            let secs = (k.saturating_sub(30)) as f32 / 60.0;
+            let yaw = 6.0 * std::f32::consts::PI * secs;
+            transforms.push((
+                "cube".into(),
+                Transform {
+                    translation: base.translation + Vec3::new(-1.0 + 0.5 * secs, 0.0, 0.0),
+                    rotation: Quat::from_rotation_y(yaw) * base.rotation,
+                    scale: base.scale,
+                },
+            ));
+        }
         "taa-motion" => {
             // Cube: +x at 1.8 m/s while moving (≈ 3.3 px/frame at the
             // authored camera, 960×720), −x at 4.8 m/s while fast (≈ 8.7

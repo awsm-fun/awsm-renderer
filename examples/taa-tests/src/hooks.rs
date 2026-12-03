@@ -41,7 +41,7 @@ const EXPERIMENTAL: [(&str, f32); 2] = [("clip_alpha", 0.5), ("reactive_gamma_sc
 pub fn set_tune(tune: &[(String, f32)]) -> Result<(), String> {
     let mut t = TaaTuning::default();
     for (k, v) in tune {
-        if EXPERIMENTAL.iter().any(|(n, _)| n == k) {
+        if k != "clip_alpha" && EXPERIMENTAL.iter().any(|(n, _)| n == k) {
             if !cfg!(feature = "taa-experimental") {
                 return Err(format!("`{k}` needs the taa-experimental build"));
             }
@@ -120,6 +120,10 @@ fn apply_tune(t: &mut TaaTuning, name: &str, v: f32) -> Result<(), String> {
         "motion_edge_alpha" => t.motion_edge_alpha = v,
         #[cfg(feature = "taa-tuning-v2")]
         "motion_edge_speed" => t.motion_edge_speed = v,
+        "gamma_moving_speed" => t.gamma_moving_speed = v,
+        // TaaTuning fields since 0.46.7 (clip_alpha was an experimental knob).
+        "clip_alpha" => t.clip_alpha = v,
+        "reject_soften" => t.reject_soften = v,
         other => {
             return Err(format!(
                 "unknown (or not in this build) TaaTuning field `{other}`"

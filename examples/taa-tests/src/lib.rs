@@ -30,6 +30,8 @@ mod ghost;
 mod hooks;
 mod modes;
 #[cfg(feature = "taa-phase1")]
+mod motionaa;
+#[cfg(feature = "taa-phase1")]
 mod oracle;
 #[cfg(feature = "taa-fb-overlay")]
 mod overlay;
@@ -289,6 +291,8 @@ pub fn boot() -> Result<(), JsValue> {
             "trail-diag" => ringdiag::trail_diag_mode(&p, &mut r).await,
             #[cfg(feature = "taa-debug-raw")]
             "ghost-track" => ghost::ghost_track_mode(&p, &mut r).await,
+            #[cfg(feature = "taa-phase1")]
+            "motion-aa" => motionaa::motion_aa_mode(&p, &mut r).await,
             #[cfg(feature = "taa-phase1")]
             "flag-count" => ringdiag::flag_count_mode(&p, &mut r).await,
             #[cfg(feature = "taa-phase1")]

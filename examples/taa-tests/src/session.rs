@@ -306,6 +306,8 @@ impl Session {
             scenario::popin_scenario(&base_scene)
         } else if variant_scene.ends_with("@popjump") {
             scenario::popjump_scenario(&base_scene)
+        } else if variant_scene.ends_with("@spin") {
+            scenario::spin_scenario(&base_scene)
         } else if variant_scene.ends_with("@thin") || variant_scene.ends_with("@thinstill") {
             scenario::bloom_thin_scenario(&base_scene, variant_scene.ends_with("@thinstill"))
         } else {
