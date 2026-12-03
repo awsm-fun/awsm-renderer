@@ -146,12 +146,11 @@ pub fn load_animations(
     let mut clip_keys: Vec<(AssetId, AnimationClipKey)> = Vec::with_capacity(groups.len());
     let mut loaded: Vec<AnimationClipKey> = Vec::with_capacity(groups.len());
     for (id, group) in groups {
-        // TAA: a material a clip animates (a factor, a texture transform, a
-        // uniform) changes colour on a still surface: resolve it reactive
-        // unless the scene set its `temporal` explicitly.
-        if let Err(err) = renderer.mark_animated_materials_reactive(&group) {
-            tracing::warn!("animated material temporal: {err:?}");
-        }
+        // TAA: a material a clip animates is NOT made reactive (it was until
+        // 0.46.8): a pulse that plays now and then marked the material for
+        // good, and it lost most of its anti-aliasing all the time. The
+        // variance clip follows the change; a material that needs more sets
+        // `temporal = "reactive"`.
         let key = renderer.animations.insert_clip(group);
         clip_keys.push((id, key));
         loaded.push(key);

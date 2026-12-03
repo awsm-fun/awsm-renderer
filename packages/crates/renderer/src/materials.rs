@@ -111,8 +111,8 @@ impl AwsmRenderer {
     }
 
     /// Sets what `MaterialTemporal::Auto` resolves to for every instance of
-    /// the custom material `shader_id` (its authored default; `Auto` = by
-    /// whether its WGSL reads `frame_globals`). Refreshes the mesh meta of the
+    /// the custom material `shader_id` (its authored default; `Auto` =
+    /// stable, whatever its WGSL reads, since 0.46.8). Refreshes the mesh meta of the
     /// meshes whose class changed. No effect without TAA.
     pub fn set_custom_material_temporal(
         &mut self,
@@ -488,10 +488,12 @@ impl Material {
 /// alpha regardless. No effect without TAA.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum MaterialTemporal {
-    /// `Reactive` for flipbook materials and for custom materials whose WGSL
-    /// reads the frame clock (`frame_globals`) unless their registration's
-    /// default says otherwise (`AwsmRenderer::set_custom_material_temporal`);
-    /// `Stable` otherwise. (The scene loader resolves UV flow to `Reactive`.)
+    /// `Reactive` for flipbook materials, and for custom materials whose
+    /// registration's default says so
+    /// (`AwsmRenderer::set_custom_material_temporal`); `Stable` otherwise,
+    /// including custom materials that read the frame clock (reactive
+    /// before 0.46.8: it silently cost them most of their anti-aliasing).
+    /// (The scene loader resolves UV flow to `Reactive`.)
     #[default]
     Auto,
     /// The colour is stable over time: TAA accumulates it normally.
@@ -1298,21 +1300,24 @@ fn resolve_temporal_reactive(
     temporal: MaterialTemporal,
     material: &Material,
     custom_temporal: &std::collections::HashMap<MaterialShaderId, MaterialTemporal>,
-    dynamic_materials: &crate::dynamic_materials::DynamicMaterials,
+    // Kept for the call sites: Auto used to read the registry's clock scan.
+    _dynamic_materials: &crate::dynamic_materials::DynamicMaterials,
 ) -> bool {
     match temporal {
         MaterialTemporal::Reactive => true,
         MaterialTemporal::Stable => false,
         MaterialTemporal::Auto => match material {
             Material::FlipBook(_) => true,
-            Material::Custom(m) => match custom_temporal.get(&m.shader_id) {
-                Some(MaterialTemporal::Reactive) => true,
-                Some(MaterialTemporal::Stable) => false,
-                // Scanned once at registration, not per insert / update.
-                Some(MaterialTemporal::Auto) | None => {
-                    dynamic_materials.reads_frame_clock(m.shader_id)
-                }
-            },
+            // Reactive only when its registration says so. A shader reading
+            // the frame clock is NOT reactive by default (it was until
+            // 0.46.8): one slow glow or twinkle then cost every pixel of
+            // every mesh using it most of its anti-aliasing, all the time,
+            // silently. The variance clip follows a changing colour; an
+            // effect that changes faster than that opts in.
+            Material::Custom(m) => matches!(
+                custom_temporal.get(&m.shader_id),
+                Some(MaterialTemporal::Reactive)
+            ),
             _ => false,
         },
     }

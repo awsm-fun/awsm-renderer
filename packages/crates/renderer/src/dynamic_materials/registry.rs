@@ -574,9 +574,9 @@ pub fn sanitize_wgsl_name(name: &str) -> String {
 pub struct DynamicMaterials {
     registrations: HashMap<MaterialShaderId, MaterialRegistration>,
     /// The registrations whose WGSL reads the frame clock (see
-    /// [`reads_frame_clock`]): what `MaterialTemporal::Auto` resolves to
-    /// `Reactive` for (TAA). Scanned ONCE per registration, never per
-    /// material insert or update.
+    /// [`reads_frame_clock`]). Informational since 0.46.8: TAA no longer
+    /// resolves `MaterialTemporal::Auto` to `Reactive` for them. Scanned ONCE
+    /// per registration, never per material insert or update.
     frame_clock_readers: std::collections::HashSet<MaterialShaderId>,
     /// First-party feature-set variants (the specialize-only design).
     /// A PBR/Toon material derives its [`awsm_renderer_materials::pbr::PbrFeatures`]

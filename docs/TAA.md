@@ -314,7 +314,7 @@ a constant 0.5 for about 6 frames.
 
 | Value | Meaning |
 |---|---|
-| `Auto` (default) | `Reactive` for flipbooks and for custom materials whose WGSL reads `frame_globals` (unless the custom material's registration says otherwise); `Stable` otherwise. The scene loader resolves UV flow and animation clips that drive a factor, texture transform or uniform to `Reactive`. |
+| `Auto` (default) | `Reactive` for flipbooks, and through the scene loader for UV flow; `Stable` otherwise, including custom materials whose WGSL reads `frame_globals` and materials an animation clip drives (both were `Reactive` before 0.46.8: see below). |
 | `Stable` | The colour is stable: accumulated normally. |
 | `Reactive` | The colour changes over time: history is distrusted (`reactive_material`). |
 
@@ -327,16 +327,18 @@ a constant 0.5 for about 6 frames.
 
 No effect without TAA.
 
-**Check the reactive debug view.** A custom material that reads
-`frame_globals` for anything (a slow glow, a twinkle on one variant) is
-`Reactive` under `Auto`, on every pixel of every mesh that uses it, all the
-time: the resolve then takes at least `reactive_material` of the current
-frame there, and TAA barely anti-aliases those surfaces, moving or not. The
-same goes for a material an animation clip drives (a pulse that plays only
-now and then still marks it for good). In Dreidel Derby both the dreidels'
-body shader and the board's brass edge strip were reactive this way, which
-made the dreidels alias while everything else was smooth. If the change is
-slow, or rare, the clip follows it: set `temporal = "stable"`.
+**Reactive is opt-in (0.46.8).** Before 0.46.8 a custom material that read
+`frame_globals` for anything (a slow glow, a twinkle on one variant), or a
+material an animation clip drove (a pulse that played now and then), was
+`Reactive` under `Auto`: on every pixel of every mesh using it, all the
+time, the resolve took at least `reactive_material` of the current frame,
+and TAA barely anti-aliased those surfaces, moving or not, with nothing to
+say so. In Dreidel Derby that was the dreidels' body shader and the board's
+brass edge strip: the dreidels aliased while everything else was smooth.
+Now `Auto` leaves them `Stable` and the variance clip follows the change;
+a material whose colour changes faster than that (fast flicker, scrolling
+noise) sets `temporal = "reactive"`. The reactive debug view shows what is
+reactive.
 
 ### 2.7 Resets
 
@@ -1230,15 +1232,13 @@ measure flicker too).
   temporal accumulation (about ten frames to re-converge). It costs +0.1 to
   +0.6 ms of CPU on the step frame (render targets, bind groups) and a few ms
   of GPU on that frame and the next (§7.6).
-- **Time-reading materials are always reactive.** `Auto` marks any custom
-  material whose WGSL reads `frame_globals` as reactive, even when the time
-  dependence is a subtle twinkle. Those surfaces keep less history and look
-  more aliased, most visibly at upscaled scales on high-contrast silhouettes.
-  Remedy: `temporal: stable` on materials whose time dependence is subtle.
-  Measure before using it: in Dreidel Derby every dreidel body is such a
-  material, and marking them all stable changed nothing (round 2's head:
-  mid-round 0.421 against 0.427; in motion 0.935 / 0.820 against
-  0.935 / 0.830).
+- **Time-reading materials were always reactive (fixed in 0.46.8).** `Auto`
+  marked any custom material whose WGSL reads `frame_globals`, and any
+  material a clip drives, as reactive. An earlier note here measured that
+  marking the dreidel bodies stable "changed nothing" (mid-round 0.421
+  against 0.427); that was on frozen, converged frames, where a reactive
+  weight of 0.2 still converges. In motion it cost the dreidels most of
+  their anti-aliasing (§7.7). `Auto` now leaves both stable (§2.6).
 - **The resolve costs 1.54 ms** (1.83 ms on `taa-thin`) at 1920x1435
   output with the default `DepthMotionAndId`; 1.47 / 1.64 ms at
   `DepthAndMotion`, 1.23 / 1.30 ms at `Depth` (§1, "Choosing the TAA
