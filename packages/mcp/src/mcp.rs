@@ -1694,6 +1694,11 @@ pub struct AntiAliasingParams {
     /// Removes blocky moving silhouettes when upscaling.
     #[serde(default)]
     pub taa_reject_soften: Option<f32>,
+    /// Current-frame weight of a pixel beside a moving silhouette whose own
+    /// surface was covered last frame. Default 1.0 (rejected); 0 keeps the
+    /// silhouette's accumulated edge: smooth moving outlines.
+    #[serde(default)]
+    pub taa_motion_ring_alpha: Option<f32>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -5242,6 +5247,7 @@ impl EditorMcp {
             motion_edge_speed: p.taa_motion_edge_speed,
             clip_alpha: p.taa_clip_alpha,
             reject_soften: p.taa_reject_soften,
+            motion_ring_alpha: p.taa_motion_ring_alpha,
         };
         self.dispatch(EditorCommand::SetAntiAliasing {
             mode,

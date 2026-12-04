@@ -97,6 +97,9 @@ pub struct TaaParamsValues {
     /// `TaaTuning::reject_soften` (0 = off). Packed in the slot that was
     /// padding before the matrix: the layout is unchanged.
     pub reject_soften: f32,
+    /// `TaaTuning::motion_ring_alpha` (1 = off). The first of four floats
+    /// that keep the matrix 16-byte aligned; the other three are padding.
+    pub motion_ring_alpha: f32,
     /// The unjittered view-projection of the frame before last (column
     /// major): a static surface's own motion vector LAST frame, for the
     /// resolve's contact test.
@@ -145,6 +148,7 @@ impl TaaParamsValues {
             motion_edge_speed: tuning.motion_edge_speed,
             clip_alpha: tuning.clip_alpha,
             reject_soften: tuning.reject_soften,
+            motion_ring_alpha: tuning.motion_ring_alpha,
             exposure: 1.0,
             edge_release: tuning.edge_release,
             prev_prev_view_projection: glam::Mat4::IDENTITY.to_cols_array(),
@@ -154,7 +158,7 @@ impl TaaParamsValues {
     /// The uniform bytes (native endian, like every other uniform here).
     pub fn pack(&self) -> [u8; TaaParams::BYTE_SIZE] {
         let flag = |b: bool| if b { 1.0f32 } else { 0.0 };
-        let floats: [f32; 24] = [
+        let floats: [f32; 28] = [
             self.render_size.0 as f32,
             self.render_size.1 as f32,
             self.post_size.0 as f32,
@@ -178,8 +182,12 @@ impl TaaParamsValues {
             self.clip_alpha,
             self.exposure,
             self.edge_release,
-            // Was `_pad1`; the matrix below is 16-byte aligned.
             self.reject_soften,
+            self.motion_ring_alpha,
+            // Padding: the matrix below is 16-byte aligned (offset 112).
+            0.0,
+            0.0,
+            0.0,
         ];
         let mut out = [0u8; TaaParams::BYTE_SIZE];
         for (i, f) in floats
@@ -194,7 +202,7 @@ impl TaaParamsValues {
 }
 
 impl TaaParams {
-    pub const BYTE_SIZE: usize = 160;
+    pub const BYTE_SIZE: usize = 176;
 
     pub fn new(gpu: &AwsmRendererWebGpu) -> Result<Self> {
         let gpu_buffer = gpu.create_buffer(
@@ -953,19 +961,17 @@ mod tests {
         let bytes = v.pack();
         let f = |i: usize| f32::from_ne_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
         let t = &config.tuning;
-        assert_eq!(bytes.len(), 160);
+        assert_eq!(bytes.len(), 176);
         assert_eq!(f(22), v.edge_release, "edge_release");
+        assert_eq!(f(23), t.reject_soften, "reject_soften");
+        assert_eq!(f(24), t.motion_ring_alpha, "motion_ring_alpha");
+        assert_eq!((f(25), f(26), f(27)), (0.0, 0.0, 0.0), "padding");
         assert_eq!(
-            f(23),
-            t.reject_soften,
-            "reject_soften (the slot before the matrix)"
-        );
-        assert_eq!(
-            f(24),
+            f(28),
             1.0,
-            "prev_prev_view_projection (identity by default)"
+            "prev_prev_view_projection (identity by default), at offset 112"
         );
-        assert_eq!(f(25), 0.0);
+        assert_eq!(f(29), 0.0);
         assert_eq!(f(20), crate::taa::CLIP_ALPHA);
         assert_eq!(f(21), 1.0, "exposure (EV 0)");
         assert_eq!(f(16), t.max_history_moving);
@@ -1053,6 +1059,7 @@ mod tests {
                 "exposure",
                 "edge_release",
                 "reject_soften",
+                "motion_ring_alpha",
                 "prev_prev_view_projection",
             ]
         );

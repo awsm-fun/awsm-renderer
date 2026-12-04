@@ -340,6 +340,13 @@ pub struct TaaTuningSettings {
     /// alpha 1). Removes the blocky single-frame upsample on moving
     /// silhouettes when upscaling; the stored history stays sharp.
     pub reject_soften: f32,
+    /// Current-frame weight of a pixel beside a moving silhouette (on the
+    /// side of what is behind it) whose own surface was covered last frame.
+    /// 1.0 (default): rejected, as before. Below 1 it keeps the silhouette's
+    /// accumulated edge (smoother moving outlines on rigid objects; trails
+    /// on skinned or deforming ones); 0 leaves its weight to
+    /// `motion_edge_alpha`.
+    pub motion_ring_alpha: f32,
 }
 
 impl Default for TaaTuningSettings {
@@ -367,6 +374,7 @@ impl Default for TaaTuningSettings {
             reactive_new_objects: 1.0,
             clip_alpha: 1.0,
             reject_soften: 0.0,
+            motion_ring_alpha: 1.0,
         }
     }
 }

@@ -70,6 +70,11 @@ struct TaaParams {
     // `TaaTuning::reject_soften`: how far a pixel whose history is rejected
     // displays the soft reconstruction (0 = off).
     reject_soften: f32,
+    // `TaaTuning::motion_ring_alpha`: the current weight of a pixel BESIDE a
+    // nearer surface moving relative to it whose own surface was covered
+    // last frame (4.7, test 2). 1 = a disocclusion; below 1 it keeps the
+    // history fetched with the nearer surface's vector.
+    motion_ring_alpha: f32,
     // The unjittered view-projection of the frame BEFORE last (the camera
     // buffer's `prev_view_projection` is last frame's): a static surface's
     // own motion vector LAST frame, which last frame's velocity copy holds
@@ -632,6 +637,8 @@ fn cs_main(
     {% if id_test %}
     var mix_changed = false;
     {% endif %}
+    // A ring pixel (below) whose own surface was covered last frame, kept.
+    var ring_covered = false;
     if (!is_sky(z_own)) {
         var v_own = v;
         if (dilated) {
@@ -663,7 +670,22 @@ fn cs_main(
             fp_own = prev_depth_footprint(uv_hist_own, camera_raw.jitter.zw);
         }
         var hidden = false;
-        if (dilated && relative_motion) {
+        // The RING: a pixel beside a nearer surface that moves relative to
+        // its own (the one-pixel band around a moving silhouette, on the
+        // side of what is behind). Its history is fetched with the nearer
+        // surface's vector (dilation), i.e. from the same place on that
+        // silhouette last frame: the edge's accumulated coverage. Whether
+        // its OWN surface was visible at its own old position says nothing
+        // about that history. With `motion_ring_alpha` below 1 the tests of
+        // its own surface (depth here, the id below) therefore do not reject
+        // it: they only raise its current weight to that value. At 1 (the
+        // default) they reject it, and the outer half of every moving
+        // silhouette's gradient is a single sample on most frames (the
+        // footprint beside an edge holds the nearer surface in about half
+        // of the jitter phases, whatever the motion).
+        let ring = dilated && relative_motion;
+        let ring_keeps = ring && params.motion_ring_alpha < 1.0;
+        if (ring) {
             // Beside a nearer surface that moves relative to this one, the
             // NEAREST of the footprint: the edge really did sweep across, so
             // any sample of the thing in front means it was there.
@@ -793,7 +815,9 @@ fn cs_main(
             {% endfor %}
         }
         {% endif %}
-        if (hidden) {
+        if (hidden && ring_keeps) {
+            ring_covered = true;
+        } else if (hidden) {
             disoccluded = true;
             {% if debug_views %}
             diag_test2 = true;
@@ -967,6 +991,9 @@ fn cs_main(
     alpha = max(alpha, params.motion_edge_alpha * edge_motion);
     alpha = max(alpha, params.motion_alpha * clamp(speed_px / max(params.motion_alpha_speed, 1.0e-4), 0.0, 1.0));
     alpha = max(alpha, reactive * params.reactive_valid);
+    if (ring_covered) {
+        alpha = max(alpha, params.motion_ring_alpha);
+    }
     // What the boosts (motion boundary, speed, reactive) leave of the
     // history, before the clip (whose shortening `n_next` already applies).
     {% if id_test %}

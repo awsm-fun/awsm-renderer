@@ -381,7 +381,14 @@ pub struct TaaTuning {
     /// Minimum current-frame weight on a motion boundary: a pixel whose 3×3
     /// holds surfaces moving differently (a moving silhouette). The coverage
     /// of such a pixel changes every frame, so its history is the average
-    /// coverage of the last frames, not this frame's.
+    /// coverage of the last frames, not this frame's. (For a rigid,
+    /// translating object that history is fetched in the object's frame,
+    /// where the edge's coverage is stationary, so a lower value is valid
+    /// there; it is not on a deforming or fast-turning edge.) 1.0: at 0.25
+    /// (with `motion_edge_speed` 4 and `motion_ring_alpha` 0.25, tried
+    /// 2026-12-04) rigid outlines crawled less on five of six scenes, but
+    /// skinned characters ghosted for up to 51 frames (`ghost-track`
+    /// 19/20 -> 11/20; `docs/TAA.md` §2.4).
     /// A current-frame weight: values above 1 are not meaningful (the blend
     /// would extrapolate past the current frame; the scene loader clamps
     /// authored values to `0..=1`).
@@ -409,6 +416,33 @@ pub struct TaaTuning {
     /// pixel otherwise shows the narrow kernel's near-nearest-neighbour
     /// upsample: blocky stair-steps that crawl with the jitter.
     pub reject_soften: f32,
+    /// The current-frame weight of a RING pixel whose own surface was covered
+    /// last frame. The ring is the one-pixel band around a moving
+    /// silhouette, on the side of what is behind it: a pixel that shows the
+    /// surface behind, beside a nearer surface moving relative to it. Its
+    /// history is fetched with the nearer surface's vector, so it holds that
+    /// silhouette's accumulated coverage, the outer half of the edge's
+    /// gradient.
+    ///
+    /// 1.0 (default): such a pixel is a disocclusion, as before this field
+    /// existed. The footprint beside an edge holds the nearer surface in
+    /// about half of the jitter phases, so the outer half of every moving
+    /// silhouette is then one jittered sample on most frames: stepped, and
+    /// crawling with the jitter, whatever the other tuning says.
+    ///
+    /// Below 1.0 the pixel keeps that history, at no less than this current
+    /// weight (0 leaves it to `motion_edge_alpha`, and leaves a slow edge
+    /// with a long, stale ring). It only matters with `motion_edge_alpha`
+    /// below 1 as well (that floor applies to the same pixels). For scenes
+    /// of rigid objects only: on skinned or deforming meshes it trails
+    /// (`docs/TAA.md` §2.4). What it risks is a
+    /// one-pixel fringe of the nearer surface's colour riding on the
+    /// silhouette's far side; the variance clip bounds it to the 3×3's own
+    /// colours, and a pixel the silhouette has left is no longer in the ring
+    /// and is tested as before.
+    /// A current-frame weight: values above 1 are not meaningful (the scene
+    /// loader clamps authored values to `0..=1`).
+    pub motion_ring_alpha: f32,
 }
 
 impl Default for TaaTuning {
@@ -436,6 +470,7 @@ impl Default for TaaTuning {
             motion_edge_speed: 0.5,
             clip_alpha: CLIP_ALPHA,
             reject_soften: 0.0,
+            motion_ring_alpha: 1.0,
         }
     }
 }

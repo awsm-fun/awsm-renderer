@@ -245,10 +245,11 @@ output pixels per frame.
 | `motion_alpha_speed` | 8.0 | The speed at which `motion_alpha` is reached | | |
 | `max_history_moving` | 1.0 | History cap for a pixel moving at `max_history_moving_speed` or faster (2.0 before round 3; 1.0 is closer to the reference in motion and steadier frame to frame, §1 "Choosing the TAA options") | Smoother motion, softer, slower to sharpen after stopping | Sharpens again faster after motion stops |
 | `max_history_moving_speed` | 1.0 | The speed at which the cap reaches `max_history_moving` | | |
-| `motion_edge_alpha` | 1.0 | Minimum current-frame weight on a motion boundary (3x3 with surfaces moving differently) | | Smoother moving silhouettes, more trail on them |
+| `motion_edge_alpha` | 1.0 | Minimum current-frame weight on a motion boundary (3x3 with surfaces moving differently) | | Smoother moving silhouettes on rigid objects, more trail on them; ghosts on skinned and deforming edges (below) |
 | `motion_edge_speed` | 0.5 | The relative speed at which `motion_edge_alpha` is reached (2.0 before round 3: slow silhouettes kept part of their history and ghosted for 15-45 frames) | Slow silhouettes keep more history (ghosting risk) | Even slow edges show only this frame |
 | `clip_alpha` | 1.0 | Current-frame weight per unit of clip amount, and the share of the history's length a clip takes (`n_next *= 1 − clip_alpha · clip_amount`). The clip amount is relative to the box, which on a flat surface sits at its floor, so any small shading change (a turning object's highlight) reads as a full clip: at 1.0 a moving flat surface never keeps more than one frame. Was the constant `CLIP_ALPHA` | | ~0.3 lets moving, turning surfaces accumulate (more lag on a real colour change) |
 | `reject_soften` | 0.0 (off) | How far a pixel whose history is (mostly) rejected DISPLAYS a softer reconstruction of the current frame (same 3x3 taps, kernel exponent × 0.4, about 1.6x as wide), eased in from alpha 0.5 to 1; the history stores the sharp one. When upscaling, a rejected pixel otherwise shows the sharp kernel's near-nearest-neighbour upsample: 1.5-px blocks that crawl with the jitter on every moving silhouette | | 1.0: soft, stable edges where history is rejected (cost ~0.05 ms at 3024x1720) |
+| `motion_ring_alpha` | 1.0 (off) | Current-frame weight of a RING pixel whose own surface was covered last frame (§3.5 steps 5 and 7). The ring is the one-pixel band around a moving silhouette on the side of what is behind it: the pixel shows the surface behind, beside a nearer surface moving relative to it, and fetches its history with that nearer surface's vector, i.e. the silhouette's accumulated coverage. At 1.0 the own-surface tests (depth footprint, object id) reject it; the footprint beside an edge holds the nearer surface in about half of the jitter phases, so the outer half of every moving outline is one sample on most frames, whatever the other tuning | | Below 1 the pixel keeps the silhouette's history (0 leaves its weight to `motion_edge_alpha`): smooth moving outlines. Risk: a one-pixel fringe of the nearer surface's colour on the far side of the edge, bounded by the variance clip; a pixel the silhouette has left is out of the ring and tested as before |
 | `reactive_transparent` | 0.3 | Reactive value per unit of alpha written by transparent surfaces (glass, water; not particles or lines) | Fewer trails behind transparents, more shimmer on still glass and water | More trail, steadier glass |
 | `reactive_particles` | 1.0 | Reactive value on every pixel a particle mesh covers, whatever the sprite's alpha (meshes flagged by `set_mesh_taa_particles`; the scene loader flags every emitter). Nothing reprojects a particle (§3.6) | | Particles and their soft skirts keep some history (trails behind them) |
 | `reactive_lines` | 0.3 | Reactive value per unit of alpha written by lines (§3.6). Lines have no motion vectors | An app that animates lines raises it to 1.0: no faint double behind a moving line, but aliased line edges | Steadier still lines, longer double behind moving ones |
@@ -263,18 +264,49 @@ One value is a constant, not tuning: the reconstruction kernel's exponent
 reference capture shares. Below scale 1 the resolve scales it to render
 pixels (§3.7). (`CLIP_ALPHA`, 1.0, is now `TaaTuning::clip_alpha`'s default.)
 
-**Scenes where the important objects never stop moving.** The defaults are
-tuned for the least error against a reference built on FROZEN frames (§7):
-they give up history on anything moving by a pixel a frame or more
-(`max_history_moving` 1 at 1 px/frame, `motion_edge_alpha` 1 at 0.5 px/frame,
-`clip_alpha` 1). In a game whose subjects always slide and turn, that is
-one jittered sample per pixel on exactly what the player watches: stepped,
-crawling silhouettes, worst when upscaling. Dreidel Derby (2026-12-03, judged
-on consecutive captured frames in motion) runs: `max_history_moving` 8 and
-`max_history_moving_speed` 8, `motion_edge_alpha` 0.25 and
-`motion_edge_speed` 4, `gamma_moving` 1.0 and `gamma_moving_speed` 4,
-`clip_alpha` 0.3, `reject_soften` 1.0. No trail or doubled edge showed on
-its fastest motion (a charged ram, then tumbling off the table).
+**Moving silhouettes, and what tuning cannot do.** The defaults give up
+history on every motion boundary (`motion_edge_alpha` 1 at 0.5 px/frame), and
+the own-surface tests reject the ring pixels beside it (`motion_ring_alpha`
+1), so a moving outline is one jittered sample per pixel: it steps, and the
+steps crawl with the jitter. Keeping a short history there was measured on
+2026-12-04 (`motion_edge_alpha` 0.25 at `motion_edge_speed` 4,
+`motion_ring_alpha` 0.25; `?mode=motion-aa` at native, outline crawl,
+defaults → those values, MSAA 4x in brackets):
+
+| Scene | Defaults | 0.25 / 4 / 0.25 | (MSAA 4x) |
+|---|---|---|---|
+| `taa-motion`, 3.3 px/frame | 8.69 | 6.94 | 8.05 |
+| `taa-motion`, 8.7 px/frame | 9.78 | 8.84 | 9.80 |
+| `taa-thin` spin | 11.02 | 9.05 | 12.32 |
+| thin-wire pan | 7.19 | 5.04 | 6.59 |
+| `taa-reveal` | 7.28 | 6.35 | 4.67 |
+| a spin at 18.8 rad/s | 7.99 | 9.10 | 8.56 |
+
+Stop, cut and convergence gates were unchanged. It is NOT the default,
+because `ghost-track` goes from 19/20 to 11/20: on skinned characters the
+edge deforms, its history is not the edge's own coverage, and ghost events
+last up to 51 frames (`taa-skin`; 17 on `anim-skinned`, 32 on
+`prefab-skinned-morph`), the round-3 ghost again. `motion_edge_alpha` drives
+the counts on the object and beside it, `motion_ring_alpha` the ones in the
+trail band (`taa-reveal` 2 → 2573 pixel-frames); `motion_edge_speed` makes no
+difference. An app whose moving objects are all rigid can set those three
+values; one with skinned or deforming meshes should not.
+
+Longer moving history (`max_history_moving` 8, `clip_alpha` 0.3,
+`reject_soften` 1; tried in Dreidel Derby, 2026-12-03/04) is worse again as
+a default: it doubles the error inside moving objects, smears a fast spin and
+fails the stop and cut gates, for an outline no better at native than the
+values above. The disocclusion tests stay on in every case: turning them off
+(a huge `disocclusion_threshold`, `motion_edge_alpha` 0) is what trails.
+
+No tuning adds samples. A small, fast object whose history is dropped is
+drawn with what one frame holds: about one sample per pixel at native, fewer
+when upscaling. Where such objects are what the player watches and the GPU
+has time to spare, render more pixels (a canvas above the display's own
+resolution on a ~1x display, scaled down by the browser): in Dreidel Derby a
+100-pixel dreidel went from stair-stepped with broken sub-pixel inlays at
+100% to clean at 140%, for 8.1 → 11.4 ms on an M1 Max in a 1536x864 window.
+awsm-renderer-kit's Settings auto-tune that.
 
 ### 2.5 Render scale at runtime
 
@@ -711,6 +743,7 @@ For output pixel `q`:
    alpha  = max(alpha, motion_edge_alpha · edge_factor)       // motion boundary
    alpha  = max(alpha, motion_alpha · ramp(speed))
    alpha  = max(alpha, reactive)                               // 3x3 max of the mask
+   alpha  = max(alpha, motion_ring_alpha)                      // a kept ring pixel only (below)
    alpha  = max(alpha, clip_amount · clip_alpha)
    alpha *= mix(0.3, 1, confidence)      // upscaling only
    alpha  = 1 on reset, off screen, disoccluded
@@ -727,6 +760,13 @@ For output pixel `q`:
    leave of the history: a pixel whose weight was raised to ~1 holds about
    one frame of history and must not be trusted as a 16-frame one the frame
    the boost ends. It equals `n + 1` whenever no boost applies.
+
+   A ring pixel (beside a nearer surface moving relative to its own) that
+   the own-surface tests of step 5 find covered last frame is a
+   disocclusion at `motion_ring_alpha` 1 (the default). Below 1 it is not:
+   its history comes from the nearer surface's silhouette (the dilated
+   vector), which those tests say nothing about, and it only takes that
+   minimum weight.
 
    The motion boundary is a 3x3 whose nearest and farthest surfaces move
    differently: a moving silhouette's coverage changes every frame, and its

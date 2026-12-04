@@ -124,6 +124,8 @@ fn apply_tune(t: &mut TaaTuning, name: &str, v: f32) -> Result<(), String> {
         // TaaTuning fields since 0.46.7 (clip_alpha was an experimental knob).
         "clip_alpha" => t.clip_alpha = v,
         "reject_soften" => t.reject_soften = v,
+        // Since 0.46.11.
+        "motion_ring_alpha" => t.motion_ring_alpha = v,
         other => {
             return Err(format!(
                 "unknown (or not in this build) TaaTuning field `{other}`"

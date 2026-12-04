@@ -1100,6 +1100,7 @@ pub fn taa_settings_to_renderer(
             motion_edge_speed: pos(t.motion_edge_speed, d.motion_edge_speed),
             clip_alpha: weight(t.clip_alpha, d.clip_alpha),
             reject_soften: weight(t.reject_soften, d.reject_soften),
+            motion_ring_alpha: weight(t.motion_ring_alpha, d.motion_ring_alpha),
         },
     }
 }
