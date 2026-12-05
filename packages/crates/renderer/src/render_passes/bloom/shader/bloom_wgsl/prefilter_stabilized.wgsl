@@ -1,40 +1,56 @@
 // Bloom prefilter, stabilised over time (`TaaBloomSource::Stabilized`).
 //
 // The plain prefilter (`downsample.wgsl`, prefilter variant) of this frame's
-// jittered HDR render, blended in linear HDR with last frame's result fetched
-// along the motion vector. Under TAA a bright source thinner than a pixel is
-// hit on some jitter phases and missed on others, so the plain prefilter's
-// output (and the whole glow built from it) changes every frame of a still
-// image; its average over the jitter cycle is the reference's. The blend
-// keeps that average and removes the change.
+// jittered HDR render, blended in linear HDR with last frame's result. Under
+// TAA a bright source thinner than a pixel is hit on some jitter phases and
+// missed on others, so the plain prefilter's output (and the whole glow built
+// from it) changes every frame of a still image; its average over the jitter
+// cycle is the reference's. The blend keeps that average and removes the
+// change.
 //
-// What keeps the blend from lagging:
-// - Motion: the history is fetched at `uv - v`, with `v` the motion vector of
-//   the pixel most of this texel's energy comes from: the brightest pixel
-//   under the tap that contributes most. (A glow extends past its source's
-//   silhouette, where the texel's own vector is the background's; fetched
-//   with that one, the part of the glow outside the source would lag or be
-//   lost whenever the two move differently.)
-// - Real change (a light switching on, an object leaving, a disocclusion):
-//   the TAA resolve's output is steady under the jitter and follows real
-//   change, so it is the guide. Each texel stores the brightest resolved
-//   value under its footprint; where that differs from the stored one at the
-//   fetched position, the history is dropped and the texel is this frame's.
+// Per texel, one of two histories:
+// - HIT (this frame holds a source above the bloom threshold, and not far
+//   less than the texel's own history): last frame's result is fetched along
+//   the motion vector of the pixel most of the texel's energy comes from (the
+//   sky's vector where that pixel is sky), and its weight fades out with that
+//   pixel's speed: a moving source thinner than a pixel is missed on some
+//   frames, and on those nothing carries its history along.
+// - MISS (nothing above the threshold this frame, or far less than the
+//   texel's own history: the jitter missed the source, or it is gone): the
+//   texel's own history, in place, whatever moves behind it. Its weight is
+//   the speed class stored with it (so the history of a source that was
+//   moving is not held where it no longer is), and it ends after
+//   `miss_limit` misses in a row: a source the jitter can see is hit at
+//   least once in that many frames, so by then it is gone.
+// A hit LEVEL_RATIO times brighter or dimmer than the texel's recent hits
+// starts over from this frame.
+// Either history is dropped where the TAA resolve's output changed. The
+// resolve is steady under the jitter and follows real change; each texel
+// stores two guides from it (the brightest and the mean value under its
+// footprint, as log2 so that a change counts by its ratio at any brightness).
 //
-// Plain WGSL (no template). The 13 taps, `soft_threshold` and `finite_hdr`
-// are `downsample.wgsl`'s: keep them in step (pinned by
-// `stabilized_prefilter_matches_the_plain_one`).
+// Askama template for the camera include and the depth convention only. The
+// 13 taps, `soft_threshold` and `finite_hdr` are `downsample.wgsl`'s: keep
+// them in step (pinned by `stabilized_prefilter_matches_the_plain_one`). The
+// decision logic is mirrored on the CPU in `stabilize.rs` (`mirror`): keep
+// the two in step by hand.
+
+{% include "shared_wgsl/camera.wgsl" %}
+{% include "shared_wgsl/taa/sky_velocity.wgsl" %}
 
 struct BloomParams {
     threshold: f32,
     knee: f32,
     intensity: f32,
     scatter: f32,
-    // Weight of the history in the blend: 0 on a reset frame.
+    // Weight of the history in the blend, 1 - 1 / window: 0 on a reset frame.
     history_weight: f32,
-    pad0: f32,
-    pad1: f32,
-    pad2: f32,
+    // The guides are log2(1 + guide_scale * value).
+    guide_scale: f32,
+    // Misses in a row after which a texel's own history ends.
+    miss_limit: f32,
+    // > 0.5: 25 guide taps instead of 9 (render scale below 1).
+    guide_wide: f32,
 };
 
 // This frame's HDR render (`composite`, render size, jittered).
@@ -42,20 +58,30 @@ struct BloomParams {
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var<uniform> params: BloomParams;
 @group(0) @binding(3) var dst_mip: texture_storage_2d<rgba16float, write>;
-// Last frame's stabilised prefilter (rgb) and guide (a), mip-0 size.
+// Last frame's stabilised prefilter (rgb) and the number of frames it is
+// the average of (a), mip-0 size.
 @group(0) @binding(4) var history_tex: texture_2d<f32>;
 // This frame's, for the next.
 @group(0) @binding(5) var history_out: texture_storage_2d<rgba16float, write>;
 // TAA's motion vectors (render size, UV units, `uv_prev = uv - v`).
 @group(0) @binding(6) var velocity_tex: texture_2d<f32>;
-// The TAA resolve's output (post size, linear HDR): the guide.
+// The TAA resolve's output (post size, linear HDR, before sharpening and
+// before the HUD is drawn over it): the guide.
 @group(0) @binding(7) var resolved_tex: texture_2d<f32>;
+// Last frame's per-texel state, mip-0 size: x = guide (brightest), y = guide
+// (mean), z = misses in a row + 1, negative when the speed class is
+// "moving", w = the level of the texel's recent hits.
+@group(0) @binding(8) var aux_tex: texture_2d<f32>;
+@group(0) @binding(9) var aux_out: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(10) var<uniform> camera_raw: CameraRaw;
+// Scene depth (render size): which pixels are sky.
+@group(0) @binding(11) var depth_tex: texture_depth_2d;
 
-// A guide difference below GUIDE_LO keeps the whole history (the flicker
-// gate holds the resolve's own shimmer in a still image to a 99th percentile
-// of 4/255); above GUIDE_HI none of it. Units: the guide's, c / (1 + c).
-const GUIDE_LO: f32 = 0.02;
-const GUIDE_HI: f32 = 0.08;
+// A guide off by less than GUIDE_LO keeps the whole history; by GUIDE_HI or
+// more, none. log2 units: a change of 6% and of 25% in the resolved value,
+// at any brightness above the guide's knee (1 / guide_scale).
+const GUIDE_LO: f32 = 0.08;
+const GUIDE_HI: f32 = 0.32;
 // The history's weight falls from all of it at SPEED_LO source pixels a
 // frame to none at SPEED_HI.
 const SPEED_LO: f32 = 0.15;
@@ -63,6 +89,21 @@ const SPEED_HI: f32 = 0.75;
 // A stored guide counts in the range test when its texel's bilinear weight
 // in the history fetch is above this.
 const GUIDE_MIN_WEIGHT: f32 = 0.05;
+// A frame is a MISS for a texel when it holds less than this share of the
+// texel's own history. (A source one pixel wide or more is in every frame,
+// at 0.6 to 1.4 of its average; one thinner is in a frame or not.)
+const MISS_RATIO: f32 = 0.5;
+// The frames over which a texel's own history ends once `miss_limit` is
+// reached (a fade, not a step).
+const MISS_FADE: f32 = 4.0;
+const MISS_MAX: f32 = 1024.0;
+// A hit this many times brighter or dimmer than the texel's recent hits is a
+// source that changed (the guide cannot see a source thinner than a pixel
+// change brightness: the resolve leaves it near white at any level). A
+// source's hits differ from phase to phase by where it falls under the
+// kernel, and the stored level fades by 0.71 over a window: 4 is clear of
+// both (the CPU mirror's still lines of 0.1 to 2.5 px never trip it).
+const LEVEL_RATIO: f32 = 4.0;
 
 fn soft_threshold(color: vec3<f32>) -> vec3<f32> {
     let br = max(color.r, max(color.g, color.b));
@@ -86,23 +127,42 @@ fn sample_src(uv: vec2<f32>) -> vec3<f32> {
     return finite_hdr(textureSampleLevel(src_tex, samp, uv, 0.0).rgb);
 }
 
-// The guide at one tap: the resolved image's brightest channel, compressed
-// to 0..1.
-fn guide_at(uv: vec2<f32>) -> f32 {
-    let c = finite_hdr(textureSampleLevel(resolved_tex, samp, uv, 0.0).rgb);
-    let m = max(c.r, max(c.g, c.b));
-    return m / (1.0 + m);
-}
-
 fn max3(c: vec3<f32>) -> f32 {
     return max(c.r, max(c.g, c.b));
+}
+
+// Both components finite (the bit test of `finite_hdr`).
+fn finite2(v: vec2<f32>) -> bool {
+    let bits = bitcast<vec2<u32>>(v);
+    return all((bits & vec2<u32>(0x7f800000u)) != vec2<u32>(0x7f800000u));
+}
+
+fn finite1(x: f32) -> bool {
+    return (bitcast<u32>(x) & 0x7f800000u) != 0x7f800000u;
+}
+
+// One guide tap: acc = (brightest so far, sum so far) of the resolved
+// image's brightest channel.
+fn guide_tap(acc: vec2<f32>, uv: vec2<f32>) -> vec2<f32> {
+    let m = max3(finite_hdr(textureSampleLevel(resolved_tex, samp, uv, 0.0).rgb));
+    return vec2<f32>(max(acc.x, m), acc.y + m);
+}
+
+fn guide_log(value: f32) -> f32 {
+    return log2(1.0 + params.guide_scale * value);
+}
+
+// How much of a tap's value is above the bloom threshold's knee: what it can
+// add to the glow.
+fn above_threshold(value: vec3<f32>) -> f32 {
+    return max(max3(value) - (params.threshold - max(params.knee, 1e-4)), 0.0);
 }
 
 // `top` = (contribution, tap offset x, y): the heavier of it and a tap of
 // this value, kernel weight and offset (source texels). Strictly heavier
 // only, so the taps tried first win a tie.
 fn heavier(top: vec3<f32>, value: vec3<f32>, weight: f32, offset: vec2<f32>) -> vec3<f32> {
-    let s = max3(value) * weight;
+    let s = above_threshold(value) * weight;
     return select(top, vec3<f32>(s, offset), s > top.x);
 }
 
@@ -119,6 +179,24 @@ fn brighter(best: vec3<f32>, p: vec2<i32>, hi: vec2<i32>) -> vec3<f32> {
 // (shared_wgsl/motion_vector.wgsl): no usable vector.
 fn is_marker(v: vec2<f32>) -> bool {
     return all(abs(v - vec2<f32>(2.0)) < vec2<f32>(1.0e-3));
+}
+
+fn is_sky(depth: f32) -> bool {
+    {% if reverse_z %}
+    return depth <= 0.0;
+    {% else %}
+    return depth >= 1.0;
+    {% endif %}
+}
+
+// How far `guide` is outside the range of the stored guides the fetch blends
+// (those with a bilinear weight above GUIDE_MIN_WEIGHT; `blended` stands in
+// for the others).
+fn outside_range(guide: f32, blended: f32, stored: vec4<f32>, weights: vec4<f32>) -> f32 {
+    let g = select(vec4<f32>(blended), stored, weights > vec4<f32>(GUIDE_MIN_WEIGHT));
+    let lo = min(min(g.x, g.y), min(g.z, g.w));
+    let hi = max(max(g.x, g.y), max(g.z, g.w));
+    return max(max(lo - guide, guide - hi), 0.0);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -154,26 +232,69 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     result += (j + k + l + m) * 0.125;
     let current = soft_threshold(result);
 
-    // ---- The guide: the brightest resolved value under the footprint ----
-    // Nine bilinear taps two source texels apart, the footprint of a..i.
-    var guide = guide_at(uv);
-    guide = max(guide, guide_at(uv + texel * vec2<f32>(-2.0, -2.0)));
-    guide = max(guide, guide_at(uv + texel * vec2<f32>( 0.0, -2.0)));
-    guide = max(guide, guide_at(uv + texel * vec2<f32>( 2.0, -2.0)));
-    guide = max(guide, guide_at(uv + texel * vec2<f32>(-2.0,  0.0)));
-    guide = max(guide, guide_at(uv + texel * vec2<f32>( 2.0,  0.0)));
-    guide = max(guide, guide_at(uv + texel * vec2<f32>(-2.0,  2.0)));
-    guide = max(guide, guide_at(uv + texel * vec2<f32>( 0.0,  2.0)));
-    guide = max(guide, guide_at(uv + texel * vec2<f32>( 2.0,  2.0)));
+    // ---- The guides: the resolved image under the footprint -------------
+    // Bilinear taps over the footprint of a..i: 3 x 3 two source texels
+    // apart, or (render scale below 1, where a tap of the post-size image
+    // covers less of a source texel) 5 x 5 at 1.2.
+    var acc = vec2<f32>(0.0);
+    var taps = 9.0;
+    if (params.guide_wide > 0.5) {
+        taps = 25.0;
+        acc = guide_tap(acc, uv + texel * vec2<f32>(-2.4, -2.4));
+        acc = guide_tap(acc, uv + texel * vec2<f32>(-1.2, -2.4));
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 0.0, -2.4));
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 1.2, -2.4));
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 2.4, -2.4));
+        acc = guide_tap(acc, uv + texel * vec2<f32>(-2.4, -1.2));
+        acc = guide_tap(acc, uv + texel * vec2<f32>(-1.2, -1.2));
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 0.0, -1.2));
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 1.2, -1.2));
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 2.4, -1.2));
+        acc = guide_tap(acc, uv + texel * vec2<f32>(-2.4,  0.0));
+        acc = guide_tap(acc, uv + texel * vec2<f32>(-1.2,  0.0));
+        acc = guide_tap(acc, uv);
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 1.2,  0.0));
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 2.4,  0.0));
+        acc = guide_tap(acc, uv + texel * vec2<f32>(-2.4,  1.2));
+        acc = guide_tap(acc, uv + texel * vec2<f32>(-1.2,  1.2));
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 0.0,  1.2));
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 1.2,  1.2));
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 2.4,  1.2));
+        acc = guide_tap(acc, uv + texel * vec2<f32>(-2.4,  2.4));
+        acc = guide_tap(acc, uv + texel * vec2<f32>(-1.2,  2.4));
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 0.0,  2.4));
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 1.2,  2.4));
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 2.4,  2.4));
+    } else {
+        acc = guide_tap(acc, uv + texel * vec2<f32>(-2.0, -2.0));
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 0.0, -2.0));
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 2.0, -2.0));
+        acc = guide_tap(acc, uv + texel * vec2<f32>(-2.0,  0.0));
+        acc = guide_tap(acc, uv);
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 2.0,  0.0));
+        acc = guide_tap(acc, uv + texel * vec2<f32>(-2.0,  2.0));
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 0.0,  2.0));
+        acc = guide_tap(acc, uv + texel * vec2<f32>( 2.0,  2.0));
+    }
+    let guide = vec2<f32>(guide_log(acc.x), guide_log(acc.y / taps));
 
-    var history_weight = params.history_weight;
+    // `keep`: how much of the history survives this frame's tests, 0..1.
+    var keep = 0.0;
     var history = vec4<f32>(0.0);
-    if (history_weight > 0.0) {
-        // ---- The motion vector of the pixel this texel's energy is from --
-        // The tap that contributes most (value times kernel weight; the
-        // centre tap wins a tie, i.e. a flat region), then the brightest of
-        // the four pixels under that tap.
-        var top = vec3<f32>(max3(e) * 0.125, 0.0, 0.0);
+    var misses = 0.0;
+    var speed_class = 1.0;
+    // The level of the recent hits: the largest, fading by 0.71 a window.
+    let level_now = max3(current);
+    var level = level_now;
+    if (params.history_weight > 0.0) {
+        // The texel's own history and state.
+        let own_raw = textureLoad(history_tex, dst_coords, 0);
+        let own = finite_hdr(own_raw.rgb);
+        let own_aux = textureLoad(aux_tex, dst_coords, 0);
+
+        // The tap that can add most to the glow (what it has above the
+        // threshold, times its kernel weight; the centre tap wins a tie).
+        var top = vec3<f32>(above_threshold(e) * 0.125, 0.0, 0.0);
         top = heavier(top, j, 0.125, vec2<f32>(-1.0, -1.0));
         top = heavier(top, k, 0.125, vec2<f32>( 1.0, -1.0));
         top = heavier(top, l, 0.125, vec2<f32>(-1.0,  1.0));
@@ -186,72 +307,146 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         top = heavier(top, c, 0.03125, vec2<f32>( 2.0, -2.0));
         top = heavier(top, g, 0.03125, vec2<f32>(-2.0,  2.0));
         top = heavier(top, i, 0.03125, vec2<f32>( 2.0,  2.0));
-        let hi = vec2<i32>(src_dims) - vec2<i32>(1);
-        let p0 = vec2<i32>(floor((uv + texel * top.yz) * vec2<f32>(src_dims) - vec2<f32>(0.5)));
-        var best = vec3<f32>(-1.0, 0.0, 0.0);
-        best = brighter(best, p0 + vec2<i32>(0, 0), hi);
-        best = brighter(best, p0 + vec2<i32>(1, 0), hi);
-        best = brighter(best, p0 + vec2<i32>(0, 1), hi);
-        best = brighter(best, p0 + vec2<i32>(1, 1), hi);
 
-        let vel_dims = vec2<f32>(textureDimensions(velocity_tex, 0));
-        let vel_p = clamp(
-            vec2<i32>((best.yz + vec2<f32>(0.5)) * texel * vel_dims),
-            vec2<i32>(0),
-            vec2<i32>(vel_dims) - vec2<i32>(1),
-        );
-        let v = textureLoad(velocity_tex, vel_p, 0).xy;
-        let uv_hist = uv - v;
-        // Fast motion keeps no history. A moving source smaller than a pixel
-        // is missed by the raster on some frames; on those there is no
-        // vector to carry its history along with, so what it had gathered is
-        // dropped, and a blend would show a fraction of the glow (about a
-        // third of a 2-px glint's at 2.3 px a frame). Below SPEED_LO a
-        // missed frame's fetch is off by a tenth of a texel at most.
-        let speed = length(v * vec2<f32>(src_dims));
-        history_weight *= 1.0 - smoothstep(SPEED_LO, SPEED_HI, speed);
-        if (is_marker(v) || any(uv_hist < vec2<f32>(0.0)) || any(uv_hist > vec2<f32>(1.0))) {
-            history_weight = 0.0;
-        }
-        if (history_weight > 0.0) {
-            // Bilinear by hand: the four texels are needed one by one.
-            let hist_dims = vec2<i32>(textureDimensions(history_tex, 0));
-            let hp = uv_hist * vec2<f32>(hist_dims) - vec2<f32>(0.5);
-            let h0 = vec2<i32>(floor(hp));
-            let fr = hp - floor(hp);
-            let h_hi = hist_dims - vec2<i32>(1);
-            let t00 = textureLoad(history_tex, clamp(h0, vec2<i32>(0), h_hi), 0);
-            let t10 = textureLoad(history_tex, clamp(h0 + vec2<i32>(1, 0), vec2<i32>(0), h_hi), 0);
-            let t01 = textureLoad(history_tex, clamp(h0 + vec2<i32>(0, 1), vec2<i32>(0), h_hi), 0);
-            let t11 = textureLoad(history_tex, clamp(h0 + vec2<i32>(1, 1), vec2<i32>(0), h_hi), 0);
-            let w00 = (1.0 - fr.x) * (1.0 - fr.y);
-            let w10 = fr.x * (1.0 - fr.y);
-            let w01 = (1.0 - fr.x) * fr.y;
-            let w11 = fr.x * fr.y;
-            history = t00 * w00 + t10 * w10 + t01 * w01 + t11 * w11;
-            // The guide against the range of the stored ones the fetch
-            // blends, not their blend: at the edge of a bright source's
-            // footprint the blend differs from every texel's own value on
-            // any sub-texel motion, and dropping the history there every
-            // frame loses the glow that the fetch's filtering spread into
-            // those texels (5% of a thin line's halo in a slow orbit). Only
-            // the texels that take part (weight above GUIDE_MIN_WEIGHT): in a
-            // still image that is one, and the test is exact.
-            let g00 = select(history.a, t00.a, w00 > GUIDE_MIN_WEIGHT);
-            let g10 = select(history.a, t10.a, w10 > GUIDE_MIN_WEIGHT);
-            let g01 = select(history.a, t01.a, w01 > GUIDE_MIN_WEIGHT);
-            let g11 = select(history.a, t11.a, w11 > GUIDE_MIN_WEIGHT);
-            let lo = min(min(g00, g10), min(g01, g11));
-            let hi_g = max(max(g00, g10), max(g01, g11));
-            let off = max(max(lo - guide, guide - hi_g), 0.0);
-            history_weight *= 1.0 - smoothstep(GUIDE_LO, GUIDE_HI, off);
+        let own_class = select(0.0, 1.0, own_aux.z >= 0.0);
+        let own_misses = max(abs(own_aux.z) - 1.0, 0.0);
+        let level_fade = pow(0.70710678, 1.0 / max(params.miss_limit, 1.0));
+        let miss = level_now < MISS_RATIO * max3(own);
+        if (top.x > 0.0 && !miss) {
+            // ---- HIT: along the source's motion vector ------------------
+            // The brightest of the four pixels under the top tap.
+            let hi = vec2<i32>(src_dims) - vec2<i32>(1);
+            let p0 = vec2<i32>(floor((uv + texel * top.yz) * vec2<f32>(src_dims) - vec2<f32>(0.5)));
+            var best = vec3<f32>(-1.0, 0.0, 0.0);
+            best = brighter(best, p0 + vec2<i32>(0, 0), hi);
+            best = brighter(best, p0 + vec2<i32>(1, 0), hi);
+            best = brighter(best, p0 + vec2<i32>(0, 1), hi);
+            best = brighter(best, p0 + vec2<i32>(1, 1), hi);
+            let best_uv = (best.yz + vec2<f32>(0.5)) * texel;
+
+            let vel_dims = vec2<f32>(textureDimensions(velocity_tex, 0));
+            let vel_p = clamp(
+                vec2<i32>(best_uv * vel_dims),
+                vec2<i32>(0),
+                vec2<i32>(vel_dims) - vec2<i32>(1),
+            );
+            var v = textureLoad(velocity_tex, vel_p, 0).xy;
+            // Sky has no geometry and its target is cleared to zero: its
+            // vector is the camera's rotation (as in the resolve).
+            let depth_dims = vec2<f32>(textureDimensions(depth_tex, 0));
+            let depth_p = clamp(
+                vec2<i32>(best_uv * depth_dims),
+                vec2<i32>(0),
+                vec2<i32>(depth_dims) - vec2<i32>(1),
+            );
+            if (is_sky(textureLoad(depth_tex, depth_p, 0))) {
+                v = taa_sky_velocity(best_uv);
+            }
+            // A vector that is not finite, the marker, or one that leaves
+            // the screen: no history. Fast motion: none either.
+            var speed_keep = 0.0;
+            var usable = false;
+            if (finite2(v)) {
+                let speed = length(v * vec2<f32>(src_dims));
+                let uv_hist = uv - v;
+                speed_keep = 1.0 - smoothstep(SPEED_LO, SPEED_HI, speed);
+                usable = speed < SPEED_HI
+                    && !is_marker(v)
+                    && all(uv_hist >= vec2<f32>(0.0))
+                    && all(uv_hist <= vec2<f32>(1.0));
+            }
+            speed_class = select(0.0, 1.0, speed_keep >= 0.5);
+            if (usable) {
+                // Bilinear by hand: the four texels are needed one by one.
+                let uv_hist = uv - v;
+                let hist_dims = vec2<i32>(textureDimensions(history_tex, 0));
+                let hp = uv_hist * vec2<f32>(hist_dims) - vec2<f32>(0.5);
+                let h0 = vec2<i32>(floor(hp));
+                let fr = hp - floor(hp);
+                let h_hi = hist_dims - vec2<i32>(1);
+                let c00 = clamp(h0, vec2<i32>(0), h_hi);
+                let c10 = clamp(h0 + vec2<i32>(1, 0), vec2<i32>(0), h_hi);
+                let c01 = clamp(h0 + vec2<i32>(0, 1), vec2<i32>(0), h_hi);
+                let c11 = clamp(h0 + vec2<i32>(1, 1), vec2<i32>(0), h_hi);
+                let weights = vec4<f32>(
+                    (1.0 - fr.x) * (1.0 - fr.y),
+                    fr.x * (1.0 - fr.y),
+                    (1.0 - fr.x) * fr.y,
+                    fr.x * fr.y,
+                );
+                let t00 = textureLoad(history_tex, c00, 0);
+                let t10 = textureLoad(history_tex, c10, 0);
+                let t01 = textureLoad(history_tex, c01, 0);
+                let t11 = textureLoad(history_tex, c11, 0);
+                history = vec4<f32>(
+                    finite_hdr(t00.rgb) * weights.x + finite_hdr(t10.rgb) * weights.y
+                        + finite_hdr(t01.rgb) * weights.z + finite_hdr(t11.rgb) * weights.w,
+                    dot(vec4<f32>(t00.a, t10.a, t01.a, t11.a), weights),
+                );
+                let a00 = textureLoad(aux_tex, c00, 0);
+                let a10 = textureLoad(aux_tex, c10, 0);
+                let a01 = textureLoad(aux_tex, c01, 0);
+                let a11 = textureLoad(aux_tex, c11, 0);
+                let blended = a00 * weights.x + a10 * weights.y + a01 * weights.z + a11 * weights.w;
+                // Each guide against the range of the stored ones the fetch
+                // blends, not their blend: at the edge of a bright source's
+                // footprint the blend differs from every texel's own value
+                // on any sub-texel motion, and dropping the history there
+                // every frame loses the glow the fetch's filtering spread
+                // into those texels. In a still image the fetch is one
+                // texel and the test is exact.
+                let off = max(
+                    outside_range(guide.x, blended.x, vec4<f32>(a00.x, a10.x, a01.x, a11.x), weights),
+                    outside_range(guide.y, blended.y, vec4<f32>(a00.y, a10.y, a01.y, a11.y), weights),
+                );
+                keep = speed_keep * (1.0 - smoothstep(GUIDE_LO, GUIDE_HI, off));
+                // The source changed level: start over.
+                let was = blended.w;
+                if (was > 0.0 && (level_now > LEVEL_RATIO * was || level_now * LEVEL_RATIO < was)) {
+                    keep = 0.0;
+                } else {
+                    level = max(level_now, was * level_fade);
+                }
+            }
+        } else {
+            // ---- MISS: the texel's own history, in place ----------------
+            let off = max(abs(guide.x - own_aux.x), abs(guide.y - own_aux.y));
+            misses = min(own_misses + 1.0, MISS_MAX);
+            speed_class = own_class;
+            level = max(level_now, own_aux.w * level_fade);
+            history = vec4<f32>(own, own_raw.a);
+            keep = speed_class
+                * (1.0 - smoothstep(GUIDE_LO, GUIDE_HI, off))
+                * (1.0 - smoothstep(params.miss_limit, params.miss_limit + MISS_FADE, misses));
         }
     }
 
-    let stabilized = min(
-        mix(current, max(history.rgb, vec3<f32>(0.0)), history_weight),
-        vec3<f32>(F16_MAX),
-    );
+    // The history is the average of `count` frames (at most window - 1, the
+    // window being `miss_limit`), less what the tests dropped: its weight is
+    // count / (count + 1). So a history that was just dropped is rebuilt as
+    // a plain running average (this frame, then the mean of two, of three,
+    // ...) and holds the right mean after one jitter cycle; started from one
+    // frame at the steady weight, the frame the jitter HIT a thin source
+    // would stay in it eight times too long. In the steady state the weight
+    // is 1 - 1 / window (`history_weight`, which is 0 on a reset frame).
+    // Anything not finite becomes "this frame".
+    var count = clamp(history.a, 0.0, max(params.miss_limit - 1.0, 0.0)) * keep;
+    count = select(0.0, count, finite1(count) && params.history_weight > 0.0);
+    let w = count / (count + 1.0);
+    let stabilized = finite_hdr(mix(current, history.rgb, w));
     textureStore(dst_mip, dst_coords, vec4<f32>(stabilized, 1.0));
-    textureStore(history_out, dst_coords, vec4<f32>(stabilized, guide));
+    textureStore(history_out, dst_coords, vec4<f32>(stabilized, count + 1.0));
+    // Finite by construction (logs of finite values above 1, a count capped
+    // at MISS_MAX, a level under F16_MAX) except through the uniforms; the
+    // tests make it so whatever those hold.
+    let misses_out = select(0.0, misses, finite1(misses)) + 1.0;
+    textureStore(
+        aux_out,
+        dst_coords,
+        vec4<f32>(
+            select(vec2<f32>(0.0), guide, finite2(guide)),
+            select(-misses_out, misses_out, speed_class >= 0.5),
+            select(0.0, min(level, F16_MAX), finite1(level)),
+        ),
+    );
 }

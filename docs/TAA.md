@@ -136,7 +136,7 @@ TAA | MSAA 4x | oracle | reference | class map, red = ghost).
 | `reactive_lines` 1.0 | off (0.3) | the faint double behind an animated line (lines have no vectors): `taa-transparent` moving-region ghost pixel-frames 184,562 → 15,633 | `lines-k123-before-after.png` (0.3 → 1.0), `leftover-transp-k123.png` | no GPU time; still lines alias: `taa-transparent` still-image flicker 0.291 → 0.372, p99 3 → 4 (fails 05's p99 < 4), hence off by default |
 | `edge_release` 1.0 | off (0) | the one stale-history event left at the default: a resting edge released by a sub-pixel move (`taa-motion` k211, 1 px for 4 frames); `taa-motion` trail ghosts 24 → 7, events longer than one frame 1 → 0 | `k211-edge-release.png` | resolve +0.07 / +0.23 ms; still-image flicker `taa-thin` 0.301 → 0.323, `instancing-stress` 0.105 → 0.151 (both still pass, p99 unchanged) |
 | `reactive_new_objects` 1.0 | **on** | an opaque new object's silhouette fading in over what was behind it: a mesh inserted or shown again holds the background's history on its rim (no test fires when something nearer appears, and the clip keeps it there because both colours are in the box), as a Dreidel Derby coin did for about 16 frames (pass C). `taa-motion@popin` (the cube appears, still, over the checker floor): pixels more than 16 off the reference 3 frames after the pop 4,817 → 63 (17 frames after: 1,654 → 57), still-area ghost events longer than one frame 135 of 177 (longest 8 frames) → 0, still-area error 0.303 → 0.183 (MSAA 2.021) | `newobj-popin-before-after.png` | two 4-byte meta patches per new mesh (set, then cleared) and one seed draw on such frames: 2,000 meshes shown at once (`?mode=newobj-cost&clones=2000`, `kitchen-sink`, `isaac-robots`) cost no measurable CPU or GPU time at the 0.1 ms timer resolution; with nothing new, frame and resolve time are unchanged (A B × 3: resolve 1.53-1.54 / 1.55 ms `kitchen-sink`, 1.82-1.83 both `taa-thin`); the new object shows one frame without AA; nothing at all on frames where nothing appears |
-| `bloom_source: Stabilized` (`TaaConfig`) | **on** (`CurrentFrame` before) | the shimmer of bloom in a still image: under TAA a bright source thinner than a pixel (a thin emissive line, a glint, a specular edge) is in this frame's jittered render on some phases and not on others, so the glow built from that render changes every frame, and on a dark scene that is most of the image's flicker. Bloom's prefilter of this frame is now blended with last frame's (linear HDR, about 8 frames), fetched along the motion vector, and dropped where the resolved image says something changed (§3.14). `bloom-post@thinstill`, frame-to-frame change inside the halo ring of a 1-px line at HDR 50 / a 2-px glint at HDR 50 (0-255): 1536x864 mean 1.49 p99 7 / 1.45 p99 7 → 0.19 p99 1 / 0.20 p99 1; 3024x1964 0.77 p99 3 / 0.63 p99 4 → 0.13 p99 1 / 0.09 p99 1; the halo's brightness swing 3.0% / 4.8% → 0.3% / 0.6%; halo energy against the reference 99.6-100.0% (unchanged). Flicker gate at 960x720: `bloom-post@thinstill` 0.086 p99 2 → 0.017 p99 1, `ssr-arena` (a dark arena) 0.526 p99 6 → 0.233 p99 4. A source switched on has its whole glow on the first frame, switched off 1% of it for one frame; in motion the blend fades out (0.15 to 0.75 px a frame) and the result is `CurrentFrame`'s (§7.8) | | Bloom pass +0.08 ms at 1536x864, +0.32 ms at 3024x1964 (GPU frame +0.05 / +0.25 ms, M1 Max, §7.8); two half-size rgba16float textures (4 B per output pixel together). Nothing while bloom is off, TAA is off, or another source is selected |
+| `bloom_source: Stabilized` (`TaaConfig`) | **on** (`CurrentFrame` before) | the shimmer of bloom in a still image: under TAA a bright source thinner than a pixel (a thin emissive line, a glint, a specular edge) is in this frame's jittered render on some phases and not on others, so the glow built from that render changes every frame, and on a dark scene that is most of the image's flicker. Bloom's prefilter of this frame is now blended with last frame's (linear HDR, about 8 frames), fetched along the motion vector, and dropped where the resolved image says something changed (§3.14). `bloom-post@thinstill`, frame-to-frame change inside the halo ring of a 1-px line at HDR 50 / a 2-px glint at HDR 50 (0-255): 1536x864 mean 1.49 p99 7 / 1.45 p99 7 → 0.19 p99 1 / 0.20 p99 1; 3024x1964 0.77 p99 3 / 0.63 p99 4 → 0.13 p99 1 / 0.09 p99 1; the halo's brightness swing 3.0% / 4.8% → 0.3% / 0.6%; halo energy against the reference 99.6-100.0% (unchanged). Flicker gate at 960x720: `bloom-post@thinstill` 0.086 p99 2 → 0.017 p99 1, `ssr-arena` (a dark arena) 0.526 p99 6 → 0.233 p99 4. A source switched on has its whole glow on the first frame, switched off 1% of it for one frame; in motion the blend fades out (0.15 to 0.75 px a frame) and the result is `CurrentFrame`'s. These GPU numbers are the first version's (`a871b70f`); the pass was rewritten after review (§3.14) and is to be measured again (§7.8) | | First version: Bloom pass +0.08 ms at 1536x864, +0.32 ms at 3024x1964 (GPU frame +0.05 / +0.25 ms, M1 Max, §7.8); the rewrite reads and writes two more textures and is not yet timed. Four half-size rgba16float textures (8 B per output pixel together). Nothing while TAA is off or another source is selected; with bloom off no dispatch, and the textures are released after 120 frames |
 | `bloom_source: CurrentFrame` (`TaaConfig`) | off (the default before `Stabilized`; `Resolved` before that) | thin and small very bright sources (rims, glints, thin emissive lines) losing their bloom glow: the resolve averages in display space, which leaves such a source near white whatever its HDR value (a 1-pixel feature at 50x white reconstructs to about 0.75), so bloom read from the resolved image finds little to spread. Bloom now reads this frame's HDR render, as with no AA or MSAA. `bloom-post@thinstill`, halo around a 1-px line at HDR 50: resolved 0.3156, this frame 0.4194, reference 0.4196 (display-linear); around a 2-px glint at HDR 50: 0.2897 / 0.3318 / 0.3300. Large emitters (`bloom-post`) lost about 1.3% | `bloom-thin-source-still-k48.png` | none (same pass, another source; frame time equal or about 0.1 ms lower on `bloom-post`, equal on `kitchen-sink`). Whole-frame converged error on `bloom-post@thinstill`: 1.676 → 0.087 native, 1.686 → 0.099 at 0.67, 1.705 → 0.223 at 0.5 (MSAA 0.840, no AA 0.103). In a still image the halo of a source smaller than a pixel pulses with the 8-frame jitter cycle: frame-to-frame change inside its halo mean 1.6-3.4, p99 8-14 (0-255), the halo's brightness swinging 0.6% (1-px line) to 4.5% (2-px glint); whole-frame flicker passes (`bloom-post@thinstill` 0.086 p99 2 native, 0.114 p99 3 at 0.67, 0.161 p99 4 at 0.5). `Resolved` keeps a much dimmer halo, steady only at low resolution (§7.8) |
 | `dof_order: BeforeResolve` (`TaaConfig`) | **on** (`AfterResolve` before) | depth of field blurring the resolved image. The resolve has already averaged small bright sources in display space, so their out-of-focus discs came out dimmer and narrower than without TAA (Dreidel Derby's title menorah: 18-20% less local highlight energy, 7-9% over a 128-pixel window around each cup); and the CoC, read through a 2x2 depth footprint that moves with the jitter (`load_depth_post`), changed every frame at depth edges with nothing after it to average the change, so slight defocus flickered. DoF now runs on this frame's HDR render before the resolve, the order Unreal and FidelityFX use with upscaling ("They all plug into the post-processing chain in the same location — between Depth of Field and Motion Blur", Epic, *Temporal Upscalers in Unreal Engine*; "When using Depth of Field with render upscaling, DoF should be applied at render resolution, i.e. before upscaling", AMD, *FidelityFX Depth of Field*; §3.12). Dreidel Derby title, native, fixed jitter phase: whole-frame error 0.717 → 0.311 (0.309 before the pass's store was rounded), menorah 2.48 → 0.85 (MSAA 3.12), highlight energy on three cups against the reference 91 / 93 / 98% → 100 / 101 / 100%, frozen flicker 0.255 p99 4 → 0.199 p99 3 (menorah tile 1.11 p99 16 → 0.79 p99 9), stale pixel-frames in an orbit 11,487 → 2,067 (events of 2+ frames 66 → 18, longest 8 → 5); mid-round unchanged (nothing defocused). `bloom-post@thin@dofstill` (bokeh about 12 px), disc energy: 1-px line at HDR 50 95.5 → 98.9%, 2-px glint 92.7 → 100.8%, sub-pixel glint at HDR 5 74.8 → 97.3%; `taa-thin@dofslight` (CoC 1-2 px) flicker 0.391 p99 6 (fails) → 0.198 p99 1; a defocused foreground over a sharp background (`taa-reveal@dofnear`, `taa-orbit@dofnear`): ghost events longer than one frame 223 / 533 → 0 / 1 in the trail band, 1,031 / 1,590 → 0 / 0 elsewhere (longest 59 → 2 frames). At 0.67 it is a trade: energy (Dreidel cups 96 / 93 / 97% → 105 / 101 / 100%), flicker (0.310 p99 5 → 0.248 p99 4) and cost win, whole-frame error is about 3% higher (title 1.307 → 1.351; the blur is computed at render resolution) | `dof-order-title-menorah.png` (TAA after \| TAA before \| MSAA \| reference), `dof-still-bokeh-k40.png` | cheaper, the blur runs in a pass of its own at render size: GPU frame `kitchen-sink@dof` 17.5 → 14.5 ms native, 16.3 → 8.0 ms at 0.67; Dreidel Derby title 16.18 → 16.32 ms native, 10.84 → 9.24 ms at 0.67 (mid-round equal). One render-size rgba16f target while DoF is on; nothing with DoF off |
 | `max_history_moving` 1.0 | **on** (2.0 before) | softness in motion: moving-region error `taa-motion` 2.52 → 2.20, `taa-orbit` 1.20 → 1.06; frame-to-frame change of the error on the `taa-orbit` strafe 1.21 → 1.06 (MSAA 4.00); pan worst mean 1.01 → 0.86 (2.50 → 2.33 at 0.67) | `max-history-moving-orbit-k70-before-after.png` | none (a uniform); still-image flicker unchanged |
@@ -191,7 +191,7 @@ scale is `TaaConfig::render_scale`.
 |---|--:|---|
 | `render_scale` | 1.0 | Render size / output size, `0.5..=1.0`. Quantised to 0.01 (`RENDER_SCALE_STEP`); NaN becomes 1.0. |
 | `sharpen` | 0.0 | RCAS strength after the resolve, `0..=1`. 0 = no pass. |
-| `bloom_source` | `Stabilized` | `TaaBloomSource`: what bloom reads under TAA. `Stabilized`, this frame's HDR render (render size, jittered) with its prefilter blended over time where the image holds still: thin and small very bright sources keep their glow and it does not shimmer in a still image (§3.14). `CurrentFrame`, the same without the blend (the glow of a source thinner than a pixel changes with every jitter phase). `Resolved`, the resolved image: such sources lose most of their glow (§1, §6, §7.8). Live: bloom's prefilter rebinds; switching to or from `Stabilized` builds or drops its one small pipeline and two textures (awaited in `set_anti_aliasing`), nothing else recompiles. |
+| `bloom_source` | `Stabilized` | `TaaBloomSource`: what bloom reads under TAA. `Stabilized`, this frame's HDR render (render size, jittered) with its prefilter blended over time where the image holds still: thin and small very bright sources keep their glow and it does not shimmer in a still image (§3.14). `CurrentFrame`, the same without the blend (the glow of a source thinner than a pixel changes with every jitter phase). `Resolved`, the resolved image: such sources lose most of their glow (§1, §6, §7.8). Live: bloom's prefilter rebinds; switching to or from `Stabilized` builds or drops its one pipeline and four textures (awaited in `set_anti_aliasing`), nothing else recompiles. `#[non_exhaustive]`, as are `TaaDisocclusion` and `TaaDofOrder`. |
 | `dof_order` | `BeforeResolve` | `TaaDofOrder`: where depth of field runs while DoF is on. `BeforeResolve`, on this frame's HDR render at render size, before the resolve, which then accumulates the blurred image: out-of-focus bright sources keep their energy, slight defocus is steadier, and it is cheaper; `AfterResolve`, on the resolved image at output size (as with no AA) (§1, §3.12, §6). With DoF on a change recompiles the effects pass and builds or drops the pre-resolve pass (no history reset); with DoF off it changes nothing. |
 | `disocclusion` | `DepthMotionAndId` | `TaaDisocclusion`: which tests drop a pixel's history: `Depth`, `DepthAndMotion` (adds last frame's motion vectors), `DepthMotionAndId` (adds last frame's object id). Structural: a change rebuilds the TAA pass and restarts history. A level that is off allocates and binds nothing. |
 | `tuning` | `TaaTuning::default()` | The resolve's tuning, §2.4. |
@@ -986,7 +986,8 @@ post size:   bloom → effects (haze; DoF with dof_order: AfterResolve) → disp
 
 Bloom's prefilter reads `composite` (this frame's HDR render, render size)
 by default (`TaaConfig::bloom_source`; with `Stabilized`, the default, it
-also reads its own last result, the motion vectors and `taa_out`, §3.14), or
+also reads its own last result, the motion vectors, depth and `taa_out`, and
+is recorded before the HUD is drawn, §3.14), or
 `taa_out` with `Resolved`; effects (haze, DoF) and the display read
 `taa_out`.
 
@@ -1056,7 +1057,7 @@ Memory with TAA on (from the formats; at 1920x1435 output and native scale,
 2.76 M pixels): velocity 4 B/px, reactive 1 B/px, previous depth 4 B/px,
 previous velocity 4 B/px (from `DepthAndMotion`), previous visibility
 8 B/px (`DepthMotionAndId`) at render size; two history textures and `taa_out` at 8 B/px each at post size;
-with bloom on and `bloom_source: Stabilized`, two bloom history textures at 8 B/px at half the post size (4 B per output pixel together);
+with bloom on and `bloom_source: Stabilized`, four bloom history textures at 8 B/px at half the post size (8 B per output pixel together);
 previous-state copies at the size of the current buffers (112 B per
 transform). On the fallback path the velocity texture is 8 B/px; its
 velocity overlay allocates nothing of its own (bind groups and pipelines
@@ -1069,7 +1070,7 @@ Bloom has to read the HDR render from before the resolve: the resolve
 averages in display space and leaves a thin source at 50x white near white
 (§6), so bloom from `taa_out` has almost nothing to spread. But the render
 before the resolve is one jittered sample per pixel. A source thinner than a
-pixel is in it on some of the 8 jitter phases and missing on the others, and
+pixel is in it on some of the jitter phases and missing on the others, and
 a source one or two pixels wide falls on a different part of the
 prefilter's kernel each phase. The glow built from one frame is therefore
 different every frame of a still image, although its average over the cycle
@@ -1077,54 +1078,121 @@ is exactly the reference's.
 
 `Stabilized` (the default) replaces the first dispatch of the bloom build
 (`render_passes/bloom/stabilize.rs`, `prefilter_stabilized.wgsl`). The rest
-of the pyramid is unchanged. Per mip-0 texel (half the post size):
+of the pyramid is unchanged. Per mip-0 texel (half the post size) it keeps
+the running average of the plain prefilter's output, in linear HDR after the
+threshold, and five more values: how many frames that average holds, two
+guides, the number of frames in a row the texel was missed (with the speed
+class of what it holds), and the level of its recent hits.
 
 1. **This frame.** The plain prefilter: 13 taps of `composite`, the soft
    threshold. Identical code to `CurrentFrame`'s (a unit test compares the
    two sources).
-2. **Where its history is.** The motion vector of the pixel most of the
-   texel's energy comes from: the tap with the largest value times kernel
-   weight, then the brightest of the four pixels under it. A glow extends
-   past its source's silhouette, where the texel's own vector is the
-   background's; fetched with that one, the part of the glow outside the
-   source lags whenever source and background move differently.
-3. **Whether to keep it.** The guide is `taa_out`: steady under the jitter,
-   and it follows real change by the resolve's own rules. Each texel stores
-   the brightest resolved value under its footprint (9 bilinear taps,
-   `c / (1 + c)`) in the history's alpha. The stored guides of the texels
-   the bilinear fetch blends (weight above 0.05) give a range; the history
-   is kept while this frame's guide is within 0.02 of that range and
-   dropped at 0.08 beyond it. (Against the blended guide instead of the
-   range, the texels at the edge of a source's footprint dropped their
-   history on any sub-texel motion, and a thin line lost 5% of its halo in
-   a slow orbit.) In a still image the fetch is one texel and the test is
-   exact.
-4. **Speed.** The history's weight falls from all at 0.15 source pixels a
-   frame to none at 0.75. A moving source thinner than a pixel is missed by
-   the raster on some frames, and on those there is no vector to carry its
-   history along with; blended anyway, a 2-px glint at 2.3 px a frame
-   showed about a third of its glow. Faster than 0.75 px a frame the output
-   is `CurrentFrame`'s.
-5. **Blend.** `mix(this frame, history, 0.875 x the two factors)`, in linear
-   HDR after the threshold, so the average is kept. Written to pyramid mip 0
-   and to the other history texture (ping-pong).
+2. **Hit or miss.** The frame is a hit for the texel when some tap is above
+   the threshold's knee and the frame's value is at least half the texel's
+   own history. Otherwise it is a miss: the jitter did not land on the
+   source this frame, or the source is gone.
+3. **A hit** fetches last frame's result along the motion vector of the
+   pixel most of the texel's energy comes from: the tap with the most above
+   the threshold times its kernel weight, then the brightest of the four
+   pixels under it. (A glow extends past its source's silhouette, where the
+   texel's own vector is the background's.) Where that pixel is sky the
+   vector is the camera's rotation, as in the resolve (`taa_sky_velocity`;
+   the velocity target is cleared to zero there). The history's weight
+   falls from all at 0.15 source pixels a frame to none at 0.75: a moving
+   source thinner than a pixel is missed on some frames, and nothing
+   carries its history along on those. A vector that is not finite, the
+   "behind the camera" marker, or one that leaves the screen keeps nothing.
+4. **A miss** keeps the texel's own history where it is, whatever the
+   pixels under it are doing: a thin source that is still on screen over a
+   moving background, a cockpit frame, the trim of a car seen from a chase
+   camera. It keeps it only if the texel's speed class is "still" (set by
+   its last hit: a source that was moving is not held where it no longer
+   is), and for at most a window of misses in a row, fading out over the 4
+   frames after that. A source the jitter can see is hit at least once per
+   window, so by then it is gone.
+5. **The guides** decide whether either history still shows what is there.
+   They come from `taa_out` (the resolve's own output: before sharpening,
+   and bloom is recorded before the HUD is drawn over it), which is steady
+   under the jitter and follows real change by the resolve's own rules:
+   the brightest and the mean value under the texel's footprint (9
+   bilinear taps; 25 below render scale 0.8, where one tap covers less of a
+   source texel), each as `log2(1 + s * value)`. A change therefore counts
+   by its ratio at any brightness: 50 to 5000 is as visible as 0.5 to 50.
+   `s` is 4 times the larger of the exposure and `1 / bloom_threshold`, so
+   the scale follows the scene's exposure and nothing saturates. The
+   history is kept whole while both guides are within 0.08 (6%) of the
+   stored ones and dropped at 0.32 (25%). For a hit the stored guides are
+   those of the texels the bilinear fetch blends (weight above 0.05), as a
+   range; in a still image that is one texel and the test is exact.
+6. **The level of the hits.** The resolve leaves a source thinner than a
+   pixel near white whatever its brightness, so the guides cannot see such
+   a source get brighter or dimmer. Each texel therefore keeps the level of
+   its recent hits (their maximum, fading by 0.71 a window). A hit 4 times
+   above or below it drops the history.
+7. **Blend.** The history is the average of `count` frames, at most
+   `window - 1`, times what steps 3 to 6 kept of it; its weight is
+   `count / (count + 1)`. In the steady state that is `1 - 1 / window`.
+   After a drop the texel is a plain running average again (this frame,
+   the mean of two, of three, ...) and holds the right mean after one
+   cycle; started from one frame at the steady weight, the frame that hit a
+   thin source would stay in it eight times too long. The window is the
+   jitter cycle (8 phases at native scale, 18 at 0.67, 32 at 0.5; §3.2)
+   held to 8..=16 frames: 8 consecutive phases already spread over a render
+   pixel, and beyond 16 a thin source changing brightness would take more
+   than a quarter of a second to follow.
 
-The history is not read on a frame whose resolve resets (`reset_temporal_history`,
-the camera-jump guard, a new TAA history) or after its own textures were
-created. The pass exists only while bloom is on and TAA is on with this
-source: `AwsmRenderer::sync_bloom_stabilize` builds and drops it from
-`set_anti_aliasing`, and a bloom pass built under such a configuration
+**The bound.** A removed source's glow is gone within `window + 4` frames:
+12 at native scale, 20 below it. That is the worst case, a source the
+guides cannot see at all; when the resolved image shows the change (any
+source wider than about a pixel, or a thin one over a darker background) it
+is gone on the next frame. It was not bounded before: the history decayed by
+0.875 a frame for as long as the guide said nothing changed.
+
+**Nothing that is not finite is stored.** The colour goes through the plain
+prefilter's `finite_hdr`, the count and the per-texel state through the
+same bit test, and a motion vector with a NaN or an infinity keeps no
+history.
+
+**Bookkeeping** follows the resolve's: the history's ping-pong parity moves
+when a frame that recorded the dispatch was submitted, not when it was
+recorded, and the history is read only if the last submitted frame wrote
+it. So no history after `reset_temporal_history` or a camera jump, after a
+frame that failed, after bloom was off for even one frame, or before the
+bind groups exist. The pass exists only while bloom is on and TAA is on
+with this source: `AwsmRenderer::sync_bloom_stabilize` builds and drops it
+from `set_anti_aliasing`, and a bloom pass built under such a configuration
 builds its own. With another source or with TAA off there is no shader, no
-texture and no dispatch; with bloom switched off nothing is dispatched (the
-two textures live as long as bloom's pyramid does). `BloomParams` is 16
-bytes larger in every mode.
+texture and no dispatch; with bloom off nothing is dispatched, and after 120
+such frames the four textures are released. If the shader does not build on
+a device, a warning is logged and bloom runs the plain prefilter.
+`BloomParams` is 16 bytes larger in every mode.
+
+**The CPU mirror.** The decision logic is mirrored in one dimension in
+`stabilize.rs` (`mirror`, unit tests), with the first version of this pass
+beside it (`cargo test -p awsm-renderer --lib stabiliz -- --nocapture`):
+
+| Case | First version | Now |
+|---|--:|--:|
+| Still 0.25 / 0.5 / 0.75 px line over a background moving 2 px a frame: glow against the reference | 12% / 15% / 19% | 100% / 100% / 100% |
+| The same: swing of the glow over the cycle (plain prefilter 400% / 200% / 160%) | 400% / 308% / 281% | 53% / 27% / 24% |
+| Sun at 1000 leaving sky at 20 / 30 / 50 while the camera turns 3 px a frame: kept on the next frame | 0.53 / 0.81 / 0.875 | 0 / 0 / 0 |
+| Wide emitter 50 → 5000 → 50: frames to within 10% | 18 up, 52 down | 1 up, 1 down |
+| Light at 3x white switching off, scene 16x brighter shown at EV -4: kept on the next frame | 0.68 | 0 |
+| A dimmer source beside a brighter one switching off: its glow kept on the next frame | 0.88 | 0 |
+| Source at 100 / 5000 removed, guides blind: frames with any glow left (first version: above 0.05) | 45 / 74 | 9 / 9 (17 / 17 at scale 0.5) |
+| 0.5 px line 100 → 1000, guides blind: glow per 8 frames against the new level | follows the average | 1.25, 1.06, 1.02 |
+| 0.5 px line 1000 → 100, guides blind: the same | follows the average | 5.75, 1.25, 1.06 |
+| Still 0.1 / 0.4 / 1.5 / 2.5 px line: glow, and its swing against the plain prefilter's | | 100%; 93 of 800%, 39 of 267%, 5 of 71%, 3 of 42% |
+| 0.5 px line moving 0.1 / 0.3 / 0.6 / 1 / 2.3 / 4 px a frame: glow against the plain prefilter's | | 105% / 99% / 97% / 100% / 100% / 100% |
+
+The mirror's resolved image is the ideal one (each pixel's average in
+display space, with no history of its own); the real resolve lags and
+shimmers a little, so these are the logic's numbers, not the GPU's. §7.8
+has what was measured on the GPU and what still has to be.
 
 What it does not do: it does not steady bloom in motion (above 0.75 px a
-frame it is `CurrentFrame`), it does not make a transparent-pipeline HUD
-bloom (§6), and a sky-box sun under camera rotation has no motion vector
-(the sky's is the camera's rotation, which this pass does not rebuild), so
-its history is fetched in place and dropped by the guide where the image
-changed.
+frame a hit keeps no history), and it does not make a transparent-pipeline
+HUD bloom (§6).
 
 ## 4. The ghosting rules
 
@@ -1298,10 +1366,19 @@ measure flicker too).
       (0-255 mean, `bloom-post` k32: 0.113 → 0.120, MSAA 0.111); held
       still they are closer (0.108 → 0.102).
     - Where the resolved image itself shimmers in a still image by more
-      than the guide's tolerance (0.02 in `c / (1 + c)`; a mirror-like edge
-      a pixel wide under a small light can), the guide reads that as change
+      than the guides' tolerance (6% of its value; a mirror-like edge a
+      pixel wide under a small light can), the guides read that as change
       and the blend backs off there. By design; no bundled scene has such
       an edge, so it is not measured.
+    - A source thinner than a pixel that gets dimmer while the resolved
+      image shows no change keeps its old glow for up to 12 frames (20
+      below native scale); one that gets brighter by less than 4 times
+      follows over the window (8 to 16 frames). §3.14.
+    - A thin source in front of a moving background that is itself above
+      the bloom threshold, and nearly as bright in the prefilter as the
+      source's average: a frame that misses the source is then a hit on the
+      background, and the source's history is dropped.
+    The measured numbers in this list are the first version's (§7.8).
     `CurrentFrame` is the same source without the blend: inside the halo
     ring of a source thinner than a pixel the frame-to-frame change in a
     still image is mean 1.5 p99 7 at 1536x864 (above the flicker gate's
@@ -1937,6 +2014,18 @@ effects that ran after the resolve: bloom (now `bloom_source`) and depth of
 field (now `dof_order`; §6).
 
 ### 7.8 Bloom's source under TAA
+
+**Everything in this section was measured with the first version of the
+stabilised prefilter (`a871b70f`).** A review then found cases it got wrong
+(a still thin source over a moving background, the sky under camera
+rotation, bright-to-bright changes, exposure, render scales below 1), and
+the pass was rewritten (§3.14, with the CPU mirror's before / after). The
+`CurrentFrame` and `Resolved` columns stand; the `Stabilized` column, the
+cost and the gates are to be measured again, together with the new cases:
+`gates=halo` on `bloom-post@thinstill` and `@thinback`, `gates=offon`,
+`env-ibl@yaw&bloom=on`, `bloom-post@pulse` at `&ev=-4`, `0` and `4`,
+`@thinfirefly`, and `@thinstill` / `@thinflash` at `&scale=0.67` and `0.5`
+(`examples/taa-tests/README.md`).
 
 M1 Max, Chrome, native TAA at the defaults, bloom as `bloom-post` authors it.
 `bloom-post@thin*` (the harness's variants, `examples/taa-tests/README.md`):

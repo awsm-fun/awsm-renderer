@@ -48,6 +48,7 @@ pub struct TaaConfig {
 /// Structural only while `PostProcessing::dof` is on: with DoF off both
 /// orders compile, allocate and dispatch exactly the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum TaaDofOrder {
     /// On this frame's HDR render (`composite`, jittered, at render size),
     /// before the resolve, which then accumulates the blurred image: the
@@ -99,20 +100,30 @@ impl TaaDofOrder {
 /// the resolve; that render is jittered, and a source thinner than a pixel
 /// is in it on some frames and not on others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum TaaBloomSource {
     /// This frame's HDR render (`composite`, jittered, at render size),
-    /// prefiltered and then blended over time: with last frame's result,
-    /// fetched along the motion vector, wherever the resolved image says
-    /// nothing changed. The default. Thin and small very bright sources
-    /// keep their whole glow (the average over the jitter is the
-    /// reference's) and the glow holds still in a still image. The blend
-    /// fades out between 0.15 and 0.75 pixels of motion a frame and is
-    /// dropped where the resolved image changed (a light switching on or
-    /// off, something moving away), so in motion this is `CurrentFrame`.
-    /// Costs two half-size `rgba16float` textures and about 0.05 ms at
-    /// 1536x864, 0.25 ms at 3024x1964 (M1 Max); nothing while bloom or TAA
-    /// is off or another source is selected. HUD and depth of field as
-    /// `CurrentFrame`.
+    /// prefiltered and then averaged over time (`docs/TAA.md` §3.14). The
+    /// default. Thin and small very bright sources keep their whole glow
+    /// (the average over the jitter is the reference's) and the glow holds
+    /// still in a still image.
+    ///
+    /// A texel that holds a source this frame takes last frame's result
+    /// along that source's motion vector (the camera's rotation for sky),
+    /// fading out between 0.15 and 0.75 pixels of motion a frame; a texel
+    /// the jitter missed keeps its own, whatever moves behind it. Either is
+    /// dropped where the resolved image changed (judged by ratio, at the
+    /// scene's exposure), when a hit is 4 times brighter or dimmer than the
+    /// texel's recent ones, and after a jitter cycle of misses in a row: a
+    /// removed source's glow is gone within 12 frames at native scale (20
+    /// below), in one frame when the resolved image shows the change.
+    ///
+    /// Costs four half-size `rgba16float` textures (8 bytes per output
+    /// pixel) and one heavier dispatch; nothing while TAA is off or another
+    /// source is selected, and the textures are released once bloom has
+    /// been off for 120 frames. If its shader does not build on a device,
+    /// bloom falls back to `CurrentFrame` with a warning. HUD and depth of
+    /// field as `CurrentFrame`.
     #[default]
     Stabilized,
     /// This frame's HDR render (`composite`, jittered, at render size), as
@@ -152,6 +163,7 @@ impl TaaBloomSource {
 /// the one before; a level that is not selected allocates, copies and binds
 /// nothing of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum TaaDisocclusion {
     /// Depth only (round 1): this frame's surface against last frame's
     /// depth, and the pixel's own surface by depth. Misses the contact line

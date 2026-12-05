@@ -796,6 +796,18 @@ impl AwsmRenderer {
         // target + params uniform).
         // Lazy pass: `None` until the first `bloom: true` (set_post_processing
         // builds it awaited, so enabled ⇒ `Some` by the next frame).
+        if let Some(stabilize) = self
+            .render_passes
+            .bloom
+            .as_mut()
+            .and_then(|bloom| bloom.stabilize.as_mut())
+        {
+            // Every frame, bloom on or off: a frame without the stabilised
+            // dispatch ends its history, and its textures are released once
+            // bloom has been off for a while (nothing binds them then; the
+            // groups are rebuilt when `ensure_size` brings them back).
+            stabilize.begin_frame(self.post_processing.bloom);
+        }
         if self.post_processing.bloom {
             if let Some(bloom) = self.render_passes.bloom.as_mut() {
                 if bloom.ensure_size(
@@ -807,17 +819,25 @@ impl AwsmRenderer {
                         .mark_create(BindGroupCreate::TextureViewRecreate);
                 }
                 // The stabilised prefilter (`TaaBloomSource::Stabilized`)
-                // keeps no history on a frame whose TAA resolve resets.
-                let history_weight = match bloom.stabilize.as_ref() {
-                    Some(stabilize) => stabilize.history_weight(
-                        self.taa.reset_pending
+                // keeps no history on a frame whose TAA resolve resets, nor
+                // when the last submitted frame did not write it.
+                let stabilize = match bloom.stabilize.as_ref() {
+                    Some(stabilize) => {
+                        let taa_resets = self.taa.reset_pending
                             || self
                                 .render_passes
                                 .taa
                                 .as_ref()
-                                .is_none_or(|taa| taa.history_fresh()),
-                    ),
-                    None => 0.0,
+                                .is_none_or(|taa| taa.history_fresh());
+                        crate::render_passes::bloom::stabilize::BloomStabilizeParams::new(
+                            stabilize.keeps_history(taa_resets),
+                            render_texture_views.render_size.0,
+                            render_texture_views.post_size.0,
+                            self.post_processing.exposure.exp2(),
+                            self.post_processing.bloom_threshold,
+                        )
+                    }
+                    None => crate::render_passes::bloom::stabilize::BloomStabilizeParams::OFF,
                 };
                 bloom.params.write(
                     &self.gpu,
@@ -825,7 +845,7 @@ impl AwsmRenderer {
                     self.post_processing.bloom_knee,
                     self.post_processing.bloom_intensity,
                     self.post_processing.bloom_scatter,
-                    history_weight,
+                    stabilize,
                 )?;
             }
         }
@@ -2135,6 +2155,30 @@ impl AwsmRenderer {
             }
         }
 
+        // Bloom with the stabilised prefilter (`TaaBloomSource::Stabilized`)
+        // is recorded here, before the HUD is drawn into `taa_out`: its
+        // guide is the resolved image, and a HUD in it would hide or fake
+        // change under itself. (This source reads `composite`, where the HUD
+        // never is; `Resolved`, which is how a HUD blooms, stays below.)
+        let bloom_before_hud = ctx.post_processing.bloom
+            && self.render_passes.bloom.as_ref().is_some_and(|bloom| {
+                bloom
+                    .stabilize
+                    .as_ref()
+                    .is_some_and(|stabilize| stabilize.active().is_some())
+            });
+        if bloom_before_hud {
+            if let Some(bloom) = self.render_passes.bloom.as_ref() {
+                let _maybe_span_guard =
+                    crate::profiling::cpu_scope(&self.logging, "Bloom RenderPass", true);
+                bloom.render(
+                    &ctx,
+                    ctx.render_texture_views.post_size.0,
+                    ctx.render_texture_views.post_size.1,
+                )?;
+            }
+        }
+
         // TAA: the forward-shaded HUD after the resolve (03 §5.4): drawn
         // into `taa_out` at post size with the unjittered camera (`hud_post`
         // pipelines), so it is never accumulated and its edges do not shake.
@@ -2163,7 +2207,7 @@ impl AwsmRenderer {
         // into `render_texture_views.bloom`, which the effects pass then blends
         // over the scene. Only when bloom is enabled (matches the effects pass
         // gate); skipped otherwise so the pyramid dispatches cost nothing.
-        if ctx.post_processing.bloom {
+        if ctx.post_processing.bloom && !bloom_before_hud {
             // Lazy pass: enabled ⇒ `Some` (built awaited on the first enable).
             if let Some(bloom) = self.render_passes.bloom.as_ref() {
                 let _maybe_span_guard =
@@ -2280,6 +2324,16 @@ impl AwsmRenderer {
             .is_some_and(|taa| taa.frame_submitted())
         {
             self.taa.reset_pending = false;
+        }
+        // Bloom's stabilised prefilter: its history's parity moves only with
+        // a submitted dispatch, and a frame without one ends the history.
+        if let Some(stabilize) = self
+            .render_passes
+            .bloom
+            .as_ref()
+            .and_then(|bloom| bloom.stabilize.as_ref())
+        {
+            stabilize.frame_submitted();
         }
         // The light-cull counts this frame recorded are now on the GPU.
         self.render_passes.light_culling.commit_submitted();

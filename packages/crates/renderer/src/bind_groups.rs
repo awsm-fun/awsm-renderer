@@ -927,7 +927,9 @@ impl BindGroups {
                         .filter(|_| resolved)
                         .map(|t| t.final_view().clone());
                     // `Stabilized`: the prefilter also reads TAA's motion
-                    // vectors and the resolve's output (as a guide).
+                    // vectors, depth (which pixels are sky) and the
+                    // resolve's own output as a guide (`taa_out`, not the
+                    // sharpened image; the HUD is drawn after bloom then).
                     let stabilize_views = render_passes
                         .taa
                         .as_ref()
@@ -936,7 +938,7 @@ impl BindGroups {
                                 ctx.anti_aliasing,
                             )
                         })
-                        .map(|t| t.final_view().clone())
+                        .map(|t| t.textures.out_view.clone())
                         .zip(ctx.render_texture_views.velocity.clone());
                     if let Some(bloom) = render_passes.bloom.as_mut() {
                         // Split-borrow: bind_groups (mut) vs texture/params (shared).
@@ -959,6 +961,8 @@ impl BindGroups {
                                         crate::render_passes::bloom::stabilize::BloomStabilizeInputs {
                                             velocity,
                                             resolved,
+                                            depth: &ctx.render_texture_views.depth,
+                                            camera: &ctx.camera.gpu_buffer,
                                         }
                                     }),
                                 )

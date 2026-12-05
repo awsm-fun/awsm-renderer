@@ -27,7 +27,9 @@ use crate::{
     render::RenderContext,
     render_passes::{
         bloom::{
-            bind_group::BloomBindGroups, pipeline::BloomPipelines, stabilize::BloomStabilize,
+            bind_group::BloomBindGroups,
+            pipeline::BloomPipelines,
+            stabilize::{BloomStabilize, BloomStabilizeParams},
             texture::BloomTexture,
         },
         RenderPassInitContext,
@@ -35,9 +37,10 @@ use crate::{
 };
 
 /// `BloomParams` — 32-byte uniform: `threshold`, `knee`, `intensity`,
-/// `scatter`, then `history_weight` (read only by the stabilised prefilter,
-/// `stabilize.rs`; the other shaders declare the first four) and padding.
-/// Seeded with sane defaults so bloom renders before any config is wired.
+/// `scatter`, then [`BloomStabilizeParams`]' four (read only by the
+/// stabilised prefilter, `stabilize.rs`; the other shaders declare the first
+/// four). Seeded with sane defaults so bloom renders before any config is
+/// wired.
 pub struct BloomParams {
     pub gpu_buffer: web_sys::GpuBuffer,
     raw_data: [u8; Self::BYTE_SIZE],
@@ -63,7 +66,7 @@ impl BloomParams {
             uploader: MappedUploader::new("BloomParams"),
         };
         // Seed with defaults so the pass renders sanely before config is wired.
-        params.pack(1.0, 0.5, 1.0, 1.0, 0.0);
+        params.pack(1.0, 0.5, 1.0, 1.0, BloomStabilizeParams::OFF);
         Ok(params)
     }
 
@@ -73,20 +76,23 @@ impl BloomParams {
         knee: f32,
         intensity: f32,
         scatter: f32,
-        history_weight: f32,
+        stabilize: BloomStabilizeParams,
     ) {
         self.raw_data[0..4].copy_from_slice(&threshold.to_ne_bytes());
         self.raw_data[4..8].copy_from_slice(&knee.to_ne_bytes());
         self.raw_data[8..12].copy_from_slice(&intensity.to_ne_bytes());
         self.raw_data[12..16].copy_from_slice(&scatter.to_ne_bytes());
-        self.raw_data[16..20].copy_from_slice(&history_weight.to_ne_bytes());
+        self.raw_data[16..20].copy_from_slice(&stabilize.history_weight.to_ne_bytes());
+        self.raw_data[20..24].copy_from_slice(&stabilize.guide_scale.to_ne_bytes());
+        self.raw_data[24..28].copy_from_slice(&stabilize.miss_limit.to_ne_bytes());
+        self.raw_data[28..32].copy_from_slice(&stabilize.guide_wide.to_ne_bytes());
     }
 
     /// Packs + uploads the params via the mapped-ring path. Skips the GPU
     /// write entirely when the packed bytes are unchanged — these values
-    /// only move on user edits (and `history_weight` on a reset frame), and
-    /// an every-frame upload while bloom is merely ENABLED is pure idle work
-    /// (house standard).
+    /// only move on user edits (and the stabilised prefilter's on a reset
+    /// frame or a render-scale change), and an every-frame upload while
+    /// bloom is merely ENABLED is pure idle work (house standard).
     pub fn write(
         &mut self,
         gpu: &AwsmRendererWebGpu,
@@ -94,10 +100,10 @@ impl BloomParams {
         knee: f32,
         intensity: f32,
         scatter: f32,
-        history_weight: f32,
+        stabilize: BloomStabilizeParams,
     ) -> Result<()> {
         let prev = self.raw_data;
-        self.pack(threshold, knee, intensity, scatter, history_weight);
+        self.pack(threshold, knee, intensity, scatter, stabilize);
         if self.raw_data == prev {
             return Ok(());
         }
@@ -125,6 +131,10 @@ pub struct BloomRenderPass {
     /// `AwsmRenderer::sync_bloom_stabilize`). `None` otherwise: no shader,
     /// no texture, and the plain prefilter dispatches.
     pub stabilize: Option<BloomStabilize>,
+    /// The stabilised prefilter did not compile on this device (logged
+    /// once): the plain prefilter runs, i.e. `CurrentFrame`, and it is not
+    /// tried again.
+    pub stabilize_failed: bool,
 }
 
 impl BloomRenderPass {
@@ -135,10 +145,10 @@ impl BloomRenderPass {
         // the live viewport before the first dispatch.
         let texture = BloomTexture::new(ctx.gpu, 1, 1)?;
         let params = BloomParams::new(ctx.gpu)?;
-        let stabilize = if wants_stabilize(ctx.anti_aliasing) {
-            Some(BloomStabilize::new(ctx.gpu).await?)
+        let (stabilize, stabilize_failed) = if wants_stabilize(ctx.anti_aliasing) {
+            build_stabilize(ctx.gpu, ctx.features.reverse_z).await
         } else {
-            None
+            (None, false)
         };
         Ok(Self {
             bind_groups,
@@ -146,6 +156,7 @@ impl BloomRenderPass {
             texture,
             params,
             stabilize,
+            stabilize_failed,
         })
     }
 
@@ -254,7 +265,9 @@ impl BloomRenderPass {
         compute_pass.end();
         if stabilized.is_some() {
             if let Some(stabilize) = self.stabilize.as_ref() {
-                stabilize.dispatched();
+                // Recorded, not yet submitted: the history's parity moves in
+                // `BloomStabilize::frame_submitted`.
+                stabilize.recorded();
             }
         }
         Ok(())
@@ -269,6 +282,27 @@ pub(crate) fn wants_stabilize(anti_aliasing: &crate::anti_alias::AntiAliasing) -
         .is_some_and(|taa| taa.bloom_source == crate::taa::TaaBloomSource::Stabilized)
 }
 
+/// Build the stabilised prefilter. A shader or pipeline that does not
+/// compile on this driver is not an error of the caller's
+/// (`set_anti_aliasing`, `set_post_processing`): it is logged and bloom keeps
+/// the plain prefilter (`CurrentFrame`'s result). Returns the pass and
+/// whether it failed.
+async fn build_stabilize(
+    gpu: &AwsmRendererWebGpu,
+    reverse_z: bool,
+) -> (Option<BloomStabilize>, bool) {
+    match BloomStabilize::new(gpu, reverse_z).await {
+        Ok(stabilize) => (Some(stabilize), false),
+        Err(err) => {
+            tracing::warn!(
+                "bloom: the stabilised prefilter (TaaBloomSource::Stabilized) failed to \
+                 build; bloom reads this frame as with CurrentFrame: {err:?}"
+            );
+            (None, true)
+        }
+    }
+}
+
 impl crate::AwsmRenderer {
     /// Build the stabilised prefilter when bloom's pass exists and TAA is on
     /// with `TaaBloomSource::Stabilized`, and drop it otherwise. Called by
@@ -281,8 +315,10 @@ impl crate::AwsmRenderer {
             return Ok(());
         };
         match (want, bloom.stabilize.is_some()) {
-            (true, false) => {
-                bloom.stabilize = Some(BloomStabilize::new(&self.gpu).await?);
+            (true, false) if !bloom.stabilize_failed => {
+                let (stabilize, failed) = build_stabilize(&self.gpu, self.features.reverse_z).await;
+                bloom.stabilize = stabilize;
+                bloom.stabilize_failed = failed;
                 self.bind_groups
                     .mark_create(crate::bind_groups::BindGroupCreate::TextureViewRecreate);
             }
