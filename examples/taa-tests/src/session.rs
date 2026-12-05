@@ -102,6 +102,8 @@ pub struct Session {
     /// Each session owns its canvas (several can run in lockstep).
     canvas_id: String,
     _loaded: LoadedScene,
+    /// Whether each of the scenario's `emissive_steps` is applied now.
+    emissive_on: Vec<bool>,
 }
 
 #[allow(dead_code)]
@@ -313,6 +315,16 @@ impl Session {
                 .and_then(|v| v.parse::<f32>().ok())
                 .unwrap_or(1.0);
             scenario::bloom_thin_fast_scenario(&base_scene, speed)
+        } else if variant_scene.ends_with("@thinhidden") {
+            scenario::bloom_thin_hidden_scenario(&base_scene)
+        } else if variant_scene.ends_with("@thinback") {
+            scenario::bloom_thin_back_scenario(&base_scene)
+        } else if variant_scene.ends_with("@thinfirefly") {
+            scenario::bloom_thin_firefly_scenario(&base_scene)
+        } else if variant_scene.ends_with("@pulse") {
+            scenario::bloom_pulse_scenario(&base_scene)
+        } else if variant_scene.ends_with("@yaw") {
+            scenario::yaw_scenario(&base_scene)
         } else if variant_scene.ends_with("@thinflash") {
             scenario::bloom_thin_flash_scenario(&base_scene)
         } else if variant_scene.ends_with("@thin") || variant_scene.ends_with("@thinstill") {
@@ -358,6 +370,31 @@ impl Session {
                 d0.camera_params.aperture,
                 cocs.join(" ")
             ));
+        }
+        // `&bloom=on|off`, `&ev=<stops>`, `&bloomthr=<threshold>`: post
+        // processing overrides for every session (bloom under TAA at other
+        // exposures, bloom on a scene authored without it).
+        {
+            let mut pp = renderer.post_processing.clone();
+            if let Some(v) = crate::url_value("bloom") {
+                pp.bloom = v != "off";
+            }
+            if let Some(ev) = crate::url_value("ev").and_then(|v| v.parse::<f32>().ok()) {
+                pp.exposure = ev;
+            }
+            if let Some(t) = crate::url_value("bloomthr").and_then(|v| v.parse::<f32>().ok()) {
+                pp.bloom_threshold = t;
+            }
+            if pp != renderer.post_processing {
+                renderer
+                    .set_post_processing(pp)
+                    .await
+                    .map_err(|e| anyhow!("set_post_processing (url overrides): {e}"))?;
+                renderer
+                    .commit_load(|_| {})
+                    .await
+                    .map_err(|e| anyhow!("commit_load (url overrides): {e}"))?;
+            }
         }
         if opts.scene.ends_with("@cadence") {
             // Skin cadence gating: every skinned mesh at period 2, 4, 1, …
@@ -422,7 +459,9 @@ impl Session {
             particles,
             canvas_id,
             _loaded: loaded,
+            emissive_on: Vec::new(),
         };
+        s.emissive_on = vec![false; s.scenario.emissive_steps.len()];
         s.warm_up().await?;
         Ok(s)
     }
@@ -550,6 +589,66 @@ impl Session {
             r.transforms
                 .set_local(h.transform, tr.clone())
                 .map_err(|e| anyhow!("set_local {name}: {e}"))?;
+        }
+        // Swung nodes (`bloom-post@thinback`), every frame: a triangle wave.
+        for (name, per_frame, half_period) in &self.scenario.swung {
+            let h = self
+                .handles
+                .get(*name)
+                .ok_or_else(|| anyhow!("scenario swung node `{name}` not in scene"))?;
+            let base = self.setup.base(name);
+            let half = (*half_period).max(1);
+            let phase = k % (2 * half);
+            let steps = if phase < half {
+                phase
+            } else {
+                2 * half - phase
+            };
+            r.transforms
+                .set_local(
+                    h.transform,
+                    awsm_renderer::transforms::Transform {
+                        translation: base.translation + *per_frame * steps as f32,
+                        ..base
+                    },
+                )
+                .map_err(|e| anyhow!("set_local {name}: {e}"))?;
+        }
+        // Emissive steps (`bloom-post@pulse`): the gain goes on at one frame
+        // and off at another (transitions only).
+        for (i, (name, from, to, gain)) in self.scenario.emissive_steps.iter().enumerate() {
+            // By state, so a frozen re-render of the same frame changes
+            // nothing.
+            let on = k >= *from && k < *to;
+            if self.emissive_on.get(i).copied() == Some(on) {
+                continue;
+            }
+            let was_on = self.emissive_on.get(i).copied().unwrap_or(false);
+            if let Some(slot) = self.emissive_on.get_mut(i) {
+                *slot = on;
+            }
+            if on == was_on {
+                continue;
+            }
+            let factor = if on { *gain } else { 1.0 / *gain };
+            let h = self
+                .handles
+                .get(*name)
+                .ok_or_else(|| anyhow!("scenario emissive node `{name}` not in scene"))?;
+            for mesh in &h.meshes {
+                let key = r
+                    .meshes
+                    .get(*mesh)
+                    .map_err(|e| anyhow!("mesh {name}: {e}"))?
+                    .material_key;
+                r.update_material(key, |m| {
+                    if let awsm_renderer::materials::Material::Pbr(p) = m {
+                        for c in p.emissive_factor.iter_mut() {
+                            *c *= factor;
+                        }
+                    }
+                });
+            }
         }
         // Rescaled nodes (`bloom-post@thin`), every frame.
         for (name, scale) in &self.scenario.rescaled {

@@ -144,6 +144,17 @@ pub struct Scenario {
     /// Nodes moved by this offset per frame from the given frame on, on top
     /// of their scripted or rescaled place (`bloom-post@thinfast`).
     pub moved: Vec<(&'static str, u32, Vec3)>,
+    /// Nodes swung back and forth: this offset per frame, reversing every
+    /// given number of frames (`bloom-post@thinback`: a floor that moves
+    /// under sources that do not).
+    pub swung: Vec<(&'static str, Vec3, u32)>,
+    /// Nodes whose PBR emissive factor is multiplied by a gain from one
+    /// frame until another (`bloom-post@pulse`).
+    pub emissive_steps: Vec<(&'static str, u32, u32, f32)>,
+    /// The camera turns in place by this yaw (radians) every frame, from
+    /// frame 0's pose (`<scene>@yaw`: the sky moves with no motion vectors
+    /// in the velocity target).
+    pub yaw_per_frame: f32,
     /// Depth of field on, with this focus and aperture (`…@dof*`, round 4,
     /// `TaaDofOrder`).
     pub dof: Option<DofSetup>,
@@ -202,6 +213,9 @@ pub fn popin_scenario(base: &str) -> Scenario {
         still_camera: false,
         vanish: vec![],
         moved: vec![],
+        swung: vec![],
+        emissive_steps: vec![],
+        yaw_per_frame: 0.0,
         dof: None,
     }
 }
@@ -269,6 +283,9 @@ pub fn bloom_thin_scenario(base: &str, still: bool) -> Scenario {
         still_camera: still,
         vanish: vec![],
         moved: vec![],
+        swung: vec![],
+        emissive_steps: vec![],
+        yaw_per_frame: 0.0,
         dof: None,
     }
 }
@@ -288,6 +305,77 @@ pub fn bloom_thin_fast_scenario(base: &str, speed: f32) -> Scenario {
             ("emissive-10", 30, Vec3::new(-0.32, 0.0, 0.0) * speed),
         ],
         ..bloom_thin_scenario(base, true)
+    }
+}
+
+/// `bloom-post@thinhidden`: `@thinstill` with the thin line and the 2-px
+/// glint never shown: the background the halo gate measures a glow against.
+pub fn bloom_thin_hidden_scenario(base: &str) -> Scenario {
+    Scenario {
+        appear: vec![("emissive-2", u32::MAX), ("emissive-10", u32::MAX)],
+        ..bloom_thin_scenario(base, true)
+    }
+}
+
+/// `bloom-post@thinback` (review item 1): `@thinstill` with the floor under
+/// the sources sliding 0.1 m a frame (2 px a frame and more at 960x720),
+/// back and forth every 30 frames. The sources and the camera are still, so
+/// the image is `@thinstill`'s (the floor is one flat colour), but the
+/// vectors behind the thin sources are not zero: on a frame the jitter
+/// misses a source, the brightest pixel under a texel is the moving floor.
+pub fn bloom_thin_back_scenario(base: &str) -> Scenario {
+    Scenario {
+        swung: vec![("floor", Vec3::new(0.1, 0.0, 0.0), 30)],
+        ..bloom_thin_scenario(base, true)
+    }
+}
+
+/// `bloom-post@thinfirefly`: `@thinstill` with the two sources shown for
+/// frame 30 only: how long a one-frame flash stays in the glow.
+pub fn bloom_thin_firefly_scenario(base: &str) -> Scenario {
+    Scenario {
+        frames: 90,
+        phases: vec![("off", 0, 30), ("flash", 30, 31), ("off-again", 31, 90)],
+        appear: vec![("emissive-2", 30), ("emissive-10", 30)],
+        vanish: vec![("emissive-2", 31), ("emissive-10", 31)],
+        ..bloom_thin_scenario(base, true)
+    }
+}
+
+/// `bloom-post@pulse` (review item 3): the bloom scene as authored, camera
+/// held, with its brightest sphere's emissive 10 times higher from k40 to
+/// k70 (50 -> 500 -> 50 with `emissive-10`'s authored 10 and the `@thin`
+/// gain of 5): a bright source changing to another bright level.
+pub fn bloom_pulse_scenario(base: &str) -> Scenario {
+    Scenario {
+        scene: base.to_string(),
+        frames: 100,
+        phases: vec![("low", 0, 40), ("high", 40, 70), ("low-again", 70, 100)],
+        tracked: None,
+        hud_nodes: vec![],
+        appear: vec![],
+        displaced: vec![],
+        rescaled: vec![],
+        emissive_gain: vec![("emissive-10", 5.0)],
+        still_camera: true,
+        vanish: vec![],
+        moved: vec![],
+        swung: vec![],
+        emissive_steps: vec![("emissive-10", 40, 70, 10.0)],
+        yaw_per_frame: 0.0,
+        dof: None,
+    }
+}
+
+/// `<scene>@yaw` (review item 2): the scene's frame-0 camera turning in
+/// place 0.3 degrees a frame (about 5 px a frame at 960x720 and a 45 degree
+/// field of view). Sky pixels move across the screen with no vector in the
+/// velocity target. Use a scene with an HDR sky (`env-ibl`) and `&bloom=on`.
+pub fn yaw_scenario(base: &str) -> Scenario {
+    Scenario {
+        still_camera: true,
+        yaw_per_frame: 0.3f32.to_radians(),
+        ..scenario_for(base)
     }
 }
 
@@ -334,6 +422,9 @@ pub fn spin_scenario(base: &str) -> Scenario {
         still_camera: false,
         vanish: vec![],
         moved: vec![],
+        swung: vec![],
+        emissive_steps: vec![],
+        yaw_per_frame: 0.0,
         dof: None,
     }
 }
@@ -354,6 +445,9 @@ pub fn scenario_for(scene: &str) -> Scenario {
         still_camera: false,
         vanish: vec![],
         moved: vec![],
+        swung: vec![],
+        emissive_steps: vec![],
+        yaw_per_frame: 0.0,
         dof: None,
     };
     let s =
@@ -370,6 +464,9 @@ pub fn scenario_for(scene: &str) -> Scenario {
             still_camera: false,
             vanish: vec![],
             moved: vec![],
+            swung: vec![],
+            emissive_steps: vec![],
+            yaw_per_frame: 0.0,
             dof: None,
         };
     match scene {
@@ -510,6 +607,7 @@ pub fn drive(sc: &Scenario, k: u32, setup: &SceneSetup) -> FrameDrive {
     let mut teleports = Vec::new();
     let mut morphs = Vec::new();
     let t = time_at(k) as f32;
+    let frame = k;
     // A held camera (`…@thinstill`): every scripted pose as at frame 0.
     let k = if sc.still_camera { 0 } else { k };
 
@@ -688,6 +786,11 @@ pub fn drive(sc: &Scenario, k: u32, setup: &SceneSetup) -> FrameDrive {
             cam_world = w;
             cam_params = p;
         }
+    }
+    if sc.yaw_per_frame != 0.0 {
+        // `@yaw`: turn in place about the camera's own position.
+        let eye = cam_world.w_axis.truncate();
+        cam_world = orbit_world(cam_world, eye, sc.yaw_per_frame * frame as f32);
     }
     if let Some(dof) = sc.dof {
         let eye = cam_world.w_axis.truncate();
