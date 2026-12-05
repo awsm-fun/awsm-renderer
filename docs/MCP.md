@@ -356,9 +356,10 @@ heightmaps (`displace_from_texture { node, url, strength }`). See the
   `taa_disocclusion` is `depth` / `depth_and_motion` / `depth_motion_and_id`
   (the default): which tests drop a pixel's history; each level costs more
   than the one before, and a change while TAA is on rebuilds the TAA pass
-  (`wait_render_settled` after). `taa_bloom_source` is `current_frame` (the
-  default: this frame's HDR render, thin bright sources keep their glow) /
-  `resolved`. `taa_dof_order` is `before_resolve` (the default: depth of field
+  (`wait_render_settled` after). `taa_bloom_source` is `stabilized` (the
+  default: this frame's HDR render blended over time where the image holds
+  still; thin bright sources keep their glow and it does not shimmer) /
+  `current_frame` (the same without the blend) / `resolved`. `taa_dof_order` is `before_resolve` (the default: depth of field
   on this frame's HDR render, before the resolve) / `after_resolve` (on the
   resolved image); with DoF on a change recompiles the effects pass
   (`wait_render_settled` after). The other TAA settings and every tuning knob

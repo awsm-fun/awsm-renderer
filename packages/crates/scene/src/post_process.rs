@@ -117,9 +117,11 @@ pub struct TaaSettings {
     /// level costs more than the one before; changing it rebuilds the TAA
     /// pass and restarts history. Costs and the recommendation: docs/TAA.md.
     pub disocclusion: TaaDisocclusionSetting,
-    /// What bloom reads under TAA (`"current_frame"` | `"resolved"`): this
-    /// frame's HDR render keeps the glow of thin and small very bright
-    /// sources; the resolved image loses most of it. See docs/TAA.md.
+    /// What bloom reads under TAA (`"stabilized"` | `"current_frame"` |
+    /// `"resolved"`): this frame's HDR render keeps the glow of thin and
+    /// small very bright sources, and stabilised (the default) that glow
+    /// also holds still in a still image; the resolved image loses most of
+    /// it. See docs/TAA.md.
     pub bloom_source: TaaBloomSourceSetting,
     /// Where depth of field runs under TAA (`"before_resolve"` |
     /// `"after_resolve"`), while DoF is on: on this frame's HDR render before
@@ -193,24 +195,30 @@ impl TaaDofOrderSetting {
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum TaaBloomSourceSetting {
-    /// This frame's HDR render, as with no AA or MSAA: thin and small very
-    /// bright sources keep their glow (in a still image, the glow of a
-    /// source smaller than a pixel pulses slightly with the jitter). The
-    /// default.
+    /// This frame's HDR render, blended over time where the image holds
+    /// still: thin and small very bright sources keep their glow, and it
+    /// does not shimmer in a still image. The default.
     #[default]
+    Stabilized,
+    /// This frame's HDR render as it is, as with no AA or MSAA: the same
+    /// glow, but around a source thinner than a pixel it changes with every
+    /// jitter phase, which shows as shimmer in a still image.
     CurrentFrame,
-    /// The resolved image: a steady glow, but thin and small very bright
-    /// sources lose part of it.
+    /// The resolved image: thin and small very bright sources lose most of
+    /// their glow.
     Resolved,
 }
 
 impl TaaBloomSourceSetting {
-    /// Both sources.
-    pub const ALL: [TaaBloomSourceSetting; 2] = [Self::CurrentFrame, Self::Resolved];
+    /// Every source.
+    pub const ALL: [TaaBloomSourceSetting; 3] =
+        [Self::Stabilized, Self::CurrentFrame, Self::Resolved];
 
-    /// The schema / wire name (`"current_frame"`, `"resolved"`).
+    /// The schema / wire name (`"stabilized"`, `"current_frame"`,
+    /// `"resolved"`).
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Stabilized => "stabilized",
             Self::CurrentFrame => "current_frame",
             Self::Resolved => "resolved",
         }
@@ -796,7 +804,7 @@ gamma_moving = 0.6
     fn taa_bloom_source_and_dof_order_names_and_roundtrip() {
         for (src, order) in TaaBloomSourceSetting::ALL
             .into_iter()
-            .zip(TaaDofOrderSetting::ALL)
+            .zip(TaaDofOrderSetting::ALL.into_iter().cycle())
         {
             let authored = PostProcessConfig {
                 anti_aliasing: AntiAliasingConfig {
@@ -836,7 +844,7 @@ disocclusion = "depth"
         )
         .unwrap();
         let taa = older.anti_aliasing.taa.unwrap();
-        assert_eq!(taa.bloom_source, TaaBloomSourceSetting::CurrentFrame);
+        assert_eq!(taa.bloom_source, TaaBloomSourceSetting::Stabilized);
         assert_eq!(taa.dof_order, TaaDofOrderSetting::BeforeResolve);
         for bad in [
             "[anti_aliasing.taa]\nbloom_source = \"glow\"\n",

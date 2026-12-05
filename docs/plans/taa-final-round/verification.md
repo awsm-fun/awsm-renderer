@@ -284,6 +284,22 @@ ring of a source smaller than a pixel changes frame to frame by mean
 1.6-3.4, p99 8-14 at the jitter period, above the flicker gate's p99 of 4
 in that region (whole-frame flicker 0.086, p99 2: PASS). `docs/TAA.md` §6.
 
+Bloom, stabilised (`TaaBloomSource::Stabilized`, the default after 0.46.11):
+the prefilter of this frame's HDR render is blended with last frame's
+wherever the resolved image did not change. Not gated; measured against
+64-phase references of the same frames (`docs/TAA.md` §7.8). At 1536x864 the
+halo ring of the 1-px line / 2-px glint in a still image changes frame to
+frame by mean 0.19 p99 1 / 0.20 p99 1 (this frame alone: 1.49 p99 7 / 1.45
+p99 7), with 99.6% / 99.9% of the reference's halo; at 3024x1964 0.13 p99 1
+/ 0.09 p99 1 (0.77 p99 3 / 0.63 p99 4), 100.0% / 100.0%. Gates on the bloom
+scenes at 960x720, before → after: `flicker:bloom-post` 0.055 → 0.014,
+`flicker:bloom-post@thinstill` 0.086 p99 2 → 0.017 p99 1, `flicker:ssr-arena`
+0.526 p99 6 → 0.233 p99 4 (fails both times; the p99 bound is < 4),
+`converged:bloom-post` (k32, in a slow orbit) 0.113 → 0.120 against MSAA's
+0.111 (fails both times), held still 0.108 → 0.102. Captures with no AA,
+MSAA and SMAA, and with TAA on the five baseline scenes without bloom, are
+bit-identical to 0.46.11 (46/46; `bloom-post` with TAA differs by at most 4).
+
 Depth of field (round 4, `TaaDofOrder`): the harness's `<scene>@dof*`
 variants turn DoF on with a focus and aperture per scene (the CoC per node is
 logged). With DoF after the resolve (the previous behaviour) out-of-focus

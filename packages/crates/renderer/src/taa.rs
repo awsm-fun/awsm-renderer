@@ -34,8 +34,9 @@ pub struct TaaConfig {
     /// [`TaaDisocclusion`] and `docs/TAA.md` §3.5 for what each level fixes
     /// and costs.
     pub disocclusion: TaaDisocclusion,
-    /// What bloom reads under TAA: this frame's HDR render or the resolved
-    /// image. See [`TaaBloomSource`] and `docs/TAA.md` §1, §6.
+    /// What bloom reads under TAA: this frame's HDR render (blended over
+    /// time by default) or the resolved image. See [`TaaBloomSource`] and
+    /// `docs/TAA.md` §1, §6.
     pub bloom_source: TaaBloomSource,
     /// Where depth of field runs relative to the resolve, while DoF is on.
     /// See [`TaaDofOrder`] and `docs/TAA.md` §1, §6.
@@ -85,7 +86,8 @@ impl TaaDofOrder {
     }
 }
 
-/// What bloom's prefilter reads while TAA is on (`docs/TAA.md` §1, §6).
+/// What bloom's prefilter reads while TAA is on (`docs/TAA.md` §1, §3.14,
+/// §6).
 ///
 /// The resolve averages in the display's own space (G11), which compresses
 /// everything above white: a thin or small very bright source (a rim, a
@@ -93,25 +95,44 @@ impl TaaDofOrder {
 /// reconstruction or the history comes out near white whatever its HDR
 /// value (a 1-pixel feature at 50x white reconstructs to about 0.75), so
 /// bloom finds almost nothing to spread. A large bright area keeps its HDR
-/// (bright averages with bright).
+/// (bright averages with bright). So bloom reads the HDR render from before
+/// the resolve; that render is jittered, and a source thinner than a pixel
+/// is in it on some frames and not on others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum TaaBloomSource {
+    /// This frame's HDR render (`composite`, jittered, at render size),
+    /// prefiltered and then blended over time: with last frame's result,
+    /// fetched along the motion vector, wherever the resolved image says
+    /// nothing changed. The default. Thin and small very bright sources
+    /// keep their whole glow (the average over the jitter is the
+    /// reference's) and the glow holds still in a still image. The blend
+    /// fades out between 0.15 and 0.75 pixels of motion a frame and is
+    /// dropped where the resolved image changed (a light switching on or
+    /// off, something moving away), so in motion this is `CurrentFrame`.
+    /// Costs two half-size `rgba16float` textures and about 0.05 ms at
+    /// 1536x864, 0.25 ms at 3024x1964 (M1 Max); nothing while bloom or TAA
+    /// is off or another source is selected. HUD and depth of field as
+    /// `CurrentFrame`.
+    #[default]
+    Stabilized,
     /// This frame's HDR render (`composite`, jittered, at render size), as
     /// with no AA or MSAA: bloom keeps the full energy of small bright
     /// sources, and averaged over the jitter its halo is the reference's.
-    /// The default. In a still image the halo of a source smaller than a
-    /// pixel pulses with the 8-frame jitter cycle (a few percent of the
-    /// halo; `docs/TAA.md` §6). A transparent-pipeline HUD, drawn after the
+    /// In a still image the halo of a source thinner than a pixel changes
+    /// with every jitter phase, which shows as shimmer around thin bright
+    /// lines (`docs/TAA.md` §6). A transparent-pipeline HUD, drawn after the
     /// resolve, is not in this image and does not bloom (it does with no AA,
     /// MSAA and `Resolved`); opaque-path HUD meshes do. With depth of field
     /// before the resolve (`TaaDofOrder::BeforeResolve`) this is the image
     /// before DoF, the no-AA order (bloom is added over the blur).
-    #[default]
     CurrentFrame,
-    /// The resolved image (`taa_out`): a steady halo, but thin or small very
-    /// bright sources lose 12-25% of it (more for thinner ones). With
-    /// `TaaDofOrder::BeforeResolve` it is also blurred by depth of field, so
-    /// defocused sources bloom less than with no AA.
+    /// The resolved image (`taa_out`). Thin or small very bright sources
+    /// lose most of their glow (a 1-pixel line at 50x white keeps a sixth of
+    /// its halo, a 2-pixel glint three quarters; half of both at twice the
+    /// resolution), and what is left is not steadier than `Stabilized`.
+    /// With `TaaDofOrder::BeforeResolve` it is also blurred by depth of
+    /// field, so defocused sources bloom less than with no AA. For a
+    /// transparent-pipeline HUD that must bloom.
     Resolved,
 }
 
@@ -121,6 +142,7 @@ impl TaaBloomSource {
         match self {
             Self::CurrentFrame => "current_frame",
             Self::Resolved => "resolved",
+            Self::Stabilized => "stabilized",
         }
     }
 }

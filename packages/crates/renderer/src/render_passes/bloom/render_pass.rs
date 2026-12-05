@@ -26,14 +26,18 @@ use crate::{
     error::Result,
     render::RenderContext,
     render_passes::{
-        bloom::{bind_group::BloomBindGroups, pipeline::BloomPipelines, texture::BloomTexture},
+        bloom::{
+            bind_group::BloomBindGroups, pipeline::BloomPipelines, stabilize::BloomStabilize,
+            texture::BloomTexture,
+        },
         RenderPassInitContext,
     },
 };
 
-/// `BloomParams` — 16-byte uniform: `threshold`, `knee`, `intensity`,
-/// `scatter` (4×f32). Seeded with sane defaults so bloom renders before any
-/// config is wired.
+/// `BloomParams` — 32-byte uniform: `threshold`, `knee`, `intensity`,
+/// `scatter`, then `history_weight` (read only by the stabilised prefilter,
+/// `stabilize.rs`; the other shaders declare the first four) and padding.
+/// Seeded with sane defaults so bloom renders before any config is wired.
 pub struct BloomParams {
     pub gpu_buffer: web_sys::GpuBuffer,
     raw_data: [u8; Self::BYTE_SIZE],
@@ -41,7 +45,7 @@ pub struct BloomParams {
 }
 
 impl BloomParams {
-    pub const BYTE_SIZE: usize = 16;
+    pub const BYTE_SIZE: usize = 32;
 
     pub fn new(gpu: &AwsmRendererWebGpu) -> Result<Self> {
         let gpu_buffer = gpu.create_buffer(
@@ -59,21 +63,30 @@ impl BloomParams {
             uploader: MappedUploader::new("BloomParams"),
         };
         // Seed with defaults so the pass renders sanely before config is wired.
-        params.pack(1.0, 0.5, 1.0, 1.0);
+        params.pack(1.0, 0.5, 1.0, 1.0, 0.0);
         Ok(params)
     }
 
-    fn pack(&mut self, threshold: f32, knee: f32, intensity: f32, scatter: f32) {
+    fn pack(
+        &mut self,
+        threshold: f32,
+        knee: f32,
+        intensity: f32,
+        scatter: f32,
+        history_weight: f32,
+    ) {
         self.raw_data[0..4].copy_from_slice(&threshold.to_ne_bytes());
         self.raw_data[4..8].copy_from_slice(&knee.to_ne_bytes());
         self.raw_data[8..12].copy_from_slice(&intensity.to_ne_bytes());
         self.raw_data[12..16].copy_from_slice(&scatter.to_ne_bytes());
+        self.raw_data[16..20].copy_from_slice(&history_weight.to_ne_bytes());
     }
 
     /// Packs + uploads the params via the mapped-ring path. Skips the GPU
     /// write entirely when the packed bytes are unchanged — these values
-    /// only move on user edits, and an every-frame 16-byte upload while
-    /// bloom is merely ENABLED is pure idle work (house standard).
+    /// only move on user edits (and `history_weight` on a reset frame), and
+    /// an every-frame upload while bloom is merely ENABLED is pure idle work
+    /// (house standard).
     pub fn write(
         &mut self,
         gpu: &AwsmRendererWebGpu,
@@ -81,9 +94,10 @@ impl BloomParams {
         knee: f32,
         intensity: f32,
         scatter: f32,
+        history_weight: f32,
     ) -> Result<()> {
         let prev = self.raw_data;
-        self.pack(threshold, knee, intensity, scatter);
+        self.pack(threshold, knee, intensity, scatter, history_weight);
         if self.raw_data == prev {
             return Ok(());
         }
@@ -106,6 +120,11 @@ pub struct BloomRenderPass {
     pub texture: BloomTexture,
     /// Live `BloomParams` uniform (threshold / knee / intensity / scatter).
     pub params: BloomParams,
+    /// The prefilter blended over time: only while TAA is on with
+    /// `TaaBloomSource::Stabilized` (built here or by
+    /// `AwsmRenderer::sync_bloom_stabilize`). `None` otherwise: no shader,
+    /// no texture, and the plain prefilter dispatches.
+    pub stabilize: Option<BloomStabilize>,
 }
 
 impl BloomRenderPass {
@@ -116,11 +135,17 @@ impl BloomRenderPass {
         // the live viewport before the first dispatch.
         let texture = BloomTexture::new(ctx.gpu, 1, 1)?;
         let params = BloomParams::new(ctx.gpu)?;
+        let stabilize = if wants_stabilize(ctx.anti_aliasing) {
+            Some(BloomStabilize::new(ctx.gpu).await?)
+        } else {
+            None
+        };
         Ok(Self {
             bind_groups,
             pipelines,
             texture,
             params,
+            stabilize,
         })
     }
 
@@ -144,9 +169,14 @@ impl BloomRenderPass {
         // the round-trip is exact.
         let expected_base_w = crate::size::half_extent(view_width);
         let expected_base_h = crate::size::half_extent(view_height);
+        // The stabilised prefilter's history is mip 0's size.
+        let history_new = match self.stabilize.as_mut() {
+            Some(stabilize) => stabilize.ensure_size(gpu, (expected_base_w, expected_base_h))?,
+            None => false,
+        };
         if self.texture.base_width == expected_base_w && self.texture.base_height == expected_base_h
         {
-            return Ok(false);
+            return Ok(history_new);
         }
         // Explicitly release the old pyramid pair (two RGBA16F half-res mip
         // chains) — matching render_textures' destroy discipline instead of
@@ -178,9 +208,19 @@ impl BloomRenderPass {
                 .into(),
         ));
 
-        // Prefilter — composite → pyramid mip 0 (half-res).
-        compute_pass.set_pipeline(ctx.pipelines.compute.get(self.pipelines.prefilter)?);
-        compute_pass.set_bind_group(0, self.bind_groups.prefilter()?, None)?;
+        // Prefilter — composite → pyramid mip 0 (half-res). Blended with
+        // last frame's while the stabilised variant is on and bound.
+        let stabilized = self.stabilize.as_ref().and_then(|s| s.active());
+        match stabilized {
+            Some((pipeline, bind_group)) => {
+                compute_pass.set_pipeline(pipeline);
+                compute_pass.set_bind_group(0, bind_group, None)?;
+            }
+            None => {
+                compute_pass.set_pipeline(ctx.pipelines.compute.get(self.pipelines.prefilter)?);
+                compute_pass.set_bind_group(0, self.bind_groups.prefilter()?, None)?;
+            }
+        }
         let (mip0_w, mip0_h) = self.texture.mip_dims(0);
         compute_pass.dispatch_workgroups(mip0_w.div_ceil(8), Some(mip0_h.div_ceil(8)), Some(1));
 
@@ -212,6 +252,49 @@ impl BloomRenderPass {
         compute_pass.dispatch_workgroups(full_w.div_ceil(8), Some(full_h.div_ceil(8)), Some(1));
 
         compute_pass.end();
+        if stabilized.is_some() {
+            if let Some(stabilize) = self.stabilize.as_ref() {
+                stabilize.dispatched();
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Bloom's prefilter is blended over time under this AA configuration.
+pub(crate) fn wants_stabilize(anti_aliasing: &crate::anti_alias::AntiAliasing) -> bool {
+    anti_aliasing
+        .taa
+        .as_ref()
+        .is_some_and(|taa| taa.bloom_source == crate::taa::TaaBloomSource::Stabilized)
+}
+
+impl crate::AwsmRenderer {
+    /// Build the stabilised prefilter when bloom's pass exists and TAA is on
+    /// with `TaaBloomSource::Stabilized`, and drop it otherwise. Called by
+    /// `set_anti_aliasing`; a bloom pass built later builds its own
+    /// (`BloomRenderPass::new`). Either change moves the prefilter between
+    /// two bind groups, so the view-dependent groups are rebuilt.
+    pub(crate) async fn sync_bloom_stabilize(&mut self) -> Result<()> {
+        let want = wants_stabilize(&self.anti_aliasing);
+        let Some(bloom) = self.render_passes.bloom.as_mut() else {
+            return Ok(());
+        };
+        match (want, bloom.stabilize.is_some()) {
+            (true, false) => {
+                bloom.stabilize = Some(BloomStabilize::new(&self.gpu).await?);
+                self.bind_groups
+                    .mark_create(crate::bind_groups::BindGroupCreate::TextureViewRecreate);
+            }
+            (false, true) => {
+                if let Some(stabilize) = bloom.stabilize.take() {
+                    stabilize.destroy();
+                }
+                self.bind_groups
+                    .mark_create(crate::bind_groups::BindGroupCreate::TextureViewRecreate);
+            }
+            _ => {}
+        }
         Ok(())
     }
 }

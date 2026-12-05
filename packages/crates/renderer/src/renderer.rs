@@ -921,6 +921,9 @@ impl AwsmRenderer {
         if failed.bloom {
             if let Some(bloom) = self.render_passes.bloom.take() {
                 bloom.texture.destroy();
+                if let Some(stabilize) = bloom.stabilize {
+                    stabilize.destroy();
+                }
             }
         }
         if failed.volumetrics {

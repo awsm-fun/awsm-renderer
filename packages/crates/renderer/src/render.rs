@@ -806,12 +806,26 @@ impl AwsmRenderer {
                     self.bind_groups
                         .mark_create(BindGroupCreate::TextureViewRecreate);
                 }
+                // The stabilised prefilter (`TaaBloomSource::Stabilized`)
+                // keeps no history on a frame whose TAA resolve resets.
+                let history_weight = match bloom.stabilize.as_ref() {
+                    Some(stabilize) => stabilize.history_weight(
+                        self.taa.reset_pending
+                            || self
+                                .render_passes
+                                .taa
+                                .as_ref()
+                                .is_none_or(|taa| taa.history_fresh()),
+                    ),
+                    None => 0.0,
+                };
                 bloom.params.write(
                     &self.gpu,
                     self.post_processing.bloom_threshold,
                     self.post_processing.bloom_knee,
                     self.post_processing.bloom_intensity,
                     self.post_processing.bloom_scatter,
+                    history_weight,
                 )?;
             }
         }

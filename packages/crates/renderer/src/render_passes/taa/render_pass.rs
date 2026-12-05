@@ -420,6 +420,12 @@ impl TaaRenderPass {
 
     /// Whether the history is allocated for `post_size` (see
     /// [`TaaTextures::history_matches`]).
+    /// The history holds nothing yet: the next resolve resets (and so does
+    /// bloom's stabilised prefilter).
+    pub(crate) fn history_fresh(&self) -> bool {
+        self.bookkeeping.history_fresh()
+    }
+
     pub fn history_matches(&self, post_size: (u32, u32)) -> bool {
         self.textures.history_matches(post_size)
     }

@@ -43,7 +43,11 @@ Read in this order:
 
 ### Must do
 
-1. **Stabilise bloom in still images** (findings §3.1).
+1. **Stabilise bloom in still images** (findings §3.1). **Done** on the
+   harness (`TaaBloomSource::Stabilized`, the default; `docs/TAA.md` §3.14,
+   §7.8: halo-ring p99 7 → 1 on `bloom-post@thinstill`, energy 99.6-100%,
+   nothing left behind a source at 8 px a frame). Still open: the frozen
+   Dreidel title menorah and the look in the game. What was asked:
    - Build the temporal blend of bloom's input, reprojected with TAA's motion
      vectors, as a third `TaaBloomSource` (or replace `CurrentFrame` if it is
      strictly better).

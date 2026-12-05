@@ -1735,12 +1735,13 @@ fn anti_aliasing_section() -> Dom {
                 ),
                 (
                     "TAA bloom source",
-                    "What bloom reads under TAA. This frame (HDR, the default): this frame's \
-                     render before the resolve, as with no AA or MSAA, so thin and small very \
-                     bright sources keep their glow (in a still image the glow around a source \
-                     smaller than a pixel pulses slightly with the jitter). Resolved image: a \
-                     steady glow, but such sources lose part of it. A HUD drawn with a \
-                     transparent material does not bloom with This frame. Live.",
+                    "What bloom reads under TAA. Stabilized (the default): this frame's HDR \
+                     render before the resolve, blended over time where the image holds still, \
+                     so thin and small very bright sources keep their glow and it does not \
+                     shimmer. This frame (HDR): the same without the blend; the glow around a \
+                     source thinner than a pixel changes every frame of a still image. Resolved \
+                     image: such sources lose most of their glow. A HUD drawn with a \
+                     transparent material blooms only with Resolved image. Live.",
                 ),
                 (
                     "TAA depth of field",
@@ -1826,6 +1827,7 @@ fn anti_aliasing_section() -> Dom {
             select(
                 bloom_source,
                 vec![
+                    ("stabilized".to_string(), "Stabilized (HDR)".to_string()),
                     ("current_frame".to_string(), "This frame (HDR)".to_string()),
                     ("resolved".to_string(), "Resolved image".to_string()),
                 ],

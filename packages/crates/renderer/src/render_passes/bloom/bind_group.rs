@@ -26,6 +26,7 @@ use crate::bind_group_layout::{
 };
 use crate::bind_groups::{AwsmBindGroupError, BindGroupRecreateContext};
 use crate::error::Result;
+use crate::render_passes::bloom::stabilize::{BloomStabilize, BloomStabilizeInputs};
 use crate::render_passes::bloom::texture::BloomTexture;
 use crate::render_passes::RenderPassInitContext;
 
@@ -125,15 +126,31 @@ impl BloomBindGroups {
     /// `TaaConfig::bloom_source` is `Resolved`: bloom then prefilters it
     /// (post size) instead of `composite` (this frame's HDR render, render
     /// size; the prefilter samples by UV, so either size works).
+    ///
+    /// `stabilize` is the stabilised prefilter while it exists
+    /// (`TaaBloomSource::Stabilized`), with TAA's views when they are there:
+    /// its two groups are rebuilt against the same pyramid.
     pub fn recreate(
         &mut self,
         ctx: &BindGroupRecreateContext<'_>,
         tex: &BloomTexture,
         params_buffer: &web_sys::GpuBuffer,
         taa_out: Option<&web_sys::GpuTextureView>,
+        stabilize: Option<(&mut BloomStabilize, Option<BloomStabilizeInputs<'_>>)>,
     ) -> Result<()> {
         let source = taa_out.unwrap_or(&ctx.render_texture_views.composite);
         let layout = ctx.bind_group_layouts.get(self.layout_key)?;
+
+        if let Some((stabilize, inputs)) = stabilize {
+            stabilize.recreate(
+                ctx.gpu,
+                &self.sampler,
+                params_buffer,
+                &ctx.render_texture_views.composite,
+                &tex.views_per_mip[0],
+                inputs,
+            );
+        }
 
         // Prefilter — composite (full-res) → pyramid mip 0.
         {

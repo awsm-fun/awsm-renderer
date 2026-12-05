@@ -1062,6 +1062,9 @@ pub fn taa_settings_to_renderer(
             }
         },
         bloom_source: match taa.bloom_source {
+            awsm_renderer_scene::post_process::TaaBloomSourceSetting::Stabilized => {
+                awsm_renderer::taa::TaaBloomSource::Stabilized
+            }
             awsm_renderer_scene::post_process::TaaBloomSourceSetting::CurrentFrame => {
                 awsm_renderer::taa::TaaBloomSource::CurrentFrame
             }
@@ -5373,7 +5376,9 @@ mod anti_aliasing_tests {
     fn every_bloom_source_passes_through_and_defaults_agree() {
         use awsm_renderer::taa::TaaBloomSource;
         use awsm_renderer_scene::post_process::TaaBloomSourceSetting as S;
+        assert_eq!(S::ALL.len(), 3, "a new source needs its pair below");
         for (authored, expected) in [
+            (S::Stabilized, TaaBloomSource::Stabilized),
             (S::CurrentFrame, TaaBloomSource::CurrentFrame),
             (S::Resolved, TaaBloomSource::Resolved),
         ] {

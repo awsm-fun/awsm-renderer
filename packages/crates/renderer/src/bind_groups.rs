@@ -926,12 +926,25 @@ impl BindGroups {
                         .as_ref()
                         .filter(|_| resolved)
                         .map(|t| t.final_view().clone());
+                    // `Stabilized`: the prefilter also reads TAA's motion
+                    // vectors and the resolve's output (as a guide).
+                    let stabilize_views = render_passes
+                        .taa
+                        .as_ref()
+                        .filter(|_| {
+                            crate::render_passes::bloom::render_pass::wants_stabilize(
+                                ctx.anti_aliasing,
+                            )
+                        })
+                        .map(|t| t.final_view().clone())
+                        .zip(ctx.render_texture_views.velocity.clone());
                     if let Some(bloom) = render_passes.bloom.as_mut() {
                         // Split-borrow: bind_groups (mut) vs texture/params (shared).
                         let crate::render_passes::bloom::render_pass::BloomRenderPass {
                             bind_groups,
                             texture,
                             params,
+                            stabilize,
                             ..
                         } = bloom;
                         bind_groups.recreate(
@@ -939,6 +952,17 @@ impl BindGroups {
                             texture,
                             &params.gpu_buffer,
                             taa_out.as_ref(),
+                            stabilize.as_mut().map(|s| {
+                                (
+                                    s,
+                                    stabilize_views.as_ref().map(|(resolved, velocity)| {
+                                        crate::render_passes::bloom::stabilize::BloomStabilizeInputs {
+                                            velocity,
+                                            resolved,
+                                        }
+                                    }),
+                                )
+                            }),
                         )?;
                     }
                 }

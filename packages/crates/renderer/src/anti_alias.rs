@@ -349,10 +349,12 @@ impl AwsmRenderer {
                     .mark_create(crate::bind_groups::BindGroupCreate::TextureViewRecreate);
             }
             // Bloom's source moves between `composite` and `taa_out`: its
-            // prefilter bind group only.
+            // prefilter bind group only. `Stabilized` builds / drops the
+            // stabilised prefilter.
             if bloom_source_changed {
                 self.bind_groups
                     .mark_create(crate::bind_groups::BindGroupCreate::TextureViewRecreate);
+                self.sync_bloom_stabilize().await?;
             }
             // Sharpening on <-> off builds / drops the RCAS pass (its own
             // pipeline only; the frame's pipelines are untouched).
@@ -437,6 +439,9 @@ impl AwsmRenderer {
         // The fallback's deforming-mesh velocity overlay (03 §2.4, built only
         // while TAA runs on the prep-pass fallback).
         self.sync_taa_overlay_pass().await?;
+        // Bloom's stabilised prefilter (`TaaBloomSource::Stabilized`): only
+        // while TAA is on with that source.
+        self.sync_bloom_stabilize().await?;
 
         // MSAA off → on transition: allocate `material_edge_buffers`
         // + `material_edge_layout_uniform` if they're not already

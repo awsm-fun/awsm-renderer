@@ -905,7 +905,8 @@ pub enum EditorCommand {
         /// | `depth_motion_and_id`). Structural while TAA is on.
         #[serde(default)]
         taa_disocclusion: Option<crate::TaaDisocclusionSetting>,
-        /// What bloom reads under TAA (`current_frame` | `resolved`). Live.
+        /// What bloom reads under TAA (`stabilized` | `current_frame` |
+        /// `resolved`). Live.
         #[serde(default)]
         taa_bloom_source: Option<crate::TaaBloomSourceSetting>,
         /// Where depth of field runs under TAA (`after_resolve` |

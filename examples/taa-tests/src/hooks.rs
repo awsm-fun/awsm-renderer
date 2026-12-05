@@ -22,6 +22,13 @@ thread_local! {
     /// Force the prep-reconstruction (fallback) velocity path on every TAA
     /// session opened while set (as `?fallback` does for the whole page).
     static FALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Bloom's source for every TAA session opened while set (`frame-cost`'s
+    /// `taa-cur` / `taa-res` / `taa-stab` variants); `?bloomsrc=` otherwise.
+    static BLOOM_SRC: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn set_bloom_source(name: Option<&'static str>) {
+    BLOOM_SRC.with(|c| c.set(name));
 }
 
 pub fn set_fallback(on: bool) {
@@ -164,14 +171,19 @@ pub fn taa_native() -> awsm_renderer::anti_alias::AntiAliasing {
             _ => TaaDisocclusion::DepthMotionAndId,
         };
     }
-    // `?bloomsrc=current|resolved`: what bloom reads under TAA (default: the
+    // `?bloomsrc=current|resolved|stabilized`: what bloom reads under TAA (default: the
     // renderer's).
     #[cfg(feature = "taa-disocclusion")]
-    if let Some(src) = crate::url_value("bloomsrc") {
+    if let Some(src) = BLOOM_SRC
+        .with(|c| c.get())
+        .map(str::to_string)
+        .or_else(|| crate::url_value("bloomsrc"))
+    {
         use awsm_renderer::taa::TaaBloomSource;
         cfg.bloom_source = match src.as_str() {
             "current" => TaaBloomSource::CurrentFrame,
-            _ => TaaBloomSource::Resolved,
+            "resolved" => TaaBloomSource::Resolved,
+            _ => TaaBloomSource::Stabilized,
         };
     }
     // `?doforder=after|before`: where DoF runs under TAA (default: the

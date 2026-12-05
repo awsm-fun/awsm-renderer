@@ -440,6 +440,9 @@ struct CostCfg {
     scale: f32,
     sharpen: f32,
     fallback: bool,
+    /// Bloom's source under TAA (`taa-cur` / `taa-res` / `taa-stab`); `None`
+    /// is the page's (`?bloomsrc=`, else the renderer's default).
+    bloom: Option<&'static str>,
 }
 
 impl CostCfg {
@@ -455,6 +458,9 @@ impl CostCfg {
             if self.fallback {
                 l.push_str("+fallback");
             }
+            if let Some(b) = self.bloom {
+                l.push_str(&format!("+bloom-{b}"));
+            }
             if self.repeat > 1 {
                 l.push_str(&format!("x{}", self.repeat));
             }
@@ -463,29 +469,34 @@ impl CostCfg {
     }
 }
 
+/// `taa-cur` / `taa-res` / `taa-stab` are native TAA with bloom's source
+/// forced (`TaaBloomSource`), to compare the three within one page load.
 /// `?variants=none,msaa,smaa,taa,taa@0.67,taa@0.5,taa@0.67s0.25,taa-fb`
 /// (default: the `?aa=` list): AA variants. `taa` (native, sharpen 0) is
 /// also measured at every `?repeat=` count (resolve by slope).
-fn cost_variants(p: &Params) -> Vec<(Aa, f32, f32, bool)> {
+fn cost_variants(p: &Params) -> Vec<(Aa, f32, f32, bool, Option<&'static str>)> {
     let Some(v) = crate::url_value("variants") else {
-        return p.aas.iter().map(|a| (*a, 1.0, 0.0, false)).collect();
+        return p.aas.iter().map(|a| (*a, 1.0, 0.0, false, None)).collect();
     };
     v.split(',')
         .filter_map(|t| {
             let t = t.trim();
             match t {
-                "none" => Some((Aa::None, 1.0, 0.0, false)),
-                "msaa" => Some((Aa::Msaa, 1.0, 0.0, false)),
-                "smaa" => Some((Aa::Smaa, 1.0, 0.0, false)),
-                "taa" => Some((Aa::Taa, 1.0, 0.0, false)),
-                "taa-fb" => Some((Aa::Taa, 1.0, 0.0, true)),
+                "none" => Some((Aa::None, 1.0, 0.0, false, None)),
+                "msaa" => Some((Aa::Msaa, 1.0, 0.0, false, None)),
+                "smaa" => Some((Aa::Smaa, 1.0, 0.0, false, None)),
+                "taa" => Some((Aa::Taa, 1.0, 0.0, false, None)),
+                "taa-fb" => Some((Aa::Taa, 1.0, 0.0, true, None)),
+                "taa-cur" => Some((Aa::Taa, 1.0, 0.0, false, Some("current"))),
+                "taa-res" => Some((Aa::Taa, 1.0, 0.0, false, Some("resolved"))),
+                "taa-stab" => Some((Aa::Taa, 1.0, 0.0, false, Some("stabilized"))),
                 _ => {
                     let rest = t.strip_prefix("taa@")?;
                     let (sc, sh) = match rest.split_once('s') {
                         Some((a, b)) => (a.parse().ok()?, b.parse().ok()?),
                         None => (rest.parse().ok()?, 0.0),
                     };
-                    Some((Aa::Taa, sc, sh, false))
+                    Some((Aa::Taa, sc, sh, false, None))
                 }
             }
         })
@@ -501,10 +512,10 @@ pub async fn frame_cost(p: &Params, r: &mut Report) {
     let variants = cost_variants(p);
     let mut configs: Vec<CostCfg> = Vec::new();
     for scene in &p.scenes {
-        for (aa, scale, sharpen, fallback) in &variants {
+        for (aa, scale, sharpen, fallback, bloom) in &variants {
             // The resolve by repetition at any render scale (its cost is
             // per OUTPUT pixel, but what it reads is render-size).
-            let plain = *aa == Aa::Taa && *sharpen == 0.0 && !fallback;
+            let plain = *aa == Aa::Taa && *sharpen == 0.0 && !fallback && bloom.is_none();
             let reps: Vec<u32> = if plain { p.repeats.clone() } else { vec![1] };
             for n in reps {
                 configs.push(CostCfg {
@@ -514,6 +525,7 @@ pub async fn frame_cost(p: &Params, r: &mut Report) {
                     scale: *scale,
                     sharpen: *sharpen,
                     fallback: *fallback,
+                    bloom: *bloom,
                 });
             }
         }
@@ -525,6 +537,7 @@ pub async fn frame_cost(p: &Params, r: &mut Report) {
         scale: 1.0,
         sharpen: 0.0,
         fallback: false,
+        bloom: None,
     };
     let (w, h) = p.size;
     let mut results: Vec<Vec<f64>> = vec![Vec::new(); configs.len()];
@@ -624,6 +637,7 @@ pub async fn frame_cost(p: &Params, r: &mut Report) {
         for pn in [
             "Taa",
             "TaaRcas",
+            "Bloom",
             "Material Transparent",
             "Geometry",
             "Smaa",
@@ -744,6 +758,7 @@ async fn frame_cost_cfg(p: &Params, c: &CostCfg) -> Result<(f64, Vec<(String, f6
         crate::hooks::set_scale(c.scale);
         crate::hooks::set_sharpen(c.sharpen);
         crate::hooks::set_fallback(c.fallback);
+        crate::hooks::set_bloom_source(c.bloom);
     }
     #[cfg(not(feature = "taa-hooks"))]
     if c.aa == Aa::Taa {
@@ -754,6 +769,7 @@ async fn frame_cost_cfg(p: &Params, c: &CostCfg) -> Result<(f64, Vec<(String, f6
     {
         crate::hooks::set_fallback(false);
         crate::hooks::set_sharpen(0.0);
+        crate::hooks::set_bloom_source(None);
     }
     res
 }

@@ -139,6 +139,11 @@ pub struct Scenario {
     pub emissive_gain: Vec<(&'static str, f32)>,
     /// The camera holds frame 0's pose (`…@thinstill`).
     pub still_camera: bool,
+    /// Nodes hidden again from the given frame on (`bloom-post@thinflash`).
+    pub vanish: Vec<(&'static str, u32)>,
+    /// Nodes moved by this offset per frame from the given frame on, on top
+    /// of their scripted or rescaled place (`bloom-post@thinfast`).
+    pub moved: Vec<(&'static str, u32, Vec3)>,
     /// Depth of field on, with this focus and aperture (`…@dof*`, round 4,
     /// `TaaDofOrder`).
     pub dof: Option<DofSetup>,
@@ -195,6 +200,8 @@ pub fn popin_scenario(base: &str) -> Scenario {
         rescaled: vec![],
         emissive_gain: vec![],
         still_camera: false,
+        vanish: vec![],
+        moved: vec![],
         dof: None,
     }
 }
@@ -260,7 +267,40 @@ pub fn bloom_thin_scenario(base: &str, still: bool) -> Scenario {
         ],
         emissive_gain: vec![("emissive-2", 25.0), ("emissive-10", 5.0)],
         still_camera: still,
+        vanish: vec![],
+        moved: vec![],
         dof: None,
+    }
+}
+
+/// `bloom-post@thinfast` (`TaaBloomSource::Stabilized`): `@thinstill` with
+/// the thin line and the 2-px glint moving from k30, the line across its
+/// length and the glint along the floor: does the glow follow its source,
+/// does any stay behind, and is any lost. `speed` scales both (`?thinspeed=`,
+/// default 1): at 1 the glint moves 8 px a frame and the line 6 at
+/// 1536x864.
+pub fn bloom_thin_fast_scenario(base: &str, speed: f32) -> Scenario {
+    Scenario {
+        frames: 90,
+        phases: vec![("still", 0, 30), ("fast", 30, 90)],
+        moved: vec![
+            ("emissive-2", 30, Vec3::new(0.0, 0.0, 0.2) * speed),
+            ("emissive-10", 30, Vec3::new(-0.32, 0.0, 0.0) * speed),
+        ],
+        ..bloom_thin_scenario(base, true)
+    }
+}
+
+/// `bloom-post@thinflash` (`TaaBloomSource::Stabilized`): `@thinstill` with
+/// the thin line and the 2-px glint hidden until k30, shown, and hidden again
+/// from k60: how fast the glow appears and goes.
+pub fn bloom_thin_flash_scenario(base: &str) -> Scenario {
+    Scenario {
+        frames: 90,
+        phases: vec![("off", 0, 30), ("on", 30, 60), ("off-again", 60, 90)],
+        appear: vec![("emissive-2", 30), ("emissive-10", 30)],
+        vanish: vec![("emissive-2", 60), ("emissive-10", 60)],
+        ..bloom_thin_scenario(base, true)
     }
 }
 
@@ -292,6 +332,8 @@ pub fn spin_scenario(base: &str) -> Scenario {
         rescaled: vec![],
         emissive_gain: vec![],
         still_camera: false,
+        vanish: vec![],
+        moved: vec![],
         dof: None,
     }
 }
@@ -310,6 +352,8 @@ pub fn scenario_for(scene: &str) -> Scenario {
         rescaled: vec![],
         emissive_gain: vec![],
         still_camera: false,
+        vanish: vec![],
+        moved: vec![],
         dof: None,
     };
     let s =
@@ -324,6 +368,8 @@ pub fn scenario_for(scene: &str) -> Scenario {
             rescaled: vec![],
             emissive_gain: vec![],
             still_camera: false,
+            vanish: vec![],
+            moved: vec![],
             dof: None,
         };
     match scene {

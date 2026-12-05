@@ -308,6 +308,13 @@ impl Session {
             scenario::popjump_scenario(&base_scene)
         } else if variant_scene.ends_with("@spin") {
             scenario::spin_scenario(&base_scene)
+        } else if variant_scene.ends_with("@thinfast") {
+            let speed = crate::url_value("thinspeed")
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(1.0);
+            scenario::bloom_thin_fast_scenario(&base_scene, speed)
+        } else if variant_scene.ends_with("@thinflash") {
+            scenario::bloom_thin_flash_scenario(&base_scene)
         } else if variant_scene.ends_with("@thin") || variant_scene.ends_with("@thinstill") {
             scenario::bloom_thin_scenario(&base_scene, variant_scene.ends_with("@thinstill"))
         } else {
@@ -522,8 +529,13 @@ impl Session {
                 .handles
                 .get(*name)
                 .ok_or_else(|| anyhow!("scenario pop-in node `{name}` not in scene"))?;
+            let gone = self
+                .scenario
+                .vanish
+                .iter()
+                .any(|(n, from)| n == name && k >= *from);
             for mesh in &h.meshes {
-                let hidden = k < *at;
+                let hidden = k < *at || gone;
                 if r.meshes.get(*mesh).is_ok_and(|m| m.hidden != hidden) {
                     r.set_mesh_hidden(*mesh, hidden)
                         .map_err(|e| anyhow!("set_mesh_hidden {name}: {e}"))?;
@@ -546,10 +558,19 @@ impl Session {
                 .get(*name)
                 .ok_or_else(|| anyhow!("scenario rescaled node `{name}` not in scene"))?;
             let base = self.setup.base(name);
+            // `@thinfast`: moving from its frame on.
+            let offset = self
+                .scenario
+                .moved
+                .iter()
+                .find(|(n, _, _)| n == name)
+                .map(|(_, from, per_frame)| *per_frame * k.saturating_sub(*from) as f32)
+                .unwrap_or(glam::Vec3::ZERO);
             r.transforms
                 .set_local(
                     h.transform,
                     awsm_renderer::transforms::Transform {
+                        translation: base.translation + offset,
                         scale: *scale,
                         ..base
                     },
