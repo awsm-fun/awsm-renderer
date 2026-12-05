@@ -116,17 +116,20 @@ pub struct TaaSettings {
     /// (`"depth"` | `"depth_and_motion"` | `"depth_motion_and_id"`). Each
     /// level costs more than the one before; changing it rebuilds the TAA
     /// pass and restarts history. Costs and the recommendation: docs/TAA.md.
+    #[serde(deserialize_with = "lenient_option")]
     pub disocclusion: TaaDisocclusionSetting,
     /// What bloom reads under TAA (`"stabilized"` | `"current_frame"` |
     /// `"resolved"`): this frame's HDR render keeps the glow of thin and
     /// small very bright sources, and stabilised (the default) that glow
     /// also holds still in a still image; the resolved image loses most of
     /// it. See docs/TAA.md.
+    #[serde(deserialize_with = "lenient_option")]
     pub bloom_source: TaaBloomSourceSetting,
     /// Where depth of field runs under TAA (`"before_resolve"` |
     /// `"after_resolve"`), while DoF is on: on this frame's HDR render before
     /// the resolve (the default: bright out-of-focus highlights keep their
     /// energy), or on the resolved image. See docs/TAA.md.
+    #[serde(deserialize_with = "lenient_option")]
     pub dof_order: TaaDofOrderSetting,
     /// Resolve tuning. Default = the shipped tuning.
     pub tuning: TaaTuningSettings,
@@ -186,6 +189,58 @@ impl TaaDofOrderSetting {
     }
 }
 
+/// An anti-aliasing option that has a schema / wire name.
+pub trait NamedOption: Sized + Default {
+    /// The option with that name, if this version knows it.
+    fn from_option_name(name: &str) -> Option<Self>;
+    /// What the option is, for the warning.
+    const WHAT: &'static str;
+}
+
+/// Deserialises a [`NamedOption`] field, and in a text format (`scene.toml`,
+/// JSON) takes a name this version does not know as the default, with a
+/// warning: a file written by a newer version that added an option still
+/// loads. Binary formats (the editor's bitcode project) hold a variant index
+/// and are read as derived.
+fn lenient_option<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: NamedOption + serde::Deserialize<'de>,
+{
+    if !deserializer.is_human_readable() {
+        return T::deserialize(deserializer);
+    }
+    let name = <String as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(T::from_option_name(&name).unwrap_or_else(|| {
+        tracing::warn!(
+            "scene: unknown {} \"{name}\" (written by a newer version?); using the default",
+            T::WHAT
+        );
+        T::default()
+    }))
+}
+
+impl NamedOption for TaaBloomSourceSetting {
+    fn from_option_name(name: &str) -> Option<Self> {
+        Self::from_name(name)
+    }
+    const WHAT: &'static str = "anti_aliasing.taa.bloom_source";
+}
+
+impl NamedOption for TaaDisocclusionSetting {
+    fn from_option_name(name: &str) -> Option<Self> {
+        Self::from_name(name)
+    }
+    const WHAT: &'static str = "anti_aliasing.taa.disocclusion";
+}
+
+impl NamedOption for TaaDofOrderSetting {
+    fn from_option_name(name: &str) -> Option<Self> {
+        Self::from_name(name)
+    }
+    const WHAT: &'static str = "anti_aliasing.taa.dof_order";
+}
+
 /// What bloom reads while TAA is on. Mirrors
 /// `awsm_renderer::taa::TaaBloomSource` (same default; a scene-loader test
 /// pins the two together). Live: no recompile, no history reset.
@@ -195,22 +250,26 @@ impl TaaDofOrderSetting {
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum TaaBloomSourceSetting {
+    // Variant ORDER is the editor project's binary format (bitcode writes a
+    // variant by its index): `CurrentFrame` is 0 and `Resolved` 1 in every
+    // project saved by 0.46. New variants go last.
+    /// This frame's HDR render as it is, as with no AA or MSAA: thin and
+    /// small very bright sources keep their glow, but around a source
+    /// thinner than a pixel it changes with every jitter phase, which shows
+    /// as shimmer in a still image.
+    CurrentFrame,
+    /// The resolved image: thin and small very bright sources lose most of
+    /// their glow.
+    Resolved,
     /// This frame's HDR render, blended over time where the image holds
     /// still: thin and small very bright sources keep their glow, and it
     /// does not shimmer in a still image. The default.
     #[default]
     Stabilized,
-    /// This frame's HDR render as it is, as with no AA or MSAA: the same
-    /// glow, but around a source thinner than a pixel it changes with every
-    /// jitter phase, which shows as shimmer in a still image.
-    CurrentFrame,
-    /// The resolved image: thin and small very bright sources lose most of
-    /// their glow.
-    Resolved,
 }
 
 impl TaaBloomSourceSetting {
-    /// Every source.
+    /// Every source, the default first.
     pub const ALL: [TaaBloomSourceSetting; 3] =
         [Self::Stabilized, Self::CurrentFrame, Self::Resolved];
 
@@ -846,11 +905,49 @@ disocclusion = "depth"
         let taa = older.anti_aliasing.taa.unwrap();
         assert_eq!(taa.bloom_source, TaaBloomSourceSetting::Stabilized);
         assert_eq!(taa.dof_order, TaaDofOrderSetting::BeforeResolve);
-        for bad in [
-            "[anti_aliasing.taa]\nbloom_source = \"glow\"\n",
-            "[anti_aliasing.taa]\ndof_order = \"never\"\n",
-        ] {
-            assert!(toml::from_str::<PostProcessConfig>(bad).is_err(), "{bad}");
+        // A name this version does not know (a file from a newer one) is
+        // the default, not an error; a value of the wrong type still is.
+        let newer: PostProcessConfig = toml::from_str(
+            "[anti_aliasing.taa]\nbloom_source = \"glow\"\ndof_order = \"never\"\ndisocclusion = \"plane\"\nsharpen = 0.5\n",
+        )
+        .unwrap();
+        let taa = newer.anti_aliasing.taa.unwrap();
+        assert_eq!(taa.bloom_source, TaaBloomSourceSetting::default());
+        assert_eq!(taa.dof_order, TaaDofOrderSetting::default());
+        assert_eq!(taa.disocclusion, TaaDisocclusionSetting::default());
+        assert_eq!(taa.sharpen, 0.5);
+        assert!(
+            toml::from_str::<PostProcessConfig>("[anti_aliasing.taa]\nbloom_source = 3\n").is_err()
+        );
+    }
+
+    /// The editor's project file is bitcode, which writes an enum by its
+    /// variant index: the indices of 0.46 must keep their meaning, and every
+    /// option survives the round trip (the lenient text path is not taken).
+    #[test]
+    fn taa_options_keep_their_binary_indices() {
+        assert_eq!(TaaBloomSourceSetting::CurrentFrame as u8, 0);
+        assert_eq!(TaaBloomSourceSetting::Resolved as u8, 1);
+        assert_eq!(TaaBloomSourceSetting::Stabilized as u8, 2);
+        assert_eq!(TaaDofOrderSetting::BeforeResolve as u8, 0);
+        assert_eq!(TaaDofOrderSetting::AfterResolve as u8, 1);
+        assert_eq!(TaaDisocclusionSetting::Depth as u8, 0);
+        assert_eq!(TaaDisocclusionSetting::DepthAndMotion as u8, 1);
+        assert_eq!(TaaDisocclusionSetting::DepthMotionAndId as u8, 2);
+        for bloom_source in TaaBloomSourceSetting::ALL {
+            for dof_order in TaaDofOrderSetting::ALL {
+                for disocclusion in TaaDisocclusionSetting::ALL {
+                    let settings = TaaSettings {
+                        bloom_source,
+                        dof_order,
+                        disocclusion,
+                        ..TaaSettings::default()
+                    };
+                    let bytes = bitcode::serialize(&settings).unwrap();
+                    let read: TaaSettings = bitcode::deserialize(&bytes).unwrap();
+                    assert_eq!(read, settings);
+                }
+            }
         }
     }
 
@@ -893,10 +990,6 @@ render_scale = 0.67
             older.anti_aliasing.taa.unwrap().disocclusion,
             TaaDisocclusionSetting::DepthMotionAndId
         );
-        assert!(toml::from_str::<PostProcessConfig>(
-            "[anti_aliasing.taa]\ndisocclusion = \"plane\"\n"
-        )
-        .is_err());
         assert_eq!(TaaDisocclusionSetting::from_name("plane"), None);
     }
 }

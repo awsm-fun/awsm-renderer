@@ -284,7 +284,9 @@ ring of a source smaller than a pixel changes frame to frame by mean
 1.6-3.4, p99 8-14 at the jitter period, above the flicker gate's p99 of 4
 in that region (whole-frame flicker 0.086, p99 2: PASS). `docs/TAA.md` §6.
 
-Bloom, stabilised (`TaaBloomSource::Stabilized`, the default after 0.46.11):
+Bloom, stabilised (`TaaBloomSource::Stabilized`, the default from 0.47.0;
+the numbers here are its first version's, before the rewrite described in
+`docs/TAA.md` §3.14, and are to be taken again):
 the prefilter of this frame's HDR render is blended with last frame's
 wherever the resolved image did not change. Not gated; measured against
 64-phase references of the same frames (`docs/TAA.md` §7.8). At 1536x864 the

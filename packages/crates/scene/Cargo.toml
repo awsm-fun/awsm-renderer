@@ -17,6 +17,8 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, optional = true }
 uuid = { version = "1.11.0", features = ["v4", "serde", "js"] }
 thiserror = { workspace = true }
+# One warning: an anti-aliasing option name this version does not know.
+tracing = { workspace = true }
 # `scene.toml` ser/de — the canonical runtime scene format. Non-optional: the
 # editor (wasm) bakes it + the player parses it; toml is pure-Rust, wasm-friendly.
 toml = "0.8"

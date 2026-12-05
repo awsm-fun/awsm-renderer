@@ -1108,6 +1108,86 @@ pub fn taa_settings_to_renderer(
     }
 }
 
+/// Runtime [`awsm_renderer::taa::TaaConfig`] → schema
+/// [`awsm_renderer_scene::TaaSettings`]: the inverse of
+/// [`taa_settings_to_renderer`], for an app that holds a renderer
+/// configuration and needs it as a scene's (see [`anti_aliasing_to_scene`]).
+/// The renderer's option enums are `#[non_exhaustive]`; this is the one
+/// place that names their variants, so an app need not match on them. A
+/// variant this version of the schema has no name for becomes the schema's
+/// default.
+pub fn taa_settings_from_renderer(
+    taa: &awsm_renderer::taa::TaaConfig,
+) -> awsm_renderer_scene::TaaSettings {
+    use awsm_renderer::taa::{TaaBloomSource, TaaDisocclusion, TaaDofOrder};
+    use awsm_renderer_scene::post_process::{
+        TaaBloomSourceSetting, TaaDisocclusionSetting, TaaDofOrderSetting, TaaTuningSettings,
+    };
+    let t = &taa.tuning;
+    awsm_renderer_scene::TaaSettings {
+        render_scale: taa.render_scale,
+        sharpen: taa.sharpen,
+        disocclusion: match taa.disocclusion {
+            TaaDisocclusion::Depth => TaaDisocclusionSetting::Depth,
+            TaaDisocclusion::DepthAndMotion => TaaDisocclusionSetting::DepthAndMotion,
+            TaaDisocclusion::DepthMotionAndId => TaaDisocclusionSetting::DepthMotionAndId,
+            _ => TaaDisocclusionSetting::default(),
+        },
+        bloom_source: match taa.bloom_source {
+            TaaBloomSource::Stabilized => TaaBloomSourceSetting::Stabilized,
+            TaaBloomSource::CurrentFrame => TaaBloomSourceSetting::CurrentFrame,
+            TaaBloomSource::Resolved => TaaBloomSourceSetting::Resolved,
+            _ => TaaBloomSourceSetting::default(),
+        },
+        dof_order: match taa.dof_order {
+            TaaDofOrder::BeforeResolve => TaaDofOrderSetting::BeforeResolve,
+            TaaDofOrder::AfterResolve => TaaDofOrderSetting::AfterResolve,
+            _ => TaaDofOrderSetting::default(),
+        },
+        tuning: TaaTuningSettings {
+            gamma_still: t.gamma_still,
+            gamma_moving: t.gamma_moving,
+            gamma_moving_speed: t.gamma_moving_speed,
+            disocclusion_threshold: t.disocclusion_threshold,
+            max_history_native: t.max_history_native,
+            max_history_upscaling: t.max_history_upscaling,
+            motion_alpha: t.motion_alpha,
+            motion_alpha_speed: t.motion_alpha_speed,
+            reactive_transparent: t.reactive_transparent,
+            reactive_material: t.reactive_material,
+            reactive_particles: t.reactive_particles,
+            reactive_lines: t.reactive_lines,
+            reactive_ssr: t.reactive_ssr,
+            mip_bias_extra: t.mip_bias_extra,
+            max_history_moving: t.max_history_moving,
+            max_history_moving_speed: t.max_history_moving_speed,
+            motion_edge_alpha: t.motion_edge_alpha,
+            motion_edge_speed: t.motion_edge_speed,
+            edge_release: t.edge_release,
+            reactive_new_objects: t.reactive_new_objects,
+            clip_alpha: t.clip_alpha,
+            reject_soften: t.reject_soften,
+            motion_ring_alpha: t.motion_ring_alpha,
+        },
+    }
+}
+
+/// Runtime [`awsm_renderer::anti_alias::AntiAliasing`] → schema
+/// [`awsm_renderer_scene::AntiAliasingConfig`]. `load_scene_for_player`
+/// applies a scene's authored anti-aliasing and replaces the renderer's, so
+/// an app that chooses the mode itself copies its choice into the scene
+/// before loading: the loader then changes nothing and nothing compiles
+/// twice.
+pub fn anti_aliasing_to_scene(
+    aa: &awsm_renderer::anti_alias::AntiAliasing,
+) -> awsm_renderer_scene::AntiAliasingConfig {
+    awsm_renderer_scene::AntiAliasingConfig {
+        msaa: aa.msaa_sample_count.is_some(),
+        smaa: aa.smaa,
+        taa: aa.taa.as_ref().map(taa_settings_from_renderer),
+    }
+}
+
 /// Schema [`awsm_renderer_scene::PostProcessConfig`] → runtime
 /// [`awsm_renderer::post_process::PostProcessing`]. THE single mapping — shared
 /// by the player load path ([`populate_awsm_scene`]) and the editor's live
@@ -5277,7 +5357,10 @@ mod cluster_streaming_tests {
 
 #[cfg(test)]
 mod anti_aliasing_tests {
-    use super::{anti_aliasing_to_renderer, taa_settings_to_renderer};
+    use super::{
+        anti_aliasing_to_renderer, anti_aliasing_to_scene, taa_settings_from_renderer,
+        taa_settings_to_renderer,
+    };
     use awsm_renderer::anti_alias::AntiAliasing;
     use awsm_renderer_scene::{AntiAliasingConfig, PostProcessConfig, TaaSettings};
 
@@ -5393,6 +5476,46 @@ mod anti_aliasing_tests {
             taa_settings_to_renderer(&TaaSettings::default()).bloom_source,
             TaaBloomSource::default()
         );
+    }
+
+    /// Renderer → schema → renderer is the identity for every option and for
+    /// the tuning, and the default configuration is the default settings.
+    #[test]
+    fn renderer_taa_config_round_trips_through_the_schema() {
+        use awsm_renderer::taa::{
+            TaaBloomSource, TaaConfig, TaaDisocclusion, TaaDofOrder, TaaPreset,
+        };
+        assert_eq!(
+            taa_settings_from_renderer(&TaaConfig::default()),
+            TaaSettings::default()
+        );
+        for bloom_source in [
+            TaaBloomSource::Stabilized,
+            TaaBloomSource::CurrentFrame,
+            TaaBloomSource::Resolved,
+        ] {
+            for dof_order in [TaaDofOrder::BeforeResolve, TaaDofOrder::AfterResolve] {
+                for disocclusion in [
+                    TaaDisocclusion::Depth,
+                    TaaDisocclusion::DepthAndMotion,
+                    TaaDisocclusion::DepthMotionAndId,
+                ] {
+                    let mut cfg = TaaConfig::preset(TaaPreset::Quality);
+                    cfg.bloom_source = bloom_source;
+                    cfg.dof_order = dof_order;
+                    cfg.disocclusion = disocclusion;
+                    cfg.tuning.motion_ring_alpha = 0.25;
+                    cfg.tuning.mip_bias_extra = -0.5;
+                    let back = taa_settings_to_renderer(&taa_settings_from_renderer(&cfg));
+                    assert_eq!(back, cfg);
+                    let scene = anti_aliasing_to_scene(&AntiAliasing::taa(cfg.clone()));
+                    assert!(!scene.msaa && !scene.smaa);
+                    assert_eq!(scene.taa, Some(taa_settings_from_renderer(&cfg)));
+                }
+            }
+        }
+        let msaa = anti_aliasing_to_scene(&AntiAliasing::msaa4());
+        assert!(msaa.msaa && !msaa.smaa && msaa.taa.is_none());
     }
 
     #[test]
