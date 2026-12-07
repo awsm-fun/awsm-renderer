@@ -951,6 +951,88 @@ disocclusion = "depth"
         }
     }
 
+    /// The wire format itself, not only the declaration order: a project
+    /// written by 0.46 (whose bloom source had two variants) reads as the
+    /// same settings, and the bytes this version writes for the two old
+    /// sources are the bytes 0.46 wrote.
+    #[test]
+    fn taa_settings_written_by_0_46_read_the_same() {
+        /// `TaaBloomSourceSetting` as 0.46 declared it.
+        #[derive(Clone, Copy, serde::Serialize)]
+        #[serde(rename_all = "snake_case")]
+        enum BloomSource046 {
+            CurrentFrame,
+            Resolved,
+        }
+        /// `TaaSettings` as 0.46 declared it (field order is the format).
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "snake_case")]
+        struct TaaSettings046 {
+            render_scale: f32,
+            sharpen: f32,
+            disocclusion: TaaDisocclusionSetting,
+            bloom_source: BloomSource046,
+            dof_order: TaaDofOrderSetting,
+            tuning: TaaTuningSettings,
+        }
+        for (old, now) in [
+            (
+                BloomSource046::CurrentFrame,
+                TaaBloomSourceSetting::CurrentFrame,
+            ),
+            (BloomSource046::Resolved, TaaBloomSourceSetting::Resolved),
+        ] {
+            for dof_order in TaaDofOrderSetting::ALL {
+                let written = bitcode::serialize(&TaaSettings046 {
+                    render_scale: 0.67,
+                    sharpen: 0.25,
+                    disocclusion: TaaDisocclusionSetting::DepthAndMotion,
+                    bloom_source: old,
+                    dof_order,
+                    tuning: TaaTuningSettings::default(),
+                })
+                .unwrap();
+                let expected = TaaSettings {
+                    render_scale: 0.67,
+                    sharpen: 0.25,
+                    disocclusion: TaaDisocclusionSetting::DepthAndMotion,
+                    bloom_source: now,
+                    dof_order,
+                    tuning: TaaTuningSettings::default(),
+                };
+                let read: TaaSettings = bitcode::deserialize(&written).unwrap();
+                assert_eq!(read, expected);
+                assert_eq!(bitcode::serialize(&expected).unwrap(), written);
+            }
+        }
+        // And inside a whole anti-aliasing block, as a project holds it.
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "snake_case")]
+        struct AntiAliasing046 {
+            msaa: bool,
+            smaa: bool,
+            taa: Option<TaaSettings046>,
+        }
+        let written = bitcode::serialize(&AntiAliasing046 {
+            msaa: false,
+            smaa: false,
+            taa: Some(TaaSettings046 {
+                render_scale: 1.0,
+                sharpen: 0.0,
+                disocclusion: TaaDisocclusionSetting::DepthMotionAndId,
+                bloom_source: BloomSource046::Resolved,
+                dof_order: TaaDofOrderSetting::BeforeResolve,
+                tuning: TaaTuningSettings::default(),
+            }),
+        })
+        .unwrap();
+        let read: AntiAliasingConfig = bitcode::deserialize(&written).unwrap();
+        assert_eq!(
+            read.taa.unwrap().bloom_source,
+            TaaBloomSourceSetting::Resolved
+        );
+    }
+
     #[test]
     fn taa_disocclusion_names_and_roundtrip() {
         for level in TaaDisocclusionSetting::ALL {

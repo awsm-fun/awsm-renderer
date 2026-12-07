@@ -151,6 +151,9 @@ pub struct Scenario {
     /// Nodes whose PBR emissive factor is multiplied by a gain from one
     /// frame until another (`bloom-post@pulse`).
     pub emissive_steps: Vec<(&'static str, u32, u32, f32)>,
+    /// Nodes whose PBR emissive factor follows a curve (`bloom-post@flicker`,
+    /// `@breathe`, `@fade`).
+    pub emissive_curves: Vec<(&'static str, EmissiveCurve)>,
     /// The camera turns in place by this yaw (radians) every frame, from
     /// frame 0's pose (`<scene>@yaw`: the sky moves with no motion vectors
     /// in the velocity target).
@@ -158,6 +161,49 @@ pub struct Scenario {
     /// Depth of field on, with this focus and aperture (`…@dof*`, round 4,
     /// `TaaDofOrder`).
     pub dof: Option<DofSetup>,
+}
+
+/// A gain on a node's emissive factor as a function of the frame.
+#[derive(Clone, Copy, Debug)]
+pub enum EmissiveCurve {
+    /// `1 + amplitude * sin(2 pi (k - from) / period)` from frame `from`.
+    Sine {
+        amplitude: f32,
+        period: u32,
+        from: u32,
+    },
+    /// `start` until frame `from`, linear to `end` at frame `to`.
+    Ramp {
+        from: u32,
+        to: u32,
+        start: f32,
+        end: f32,
+    },
+}
+
+impl EmissiveCurve {
+    pub fn gain(self, k: u32) -> f32 {
+        match self {
+            Self::Sine {
+                amplitude,
+                period,
+                from,
+            } => {
+                if k < from {
+                    1.0
+                } else {
+                    1.0 + amplitude
+                        * (std::f32::consts::TAU * (k - from) as f32 / period.max(1) as f32).sin()
+                }
+            }
+            Self::Ramp {
+                from,
+                to,
+                start,
+                end,
+            } => start + (end - start) * ramp(k, from, to.max(from + 1)),
+        }
+    }
 }
 
 /// Depth of field for a scenario (`<scene>@dof*`).
@@ -215,6 +261,7 @@ pub fn popin_scenario(base: &str) -> Scenario {
         moved: vec![],
         swung: vec![],
         emissive_steps: vec![],
+        emissive_curves: vec![],
         yaw_per_frame: 0.0,
         dof: None,
     }
@@ -285,6 +332,7 @@ pub fn bloom_thin_scenario(base: &str, still: bool) -> Scenario {
         moved: vec![],
         swung: vec![],
         emissive_steps: vec![],
+        emissive_curves: vec![],
         yaw_per_frame: 0.0,
         dof: None,
     }
@@ -390,8 +438,42 @@ pub fn bloom_pulse_scenario(base: &str) -> Scenario {
         moved: vec![],
         swung: vec![],
         emissive_steps: vec![("emissive-10", 40, 70, 10.0)],
+        emissive_curves: vec![],
         yaw_per_frame: 0.0,
         dof: None,
+    }
+}
+
+/// `bloom-post@flicker` / `@breathe` / `@fade` (a wide emitter changing by
+/// less than a factor of 2: what the guides' tolerance ignores): the bloom
+/// scene as authored, camera held, `emissive-10` at 50 with a +-20% sine of
+/// 6 frames (10 Hz) or 60 frames (1 Hz) from k40, or fading in from 2% to
+/// full over k40..k70.
+pub fn bloom_emissive_curve_scenario(base: &str, variant: &str) -> Scenario {
+    let curve = match variant {
+        "flicker" => EmissiveCurve::Sine {
+            amplitude: 0.2,
+            period: 6,
+            from: 40,
+        },
+        "breathe" => EmissiveCurve::Sine {
+            amplitude: 0.2,
+            period: 60,
+            from: 40,
+        },
+        _ => EmissiveCurve::Ramp {
+            from: 40,
+            to: 70,
+            start: 0.02,
+            end: 1.0,
+        },
+    };
+    Scenario {
+        frames: 140,
+        phases: vec![("still", 0, 40), ("curve", 40, 140)],
+        emissive_steps: vec![],
+        emissive_curves: vec![("emissive-10", curve)],
+        ..bloom_pulse_scenario(base)
     }
 }
 
@@ -484,6 +566,7 @@ pub fn spin_scenario(base: &str) -> Scenario {
         moved: vec![],
         swung: vec![],
         emissive_steps: vec![],
+        emissive_curves: vec![],
         yaw_per_frame: 0.0,
         dof: None,
     }
@@ -507,6 +590,7 @@ pub fn scenario_for(scene: &str) -> Scenario {
         moved: vec![],
         swung: vec![],
         emissive_steps: vec![],
+        emissive_curves: vec![],
         yaw_per_frame: 0.0,
         dof: None,
     };
@@ -526,6 +610,7 @@ pub fn scenario_for(scene: &str) -> Scenario {
             moved: vec![],
             swung: vec![],
             emissive_steps: vec![],
+            emissive_curves: vec![],
             yaw_per_frame: 0.0,
             dof: None,
         };

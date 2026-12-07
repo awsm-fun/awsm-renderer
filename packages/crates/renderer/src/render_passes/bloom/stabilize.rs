@@ -489,6 +489,10 @@ pub(crate) mod mirror {
     pub const GUIDE_LO: f32 = 0.25;
     pub const GUIDE_HI: f32 = 1.0;
     pub const GUIDE_BLEND: f32 = 0.25;
+    pub const GUIDE_BROAD: f32 = 0.95;
+    pub const GUIDE_BROAD_LO: f32 = 0.02;
+    pub const FLAT_LO: f32 = 0.02;
+    pub const FLAT_HI: f32 = 0.1;
     pub const SPEED_LO: f32 = 0.15;
     pub const SPEED_HI: f32 = 0.75;
     pub const GUIDE_MIN_WEIGHT: f32 = 0.05;
@@ -679,6 +683,18 @@ pub(crate) mod mirror {
                     Logic::Current => {
                         let taps = [res_tap(-2), res_tap(0), res_tap(2)];
                         let log = |v: f32| (1.0 + self.params.guide_scale * v).log2();
+                        // Two neighbouring guide taps at the brightest one's
+                        // level: broad in the resolved image (the shader's
+                        // 2 x 2 block, in one dimension).
+                        let top_tap = taps.iter().cloned().fold(0.0, f32::max);
+                        let broad = top_tap > 0.0
+                            && taps[0].min(taps[1]).max(taps[1].min(taps[2]))
+                                >= GUIDE_BROAD * top_tap;
+                        let broad_gain = if broad {
+                            GUIDE_LO / GUIDE_BROAD_LO
+                        } else {
+                            1.0
+                        };
                         let own_now = if self.params.history_weight > 0.0 {
                             old_history[k]
                         } else {
@@ -699,6 +715,7 @@ pub(crate) mod mirror {
                         let mut gap = 0.0f32;
                         // The brightest tap, without its kernel weight.
                         let level_now = TAPS.iter().map(|(o, _)| tap(*o)).fold(0.0, f32::max);
+                        let level_min = TAPS.iter().map(|(o, _)| tap(*o)).fold(f32::MAX, f32::min);
                         let mut level = level_now;
                         let mut guide_store = guide;
                         let fade = 0.707_106_77f32.powf(1.0 / self.params.miss_limit.max(1.0));
@@ -743,10 +760,16 @@ pub(crate) mod mirror {
                                         .map(|c| {
                                             let (s0, s1) = (old_aux[i0][c], old_aux[i1][c]);
                                             outside(guide[c], s0 * w0 + s1 * w1, s0, s1, w0, w1)
+                                                * if c == 0 { broad_gain } else { 1.0 }
                                         })
                                         .fold(0.0, f32::max);
                                     let guide_keep = 1.0 - smoothstep(GUIDE_LO, GUIDE_HI, off);
-                                    keep = speed_keep * guide_keep;
+                                    let flat_keep = smoothstep(
+                                        FLAT_LO,
+                                        FLAT_HI,
+                                        1.0 - level_min / level_now.max(1e-6),
+                                    );
+                                    keep = speed_keep * guide_keep * flat_keep;
                                     for c in 0..2 {
                                         let blended = old_aux[i0][c] * w0 + old_aux[i1][c] * w1;
                                         let averaged = blended + (guide[c] - blended) * GUIDE_BLEND;
@@ -764,8 +787,7 @@ pub(crate) mod mirror {
                                     }
                                 }
                             } else {
-                                let off = (guide[0] - own_aux[0])
-                                    .abs()
+                                let off = ((guide[0] - own_aux[0]).abs() * broad_gain)
                                     .max((guide[1] - own_aux[1]).abs());
                                 // A frame that holds a source, dimmer than
                                 // half the history: a source that dimmed.
@@ -890,7 +912,8 @@ mod tests {
         // taps the centre one is compared with; the 4 pixels under the top
         // tap.
         assert_eq!(own.matches("= sample_src(uv").count(), 13);
-        assert_eq!(own.matches("acc = guide_tap(acc, uv").count(), 9 + 25);
+        assert_eq!(own.matches("acc = guide_tap(acc, uv").count(), 25);
+        assert_eq!(own.matches(" = guide_value(uv").count(), 9);
         // A texel with nothing now and nothing before takes none of them.
         assert!(own.contains("let idle = max3(current) <= 0.0 && max3(own) <= 0.0;"));
         assert_eq!(own.matches("top = heavier(top, ").count(), 12);
@@ -940,6 +963,10 @@ mod tests {
             ("GUIDE_LO", mirror::GUIDE_LO),
             ("GUIDE_HI", mirror::GUIDE_HI),
             ("GUIDE_BLEND", mirror::GUIDE_BLEND),
+            ("GUIDE_BROAD", mirror::GUIDE_BROAD),
+            ("GUIDE_BROAD_LO", mirror::GUIDE_BROAD_LO),
+            ("FLAT_LO", mirror::FLAT_LO),
+            ("FLAT_HI", mirror::FLAT_HI),
             ("SPEED_LO", mirror::SPEED_LO),
             ("SPEED_HI", mirror::SPEED_HI),
             ("GUIDE_MIN_WEIGHT", mirror::GUIDE_MIN_WEIGHT),
@@ -1198,6 +1225,60 @@ mod tests {
         println!("MIRROR emitter 50 -> 5000 -> 50, frames to within 10%: V1 up {v1_up} down {v1_down}, now up {up} down {down}");
         assert!(v1_up > 8 && v1_down > 8);
         assert_eq!((up, down), (1, 1));
+    }
+
+    /// A wide emitter whose brightness changes by less than a factor of 2:
+    /// a 10 Hz flicker of +-20%, a 1 Hz breathe of +-20%, a fade-in over 30
+    /// frames. The guides' tolerance (19%) ignored all three and the glow
+    /// was the window's average: late, and with a fifth of the flicker's
+    /// swing. A flat footprint keeps no history, and where the brightest
+    /// thing under the footprint is broad in the resolved image the guide
+    /// is held to 1.4%.
+    #[test]
+    fn a_wide_emitter_flickering_breathing_or_fading_is_followed() {
+        let cases: [(&str, fn(u32) -> f32); 3] = [
+            ("10 Hz flicker of 20%", |f| {
+                1.0 + 0.2 * (std::f32::consts::TAU * f as f32 / 6.0).sin()
+            }),
+            ("1 Hz breathe of 20%", |f| {
+                1.0 + 0.2 * (std::f32::consts::TAU * f as f32 / 60.0).sin()
+            }),
+            ("fade-in over 30 frames", |f| {
+                (f.saturating_sub(70) as f32 / 30.0).clamp(0.02, 1.0)
+            }),
+        ];
+        for (name, gain) in cases {
+            let scene = move |x: f32, frame: u32| {
+                if (40.0..52.0).contains(&x) {
+                    flat(50.0 * gain(frame), 0.0)
+                } else {
+                    flat(FLOOR, 0.0)
+                }
+            };
+            let total = |logic: Logic| -> Vec<f32> {
+                let mut sim = Sim::new(logic, 96);
+                (0..160).map(|f| sim.step(f, &scene).iter().sum()).collect()
+            };
+            let (plain, v1, now) = (total(Logic::Plain), total(Logic::V1), total(Logic::Current));
+            let swing = plain[64..].iter().cloned().fold(f32::MIN, f32::max)
+                - plain[64..].iter().cloned().fold(f32::MAX, f32::min);
+            // The glow's worst distance from the frame's own, as a share of
+            // the glow's swing.
+            let worst = |s: &[f32]| {
+                (64..160)
+                    .map(|f| (s[f] - plain[f]).abs() / swing)
+                    .fold(0.0, f32::max)
+            };
+            println!(
+                "MIRROR wide emitter, {name}: glow off the frame's own by at most {:.0}% of its swing with V1, {:.1}% now",
+                worst(&v1) * 100.0,
+                worst(&now) * 100.0
+            );
+            assert!(worst(&v1) > 0.15, "{name}: {}", worst(&v1));
+            // (What is left is the emitter's outermost texels, where only a
+            // corner of the footprint is inside it.)
+            assert!(worst(&now) < 0.06, "{name}: {}", worst(&now));
+        }
     }
 
     /// Item 3: exposure. A scene 16 times brighter shown at EV -4: a light at

@@ -112,17 +112,21 @@ impl BloomParams {
         // config equalled the seed, i.e. bloom at its default threshold 1,
         // knee 0.5, intensity 1, scatter 1: the buffer stayed zeroed, the
         // combine multiplied by an intensity of 0, and bloom was on and
-        // invisible.)
-        if self.raw_data == prev && self.uploaded {
-            return Ok(());
-        }
-        self.uploaded = true;
-        self.uploader.write_dirty_ranges(
-            gpu,
-            &self.gpu_buffer,
-            Self::BYTE_SIZE,
-            self.raw_data.as_slice(),
-            &[(0, Self::BYTE_SIZE)],
+        // invisible.) A failed upload is tried again: `buffer::params_upload`.
+        let (uploader, gpu_buffer) = (&mut self.uploader, &self.gpu_buffer);
+        crate::buffer::params_upload::upload_if_changed(
+            &mut self.raw_data,
+            &mut self.uploaded,
+            prev,
+            |bytes| {
+                uploader.write_dirty_ranges(
+                    gpu,
+                    gpu_buffer,
+                    Self::BYTE_SIZE,
+                    bytes,
+                    &[(0, Self::BYTE_SIZE)],
+                )
+            },
         )?;
         Ok(())
     }

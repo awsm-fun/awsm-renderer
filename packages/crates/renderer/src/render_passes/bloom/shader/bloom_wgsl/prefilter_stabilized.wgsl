@@ -92,6 +92,18 @@ struct BloomParams {
 // half of its frame-to-frame change (docs/TAA.md 7.8).
 const GUIDE_LO: f32 = 0.25;
 const GUIDE_HI: f32 = 1.0;
+// Where the brightest thing under the footprint is broad in the resolved
+// image (a 2 x 2 block of the 9 taps within 5% of the brightest), the
+// resolve is steady and the brightest guide is held to 1.4% / 5.7%: a wide
+// emitter that flickers, breathes or fades by less than a factor of 2 is
+// followed on its frame instead of over the window.
+const GUIDE_BROAD: f32 = 0.95;
+const GUIDE_BROAD_LO: f32 = 0.02;
+// (GUIDE_BROAD_HI is GUIDE_HI * GUIDE_BROAD_LO / GUIDE_LO = 0.08.)
+// A footprint of this frame whose dimmest tap is within FLAT_LO of its
+// brightest keeps no history; from FLAT_HI on, all of it.
+const FLAT_LO: f32 = 0.02;
+const FLAT_HI: f32 = 0.1;
 // The stored guides are a running average of the recent ones (this share of
 // each new one), so that the resolve's own frame-to-frame shimmer around a
 // thin source is compared with its mean and not with its last value.
@@ -162,6 +174,15 @@ fn finite1(x: f32) -> bool {
 fn guide_tap(acc: vec2<f32>, uv: vec2<f32>) -> vec2<f32> {
     let m = max3(finite_hdr(textureSampleLevel(resolved_tex, samp, uv, 0.0).rgb));
     return vec2<f32>(max(acc.x, m), acc.y + m);
+}
+
+// The resolved image's brightest channel at one tap.
+fn guide_value(uv: vec2<f32>) -> f32 {
+    return max3(finite_hdr(textureSampleLevel(resolved_tex, samp, uv, 0.0).rgb));
+}
+
+fn min4(a: f32, b: f32, c: f32, d: f32) -> f32 {
+    return min(min(a, b), min(c, d));
 }
 
 fn guide_log(value: f32) -> f32 {
@@ -268,6 +289,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // covers less of a source texel) 5 x 5 at 1.2.
     var acc = vec2<f32>(0.0);
     var taps = 9.0;
+    // The brightest thing under the footprint is broad in the resolved
+    // image (not a line, not a glint): the resolve is steady there, and the
+    // brightest guide is held to GUIDE_BROAD_LO / _HI instead of GUIDE_LO /
+    // _HI. Not judged below render scale 0.8 (the 25 taps are not kept).
+    var broad = false;
     if (idle) {
         // No guide.
     } else if (params.guide_wide > 0.5) {
@@ -298,17 +324,29 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         acc = guide_tap(acc, uv + texel * vec2<f32>( 1.2,  2.4));
         acc = guide_tap(acc, uv + texel * vec2<f32>( 2.4,  2.4));
     } else {
-        acc = guide_tap(acc, uv + texel * vec2<f32>(-2.0, -2.0));
-        acc = guide_tap(acc, uv + texel * vec2<f32>( 0.0, -2.0));
-        acc = guide_tap(acc, uv + texel * vec2<f32>( 2.0, -2.0));
-        acc = guide_tap(acc, uv + texel * vec2<f32>(-2.0,  0.0));
-        acc = guide_tap(acc, uv);
-        acc = guide_tap(acc, uv + texel * vec2<f32>( 2.0,  0.0));
-        acc = guide_tap(acc, uv + texel * vec2<f32>(-2.0,  2.0));
-        acc = guide_tap(acc, uv + texel * vec2<f32>( 0.0,  2.0));
-        acc = guide_tap(acc, uv + texel * vec2<f32>( 2.0,  2.0));
+        let t0 = guide_value(uv + texel * vec2<f32>(-2.0, -2.0));
+        let t1 = guide_value(uv + texel * vec2<f32>( 0.0, -2.0));
+        let t2 = guide_value(uv + texel * vec2<f32>( 2.0, -2.0));
+        let t3 = guide_value(uv + texel * vec2<f32>(-2.0,  0.0));
+        let t4 = guide_value(uv);
+        let t5 = guide_value(uv + texel * vec2<f32>( 2.0,  0.0));
+        let t6 = guide_value(uv + texel * vec2<f32>(-2.0,  2.0));
+        let t7 = guide_value(uv + texel * vec2<f32>( 0.0,  2.0));
+        let t8 = guide_value(uv + texel * vec2<f32>( 2.0,  2.0));
+        acc = vec2<f32>(
+            max(max(max(t0, t1), max(t2, t3)), max(max(t4, t5), max(max(t6, t7), t8))),
+            t0 + t1 + t2 + t3 + t4 + t5 + t6 + t7 + t8,
+        );
+        // A 2 x 2 block of the taps at the brightest one's level: the
+        // source is 4 px and more across in the resolved image, both ways.
+        let block = max(
+            max(min4(t0, t1, t3, t4), min4(t1, t2, t4, t5)),
+            max(min4(t3, t4, t6, t7), min4(t4, t5, t7, t8)),
+        );
+        broad = acc.x > 0.0 && block >= GUIDE_BROAD * acc.x;
     }
     let guide = vec2<f32>(guide_log(acc.x), guide_log(acc.y / taps));
+    let broad_gain = select(1.0, GUIDE_LO / GUIDE_BROAD_LO, broad);
 
     // `keep`: how much of the history survives this frame's tests, 0..1.
     var keep = 0.0;
@@ -331,6 +369,13 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         max(
             max(max(max3(a), max3(b)), max(max3(c), max3(d))),
             max(max(max3(f), max3(g)), max(max3(h), max3(i))),
+        ),
+    );
+    let level_min = min(
+        min(min(max3(e), min(max3(j), max3(k))), min(max3(l), max3(m))),
+        min(
+            min(min(max3(a), max3(b)), min(max3(c), max3(d))),
+            min(min(max3(f), max3(g)), min(max3(h), max3(i))),
         ),
     );
     var level = level_now;
@@ -452,11 +497,17 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 // into those texels. In a still image the fetch is one
                 // texel and the test is exact.
                 let off = max(
-                    outside_range(guide.x, blended.x, vec4<f32>(a00.x, a10.x, a01.x, a11.x), weights),
+                    outside_range(guide.x, blended.x, vec4<f32>(a00.x, a10.x, a01.x, a11.x), weights)
+                        * broad_gain,
                     outside_range(guide.y, blended.y, vec4<f32>(a00.y, a10.y, a01.y, a11.y), weights),
                 );
                 let guide_keep = 1.0 - smoothstep(GUIDE_LO, GUIDE_HI, off);
-                keep = speed_keep * guide_keep;
+                // Nothing to average where this frame is flat under the
+                // whole footprint (the inside of a wide emitter): the jitter
+                // cannot change the prefilter there, and following the frame
+                // costs nothing and lags nothing.
+                let flat_keep = smoothstep(FLAT_LO, FLAT_HI, 1.0 - level_min / max(level_now, 1e-6));
+                keep = speed_keep * guide_keep * flat_keep;
                 guide_store = mix(guide, mix(blended.xy, guide, GUIDE_BLEND), guide_keep);
                 // The source changed level: start over.
                 let was = blended.w;
@@ -468,7 +519,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         } else {
             // ---- MISS: the texel's own history, in place ----------------
-            let off = max(abs(guide.x - own_aux.x), abs(guide.y - own_aux.y));
+            let off = max(abs(guide.x - own_aux.x) * broad_gain, abs(guide.y - own_aux.y));
             // A frame that HOLDS a source, at less than half the history and
             // LEVEL_RATIO below the texel's recent hits, is a source that
             // got dimmer, which the guides cannot see where the display is

@@ -1384,6 +1384,143 @@ async fn bloom_off_on(p: &Params, scene: &str, r: &mut Report) -> Result<()> {
     Ok(())
 }
 
+/// Frames `first..=last` of `scene` with bloom's source forced.
+async fn bloom_frames(
+    p: &Params,
+    scene: &str,
+    source: &'static str,
+    first: u32,
+    last: u32,
+) -> Result<Vec<Image>> {
+    crate::hooks::set_bloom_source(Some(source));
+    let opened = Session::open(opts(p, scene, test_aa(p))).await;
+    crate::hooks::set_bloom_source(None);
+    let mut s = opened?;
+    if !s.renderer.post_processing.bloom {
+        return Err(anyhow!("{scene}: bloom is not on"));
+    }
+    if first > 0 {
+        s.play_to(first - 1).await?;
+    }
+    let mut imgs = Vec::new();
+    while s.next_k <= last {
+        imgs.push(s.render_next_captured().await?.1);
+    }
+    s.destroy();
+    Ok(imgs)
+}
+
+/// Mean display-linear R + G + B of a frame.
+fn linear_mean(img: &Image) -> f64 {
+    let mut sum = 0.0;
+    for px in img.rgba.chunks_exact(4) {
+        sum += linear_sum([px[0], px[1], px[2], px[3]]);
+    }
+    sum / (img.rgba.len() / 4).max(1) as f64
+}
+
+/// `follow` (`TaaBloomSource::Stabilized`): a wide emitter whose brightness
+/// changes by less than a factor of 2 (`bloom-post@flicker`: +-20% at 10 Hz,
+/// `@breathe`: at 1 Hz, `@fade`: in over 30 frames), camera held. The plain
+/// prefilter (`CurrentFrame`) is the truth here: a wide emitter is in every
+/// frame the same way, so its glow has no jitter noise to average.
+///
+/// The image's mean level over k36..=120, stabilised against plain. PASS iff
+/// the two never differ by more than 5% of the plain level's swing (averaged
+/// over the window the glow would lag by a fifth of it and more).
+async fn follow(p: &Params, scene: &str, r: &mut Report) -> Result<()> {
+    let (first, last) = (36u32, 120u32);
+    let stab = bloom_frames(p, scene, "stabilized", first, last).await?;
+    let plain = bloom_frames(p, scene, "current", first, last).await?;
+    let (ls, lp): (Vec<f64>, Vec<f64>) = (
+        stab.iter().map(linear_mean).collect(),
+        plain.iter().map(linear_mean).collect(),
+    );
+    let lo = lp.iter().cloned().fold(f64::INFINITY, f64::min);
+    let hi = lp.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let swing = (hi - lo).max(1e-9);
+    let (mut worst, mut worst_k, mut sum) = (0.0f64, first, 0.0f64);
+    for (i, (a, b)) in ls.iter().zip(&lp).enumerate() {
+        let e = (a - b).abs() / swing;
+        sum += e;
+        if e > worst {
+            worst = e;
+            worst_k = first + i as u32;
+        }
+    }
+    let mut pixels = ErrorHistogram::default();
+    for (a, b) in stab.iter().zip(&plain) {
+        pixels.merge(&metrics::error_histogram(a, b, None));
+    }
+    let st = pixels.stats();
+    r.emit(
+        &format!("follow:{scene}"),
+        worst <= 0.05,
+        &format!(
+            "k{first}..={last}: image level, stabilised against the plain prefilter: worst {:.1}% of the level's swing (k{worst_k}), mean {:.1}%; pixels differ by mean {:.3}, p99 {}, max {}; level swing {:.4} of {:.4} (PASS iff worst <= 5%)",
+            worst * 100.0,
+            sum / ls.len().max(1) as f64 * 100.0,
+            st.mean,
+            st.p99,
+            st.max,
+            swing,
+            hi
+        ),
+    );
+    Ok(())
+}
+
+/// `novec` (INFO): bright content with no motion vectors moving under a
+/// still camera (`taa-transparent@bloom`: particles, glass, flowing water,
+/// with bloom on at a threshold of 0.5). The stabilised prefilter against
+/// the plain one on every frame k30..=120: where they differ, and by how
+/// much. A glow that stayed behind such content would show as stabilised
+/// brighter than plain where the content was.
+async fn no_vectors(p: &Params, scene: &str, r: &mut Report) -> Result<()> {
+    let (first, last) = (30u32, 120u32);
+    let stab = bloom_frames(p, scene, "stabilized", first, last).await?;
+    let plain = bloom_frames(p, scene, "current", first, last).await?;
+    let mut all = ErrorHistogram::default();
+    let (mut worst_mean, mut worst_k) = (0.0f64, first);
+    let (mut brighter, mut dimmer) = (0.0f64, 0.0f64);
+    for (i, (a, b)) in stab.iter().zip(&plain).enumerate() {
+        let h = metrics::error_histogram(a, b, None);
+        let m = h.stats().mean;
+        if m > worst_mean {
+            worst_mean = m;
+            worst_k = first + i as u32;
+        }
+        all.merge(&h);
+        let d = linear_mean(a) - linear_mean(b);
+        if d > 0.0 {
+            brighter += d;
+        } else {
+            dimmer -= d;
+        }
+    }
+    let st = all.stats();
+    let n = stab.len().max(1) as f64;
+    r.info(
+        &format!("novec:{scene}"),
+        &format!(
+            "k{first}..={last}: stabilised against the plain prefilter: pixels differ by mean {:.3}, p99 {}, max {}; worst frame mean {:.3} (k{worst_k}); image level, mean over frames: stabilised above plain {:.5}, below {:.5} (display-linear R+G+B)",
+            st.mean, st.p99, st.max, worst_mean, brighter / n, dimmer / n
+        ),
+    );
+    if p.keep {
+        let i = (worst_k - first) as usize;
+        let name = format!("bloom/novec-{}", scene.replace('@', "_"));
+        crate::store::put(
+            &p.store,
+            &format!("{name}-k{worst_k}-stabilized.png"),
+            &stab[i],
+        )
+        .await?;
+        crate::store::put(&p.store, &format!("{name}-k{worst_k}-plain.png"), &plain[i]).await?;
+    }
+    Ok(())
+}
+
 /// 05 §4.3 camera-motion blur: during the slow (1 px/frame) strafe, error
 /// against the reference mean < 3.
 async fn pan(p: &Params, scene: &str, r: &mut Report) -> Result<()> {
@@ -1439,7 +1576,9 @@ pub async fn gate_mode(p: &Params, r: &mut Report) {
             "converged" => gates.push("converged"),
             "flicker" => gates.push("flicker"),
             "pan" => gates.push("pan"),
-            "bloom" => gates.extend(["halo", "offon"]),
+            "bloom" => gates.extend(["halo", "offon", "follow"]),
+            "follow" => gates.push("follow"),
+            "novec" => gates.push("novec"),
             "halo" => gates.push("halo"),
             "offon" => gates.push("offon"),
             other => r.emit(&format!("gate:{other}"), false, "unknown gate"),
@@ -1464,6 +1603,12 @@ pub async fn gate_mode(p: &Params, r: &mut Report) {
             "pan" => &["taa-orbit"],
             "halo" => &["bloom-post@thinstill", "bloom-post@thinback"],
             "offon" => &["bloom-post@thin"],
+            "follow" => &[
+                "bloom-post@flicker",
+                "bloom-post@breathe",
+                "bloom-post@fade",
+            ],
+            "novec" => &["taa-transparent@bloom"],
             _ => &[],
         };
         let scenes: Vec<String> = if p.scenes_given {
@@ -1482,6 +1627,8 @@ pub async fn gate_mode(p: &Params, r: &mut Report) {
                 "pan" => pan(p, scene, r).await,
                 "halo" => halo(p, scene, r).await,
                 "offon" => bloom_off_on(p, scene, r).await,
+                "follow" => follow(p, scene, r).await,
+                "novec" => no_vectors(p, scene, r).await,
                 _ => Ok(()),
             };
             if let Err(e) = res {

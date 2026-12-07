@@ -104,6 +104,8 @@ pub struct Session {
     _loaded: LoadedScene,
     /// Whether each of the scenario's `emissive_steps` is applied now.
     emissive_on: Vec<bool>,
+    /// The gain each of the scenario's `emissive_curves` has applied so far.
+    emissive_curve_gain: Vec<f32>,
 }
 
 #[allow(dead_code)]
@@ -323,6 +325,11 @@ impl Session {
             scenario::bloom_thin_back_scenario(&base_scene)
         } else if variant_scene.ends_with("@thinfirefly") {
             scenario::bloom_thin_firefly_scenario(&base_scene)
+        } else if let Some(variant) = ["flicker", "breathe", "fade"]
+            .into_iter()
+            .find(|v| variant_scene.ends_with(&format!("@{v}")))
+        {
+            scenario::bloom_emissive_curve_scenario(&base_scene, variant)
         } else if variant_scene.ends_with("@chase") {
             scenario::bloom_chase_scenario(&base_scene)
         } else if variant_scene.ends_with("@pulse") {
@@ -383,6 +390,13 @@ impl Session {
         // exposures, bloom on a scene authored without it).
         {
             let mut pp = renderer.post_processing.clone();
+            // `<scene>@bloom`: bloom on at a threshold of 0.5, for a scene
+            // authored without it (`taa-transparent@bloom`: bright content
+            // with no motion vectors under a still camera).
+            if opts.scene.ends_with("@bloom") {
+                pp.bloom = true;
+                pp.bloom_threshold = 0.5;
+            }
             if let Some(v) = crate::url_value("bloom") {
                 pp.bloom = v != "off";
             }
@@ -467,7 +481,9 @@ impl Session {
             canvas_id,
             _loaded: loaded,
             emissive_on: Vec::new(),
+            emissive_curve_gain: Vec::new(),
         };
+        s.emissive_curve_gain = vec![1.0; s.scenario.emissive_curves.len()];
         s.emissive_on = vec![false; s.scenario.emissive_steps.len()];
         s.warm_up().await?;
         Ok(s)
@@ -638,6 +654,37 @@ impl Session {
                 continue;
             }
             let factor = if on { *gain } else { 1.0 / *gain };
+            let h = self
+                .handles
+                .get(*name)
+                .ok_or_else(|| anyhow!("scenario emissive node `{name}` not in scene"))?;
+            for mesh in &h.meshes {
+                let key = r
+                    .meshes
+                    .get(*mesh)
+                    .map_err(|e| anyhow!("mesh {name}: {e}"))?
+                    .material_key;
+                r.update_material(key, |m| {
+                    if let awsm_renderer::materials::Material::Pbr(p) = m {
+                        for c in p.emissive_factor.iter_mut() {
+                            *c *= factor;
+                        }
+                    }
+                });
+            }
+        }
+        // Emissive curves (`bloom-post@flicker` ...): the gain wanted this
+        // frame over the gain applied so far.
+        for (i, (name, curve)) in self.scenario.emissive_curves.iter().enumerate() {
+            let want = curve.gain(k).max(1e-4);
+            let have = self.emissive_curve_gain.get(i).copied().unwrap_or(1.0);
+            if (want - have).abs() <= f32::EPSILON * want {
+                continue;
+            }
+            if let Some(slot) = self.emissive_curve_gain.get_mut(i) {
+                *slot = want;
+            }
+            let factor = want / have;
             let h = self
                 .handles
                 .get(*name)

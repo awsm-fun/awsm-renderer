@@ -140,6 +140,14 @@ has their numbers):
   while the camera orbits, on at k60; PASS iff k60 is bit-identical to the
   same run with `CurrentFrame` (no stale history is read).
   `gates=bloom` runs both.
+- `mode=gate&gates=follow` (`bloom-post@flicker`: `emissive-10` at 50 with
+  a +-20% sine of 6 frames, `@breathe`: of 60 frames, `@fade`: in from 2%
+  over k40..k70; camera held): the image's level over k36..=120, stabilised
+  against the plain prefilter (the truth for a wide emitter). PASS iff they
+  never differ by more than 5% of the level's swing. In `gates=bloom`.
+- `mode=gate&gates=novec` (`taa-transparent@bloom`: the transparent scene
+  with bloom on at a threshold of 0.5: particles, glass and flowing water
+  have no motion vectors): INFO, stabilised against plain on every frame.
 - Ratchets (`RATCHETS` in `src/gates.rs`): `converged:bloom-post` and
   `flicker:ssr-arena` failed their bound before this work and still do;
   they pass at or below their measured value (0.125; 0.25 with p99 4) and

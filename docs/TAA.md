@@ -1132,6 +1132,15 @@ the speed class of what it holds, and the level of its recent hits.
    its frame-to-frame change (§7.8). For a hit the stored guides are those
    of the texels the bilinear fetch blends (weight above 0.05), as a range;
    in a still image that is one texel and the test is exact.
+   Where the brightest thing under the footprint is broad in the resolved
+   image (a 2 x 2 block of the 9 taps within 5% of the brightest: 4 px and
+   more across, both ways; a line or a glint never is), the resolve is
+   steady, and the brightest guide is held to 0.02 / 0.08 (1.4% / 5.7%)
+   instead: a wide emitter that flickers, breathes or fades by less than a
+   factor of 2 is not averaged over the window. Not below render scale 0.8.
+   And a texel whose own footprint is flat this frame (its dimmest tap
+   within 2% of its brightest: the inside of a wide emitter) keeps no
+   history at all: the jitter cannot change the prefilter there.
 6. **The level of the hits.** The resolve leaves a source thinner than a
    pixel near white whatever its brightness, and at a high exposure it
    leaves any bright source at the display's white: the guides cannot see
@@ -1195,8 +1204,9 @@ stabiliz -- --nocapture`):
 | The same with a source of 20 beside one of 50 | 0.88 | 0.85 (fades over the window) |
 | 0.5 px source at 100 / 5000 removed, guides blind: frames with any glow left (first version: above 0.05) | 45 / 74 | 3 / 3 |
 | 0.5 px line 100 → 1000 or 1000 → 100, guides blind: glow per 8 frames against the new level | follows the average | 1.25, 1.06, 1.02 |
+| Wide emitter, 10 Hz flicker of 20% / 1 Hz breathe of 20% / fade-in over 30 frames: glow off the frame's own by at most (share of its swing) | 49% / 29% / 23% | 4.1% / 4.1% / 2.2% |
 | Still 0.1 / 0.4 / 1.5 / 2.5 px line: glow, and its swing against the plain prefilter's | | 100%; 93 of 800%, 39 of 267%, 5 of 71%, 3 of 42% |
-| 0.5 px line moving 0.1 / 0.3 / 0.6 / 1 / 2.3 / 4 px a frame: glow against the plain prefilter's | | 100% / 104% / 97% / 100% / 100% / 100% |
+| 0.5 px line moving 0.1 / 0.3 / 0.6 / 1 / 2.3 / 4 px a frame: glow against the plain prefilter's | | 100% / 106% / 97% / 100% / 100% / 100% |
 
 The mirror's resolved image is the ideal one (each pixel's average in
 display space, with no history of its own); the real resolve lags and is
@@ -1380,8 +1390,17 @@ measure flicker too).
       0.5. Never longer than 10 frames.
     - A source that shares a footprint with a brighter one and carries less
       than about a fifth of its light fades over the window (8 frames) when
-      it is switched off; so does a change of a source's level by less than
-      a factor of 2 that the hits do not show (less than a factor of 4).
+      it is switched off.
+    - A change of brightness by less than a factor of 2 (a flicker, a
+      breathe, a fade) is followed on its frame for a wide emitter (§3.14,
+      step 5; in the CPU mirror within 4% of the swing, `gates=follow` on
+      the GPU still to be run), and over the window for a source thinner
+      than about 4 px, for a wide one's rim below render scale 0.8, and at
+      an exposure that saturates the display.
+    - Bright content with no motion vectors (particles, transparent
+      emissives, lines) moving under a still camera relies on the guides
+      and the miss count alone; `gates=novec` (`taa-transparent@bloom`)
+      reports it and has not been run yet.
     - A thin source in front of a background that is itself above the bloom
       threshold: a frame that misses the source then holds the background,
       a source far dimmer than the texel's recent hits, and the history
@@ -2257,6 +2276,11 @@ conditional; a scene that changed any of the four was not affected (every
 bundled scene with bloom does). Fixed: the first write always uploads.
 `env-ibl` with `&bloom=on` showed it: no AA with bloom on was bit-identical
 to bloom off.
+
+Not measured yet (added after the pre-release review, CPU mirror only): the
+flat-footprint and broad-guide rules for wide emitters (`gates=follow`:
+`bloom-post@flicker`, `@breathe`, `@fade`), bright content without motion
+vectors (`gates=novec`), and the gates above again with those rules in.
 
 Not measured: Dreidel Derby (the frozen title menorah of
 `docs/plans/taa-final-round`, and a dark scene with mirror-like thin edges,

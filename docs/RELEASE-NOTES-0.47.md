@@ -49,14 +49,27 @@ Measured on an M1 Max in Chrome, at 1536x864 (device pixel ratio 1) and
   a source moving at 8 px a frame than before, and under a camera turning
   5 px a frame over an HDR sky the frames are bit-identical to
   `CurrentFrame`'s.
-- **Changes are followed at once**, with one exception. A light switched on
-  has its whole glow on that frame. A bright source changing level (50 to
-  500 and back) is followed on that frame at EV -4, 0 and +4. Bloom
-  switched off and on again reads no stale history (the first frame is
-  bit-identical to `CurrentFrame`'s). The exception: a thin source that is
-  removed leaves 14%, 11%, 8%, 3% of its glow on the next four frames at
-  1536x864 (1% at 3024x1964; 10-17% fading over 8 frames at render scale
-  0.67 / 0.5). It is never longer than 10 frames.
+- **Changes of brightness.** A light switched on has its whole glow on
+  that frame. A bright source changing level by a factor of 2 and more (50
+  to 500 and back) is followed on that frame at EV -4, 0 and +4. A wide
+  emitter changing by less (a 10 Hz flicker or a 1 Hz breathe of 20%, a
+  fade-in over half a second) is followed on its frame too: a texel whose
+  footprint is flat keeps no history, and where the brightest thing under
+  the footprint is broad in the resolved image the guide is held to 1.4%.
+  In the CPU mirror the glow stays within 4% of its swing of the frame's
+  own (it was 23-49% off, the window's average); the GPU check
+  (`gates=follow`) is still to be run. Bloom switched off and on again reads
+  no stale history (the first frame is bit-identical to `CurrentFrame`'s).
+  What is not immediate:
+  - a thin source that is removed leaves 14%, 11%, 8%, 3% of its glow on the
+    next four frames at 1536x864 (1% at 3024x1964; 10-17% fading over 8
+    frames at render scale 0.67 / 0.5), never longer than 10 frames;
+  - a source thinner than a few pixels whose brightness changes by less
+    than a factor of 4 while the resolved image shows no change (the
+    resolve leaves a thin source near white at any level) follows over the
+    window, 8 frames;
+  - the same for a wide emitter below render scale 0.8 at its rim, and at
+    an exposure where the display is saturated.
 - **Cost**: +0.08 ms a frame at 1536x864 and +0.32 ms at 3024x1964 on a
   scene that is bright all over, +0.05 / +0.11 ms on a dark one; four
   half-size `rgba16float` textures (8 bytes per output pixel), released
@@ -80,6 +93,13 @@ Measured on an M1 Max in Chrome, at 1536x864 (device pixel ratio 1) and
   by an intensity of 0. In every AA mode. A scene that sets any of the four
   to another value was not affected. A scene that turns bloom on and leaves
   them alone now blooms.
+- **Haze at the default atmosphere** had the same defect in the same code
+  (the atmosphere uniform's first upload was skipped when the configuration
+  equalled its seed: the default `Atmosphere` with the default froxel
+  range). Found by reading the code, not seen on a GPU here. The SSR and volumetric uniforms had the same shape and are
+  guarded the same way. All four now upload on their first write, and a
+  failed upload is tried again on the next frame instead of being taken as
+  done.
 
 ## What to do
 
@@ -95,6 +115,11 @@ Measured on an M1 Max in Chrome, at 1536x864 (device pixel ratio 1) and
   saved with MSAA, SMAA or no AA, are not affected.)
 - An app that raised its bloom threshold or dulled its materials to hide
   the shimmer can try its original values again.
+- **A scene that has bloom on at the default parameters (threshold 1, knee
+  0.5, intensity 1, scatter 1) will now visibly bloom, in every
+  anti-aliasing mode.** It rendered without bloom before (see Fixed). The
+  same for haze at the default atmosphere. If the look without them was the
+  intended one, turn bloom (or the haze) off in the scene.
 - Code that matched on `TaaBloomSource`, `TaaDisocclusion` or `TaaDofOrder`
   to build scene settings can call
   `awsm_renderer_scene_loader::anti_aliasing_to_scene` (or

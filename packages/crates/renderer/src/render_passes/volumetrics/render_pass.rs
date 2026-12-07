@@ -96,6 +96,8 @@ fn jitter_for_frame(frame: u64, taa: bool) -> [f32; 3] {
 pub struct VolumetricParams {
     pub gpu_buffer: web_sys::GpuBuffer,
     raw_data: [u8; Self::BYTE_SIZE],
+    /// `raw_data` is on the GPU: false until the first successful upload.
+    uploaded: bool,
     uploader: MappedUploader,
 }
 
@@ -140,6 +142,7 @@ impl VolumetricParams {
         let mut params = Self {
             gpu_buffer,
             raw_data: [0; Self::BYTE_SIZE],
+            uploaded: false,
             uploader: MappedUploader::new("VolumetricParams"),
         };
         params.pack(
@@ -249,15 +252,23 @@ impl VolumetricParams {
             history_valid,
             taa,
         );
-        if self.raw_data == prev {
-            return Ok(());
-        }
-        self.uploader.write_dirty_ranges(
-            gpu,
-            &self.gpu_buffer,
-            Self::BYTE_SIZE,
-            self.raw_data.as_slice(),
-            &[(0, Self::BYTE_SIZE)],
+        // The first write always uploads (the GPU buffer is created zeroed
+        // and the seed above is only in the CPU copy), and a failed one is
+        // tried again: `buffer::params_upload`.
+        let (uploader, gpu_buffer) = (&mut self.uploader, &self.gpu_buffer);
+        crate::buffer::params_upload::upload_if_changed(
+            &mut self.raw_data,
+            &mut self.uploaded,
+            prev,
+            |bytes| {
+                uploader.write_dirty_ranges(
+                    gpu,
+                    gpu_buffer,
+                    Self::BYTE_SIZE,
+                    bytes,
+                    &[(0, Self::BYTE_SIZE)],
+                )
+            },
         )?;
         Ok(())
     }

@@ -4,5 +4,6 @@ pub mod helpers;
 pub mod history;
 pub mod mapped_staging_ring;
 pub mod mapped_uploader;
+pub mod params_upload;
 pub mod shared_arena;
 pub mod staging_ring;
