@@ -292,7 +292,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // The brightest thing under the footprint is broad in the resolved
     // image (not a line, not a glint): the resolve is steady there, and the
     // brightest guide is held to GUIDE_BROAD_LO / _HI instead of GUIDE_LO /
-    // _HI. Not judged below render scale 0.8 (the 25 taps are not kept).
+    // _HI.
     var broad = false;
     if (idle) {
         // No guide.
@@ -304,25 +304,39 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         acc = guide_tap(acc, uv + texel * vec2<f32>( 1.2, -2.4));
         acc = guide_tap(acc, uv + texel * vec2<f32>( 2.4, -2.4));
         acc = guide_tap(acc, uv + texel * vec2<f32>(-2.4, -1.2));
-        acc = guide_tap(acc, uv + texel * vec2<f32>(-1.2, -1.2));
-        acc = guide_tap(acc, uv + texel * vec2<f32>( 0.0, -1.2));
-        acc = guide_tap(acc, uv + texel * vec2<f32>( 1.2, -1.2));
         acc = guide_tap(acc, uv + texel * vec2<f32>( 2.4, -1.2));
         acc = guide_tap(acc, uv + texel * vec2<f32>(-2.4,  0.0));
-        acc = guide_tap(acc, uv + texel * vec2<f32>(-1.2,  0.0));
-        acc = guide_tap(acc, uv);
-        acc = guide_tap(acc, uv + texel * vec2<f32>( 1.2,  0.0));
         acc = guide_tap(acc, uv + texel * vec2<f32>( 2.4,  0.0));
         acc = guide_tap(acc, uv + texel * vec2<f32>(-2.4,  1.2));
-        acc = guide_tap(acc, uv + texel * vec2<f32>(-1.2,  1.2));
-        acc = guide_tap(acc, uv + texel * vec2<f32>( 0.0,  1.2));
-        acc = guide_tap(acc, uv + texel * vec2<f32>( 1.2,  1.2));
         acc = guide_tap(acc, uv + texel * vec2<f32>( 2.4,  1.2));
         acc = guide_tap(acc, uv + texel * vec2<f32>(-2.4,  2.4));
         acc = guide_tap(acc, uv + texel * vec2<f32>(-1.2,  2.4));
         acc = guide_tap(acc, uv + texel * vec2<f32>( 0.0,  2.4));
         acc = guide_tap(acc, uv + texel * vec2<f32>( 1.2,  2.4));
         acc = guide_tap(acc, uv + texel * vec2<f32>( 2.4,  2.4));
+        // The inner 3 x 3 one by one, for the same 2 x 2 block test.
+        let u0 = guide_value(uv + texel * vec2<f32>(-1.2, -1.2));
+        let u1 = guide_value(uv + texel * vec2<f32>( 0.0, -1.2));
+        let u2 = guide_value(uv + texel * vec2<f32>( 1.2, -1.2));
+        let u3 = guide_value(uv + texel * vec2<f32>(-1.2,  0.0));
+        let u4 = guide_value(uv);
+        let u5 = guide_value(uv + texel * vec2<f32>( 1.2,  0.0));
+        let u6 = guide_value(uv + texel * vec2<f32>(-1.2,  1.2));
+        let u7 = guide_value(uv + texel * vec2<f32>( 0.0,  1.2));
+        let u8 = guide_value(uv + texel * vec2<f32>( 1.2,  1.2));
+        acc = vec2<f32>(
+            max(
+                acc.x,
+                max(max(max(u0, u1), max(u2, u3)), max(max(u4, u5), max(max(u6, u7), u8))),
+            ),
+            acc.y + u0 + u1 + u2 + u3 + u4 + u5 + u6 + u7 + u8,
+        );
+        let block = max(
+            max(min4(u0, u1, u3, u4), min4(u1, u2, u4, u5)),
+            max(min4(u3, u4, u6, u7), min4(u4, u5, u7, u8)),
+        );
+        broad = block >= GUIDE_BROAD * acc.x
+            && block > params.threshold - max(params.knee, 1e-4);
     } else {
         let t0 = guide_value(uv + texel * vec2<f32>(-2.0, -2.0));
         let t1 = guide_value(uv + texel * vec2<f32>( 0.0, -2.0));
@@ -343,7 +357,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             max(min4(t0, t1, t3, t4), min4(t1, t2, t4, t5)),
             max(min4(t3, t4, t6, t7), min4(t4, t5, t7, t8)),
         );
-        broad = acc.x > 0.0 && block >= GUIDE_BROAD * acc.x;
+        // And bright enough to bloom: a floor too dim for that is broad and
+        // flat as well, and the resolve shows a thin source over a MOVING
+        // one only on the frames that hit it (`@thinback` fell to 86% of
+        // its halo with the tolerance tightened there).
+        broad = block >= GUIDE_BROAD * acc.x
+            && block > params.threshold - max(params.knee, 1e-4);
     }
     let guide = vec2<f32>(guide_log(acc.x), guide_log(acc.y / taps));
     let broad_gain = select(1.0, GUIDE_LO / GUIDE_BROAD_LO, broad);

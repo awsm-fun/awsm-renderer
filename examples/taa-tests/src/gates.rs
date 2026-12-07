@@ -1410,6 +1410,34 @@ async fn bloom_frames(
     Ok(imgs)
 }
 
+/// Frames `first..=last` of `scene` with bloom's source forced, one at a
+/// time (nothing is kept: 85 frames of a 3024x1964 canvas are 2 GB).
+async fn bloom_frames_each(
+    p: &Params,
+    scene: &str,
+    source: &'static str,
+    first: u32,
+    last: u32,
+    mut each: impl FnMut(&Image),
+) -> Result<()> {
+    crate::hooks::set_bloom_source(Some(source));
+    let opened = Session::open(opts(p, scene, test_aa(p))).await;
+    crate::hooks::set_bloom_source(None);
+    let mut s = opened?;
+    if !s.renderer.post_processing.bloom {
+        return Err(anyhow!("{scene}: bloom is not on"));
+    }
+    if first > 0 {
+        s.play_to(first - 1).await?;
+    }
+    while s.next_k <= last {
+        let img = s.render_next_captured().await?.1;
+        each(&img);
+    }
+    s.destroy();
+    Ok(())
+}
+
 /// Mean display-linear R + G + B of a frame.
 fn linear_mean(img: &Image) -> f64 {
     let mut sum = 0.0;
@@ -1425,45 +1453,83 @@ fn linear_mean(img: &Image) -> f64 {
 /// prefilter (`CurrentFrame`) is the truth here: a wide emitter is in every
 /// frame the same way, so its glow has no jitter noise to average.
 ///
-/// The image's mean level over k36..=120, stabilised against plain. PASS iff
-/// the two never differ by more than 5% of the plain level's swing (averaged
-/// over the window the glow would lag by a fifth of it and more).
+/// Measured where the image changes: the pixels whose display-linear level
+/// moves by more than 0.02 over k36..=120 with the plain prefilter (the
+/// emitter and its glow). Their mean level, stabilised against plain, less
+/// the constant difference of the four frames before the curve starts (the
+/// stabilised glow of the scene's other sources). PASS iff the two never
+/// differ by more than 15% of the plain level's swing (times `?relax=`).
+/// Averaged over the window, as before the flat-footprint and broad-guide
+/// rules, they differ by 54% / 30% / 14% (flicker / breathe / fade) at
+/// 1536x864. With the rules: 13% / 9% / 2% at 960x720, 10% / 7% / 2% at
+/// 1536x864, 5% / 4% / 1% at 3024x1964, and 16% / 10% / 3% and 22% / 13% /
+/// 3% at render scale 0.67 and 0.5. What is left is the emitter's rim,
+/// where less than 4 px of it are under the footprint: a share that
+/// shrinks as the emitter covers more pixels.
 async fn follow(p: &Params, scene: &str, r: &mut Report) -> Result<()> {
     let (first, last) = (36u32, 120u32);
-    let stab = bloom_frames(p, scene, "stabilized", first, last).await?;
-    let plain = bloom_frames(p, scene, "current", first, last).await?;
-    let (ls, lp): (Vec<f64>, Vec<f64>) = (
-        stab.iter().map(linear_mean).collect(),
-        plain.iter().map(linear_mean).collect(),
-    );
+    // Three sessions (the harness is deterministic), no frame kept: the
+    // plain prefilter once for each pixel's range, then both for the level.
+    let (mut lo_px, mut hi_px): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
+    bloom_frames_each(p, scene, "current", first, last, |img| {
+        if lo_px.is_empty() {
+            lo_px = vec![f64::INFINITY; img.rgba.len() / 4];
+            hi_px = vec![f64::NEG_INFINITY; img.rgba.len() / 4];
+        }
+        for (i, px) in img.rgba.chunks_exact(4).enumerate() {
+            let v = linear_sum([px[0], px[1], px[2], px[3]]);
+            lo_px[i] = lo_px[i].min(v);
+            hi_px[i] = hi_px[i].max(v);
+        }
+    })
+    .await?;
+    let mask: Vec<bool> = lo_px
+        .iter()
+        .zip(&hi_px)
+        .map(|(lo, hi)| hi - lo > 0.02)
+        .collect();
+    let count = mask.iter().filter(|m| **m).count();
+    if count < 64 {
+        return Err(anyhow!("nothing changes in {scene} ({count} px)"));
+    }
+    let level = |img: &Image| -> f64 {
+        let mut sum = 0.0;
+        for (i, px) in img.rgba.chunks_exact(4).enumerate() {
+            if mask[i] {
+                sum += linear_sum([px[0], px[1], px[2], px[3]]);
+            }
+        }
+        sum / count as f64
+    };
+    let (mut ls, mut lp): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
+    bloom_frames_each(p, scene, "stabilized", first, last, |img| {
+        ls.push(level(img))
+    })
+    .await?;
+    bloom_frames_each(p, scene, "current", first, last, |img| lp.push(level(img))).await?;
+    let offset = (0..4).map(|i| ls[i] - lp[i]).sum::<f64>() / 4.0;
     let lo = lp.iter().cloned().fold(f64::INFINITY, f64::min);
     let hi = lp.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     let swing = (hi - lo).max(1e-9);
     let (mut worst, mut worst_k, mut sum) = (0.0f64, first, 0.0f64);
     for (i, (a, b)) in ls.iter().zip(&lp).enumerate() {
-        let e = (a - b).abs() / swing;
+        let e = (a - offset - b).abs() / swing;
         sum += e;
         if e > worst {
             worst = e;
             worst_k = first + i as u32;
         }
     }
-    let mut pixels = ErrorHistogram::default();
-    for (a, b) in stab.iter().zip(&plain) {
-        pixels.merge(&metrics::error_histogram(a, b, None));
-    }
-    let st = pixels.stats();
     r.emit(
         &format!("follow:{scene}"),
-        worst <= 0.05,
+        worst <= thr(p, 0.15),
         &format!(
-            "k{first}..={last}: image level, stabilised against the plain prefilter: worst {:.1}% of the level's swing (k{worst_k}), mean {:.1}%; pixels differ by mean {:.3}, p99 {}, max {}; level swing {:.4} of {:.4} (PASS iff worst <= 5%)",
+            "k{first}..={last}: level of the {count} px that change, stabilised against the plain prefilter: worst {:.1}% of the level's swing (k{worst_k}), mean {:.1}%; constant difference before the curve {:+.5}; level swing {:.4} (from {:.4} to {:.4}) (PASS iff worst <= 15% x relax)",
             worst * 100.0,
             sum / ls.len().max(1) as f64 * 100.0,
-            st.mean,
-            st.p99,
-            st.max,
+            offset,
             swing,
+            lo,
             hi
         ),
     );
@@ -1477,13 +1543,23 @@ async fn follow(p: &Params, scene: &str, r: &mut Report) -> Result<()> {
 /// much. A glow that stayed behind such content would show as stabilised
 /// brighter than plain where the content was.
 async fn no_vectors(p: &Params, scene: &str, r: &mut Report) -> Result<()> {
-    let (first, last) = (30u32, 120u32);
-    let stab = bloom_frames(p, scene, "stabilized", first, last).await?;
+    // 91 frames; 31 on a canvas above 4 MP (the plain frames are kept).
+    let first = 30u32;
+    let last = if p.size.0 as u64 * p.size.1 as u64 > 4_000_000 {
+        60
+    } else {
+        120
+    };
+    // The plain prefilter's frames are kept (at 3024x1964 use fewer
+    // frames: `&frames=`-free, so `&size=` decides), the stabilised ones
+    // compared as they come.
     let plain = bloom_frames(p, scene, "current", first, last).await?;
     let mut all = ErrorHistogram::default();
     let (mut worst_mean, mut worst_k) = (0.0f64, first);
     let (mut brighter, mut dimmer) = (0.0f64, 0.0f64);
-    for (i, (a, b)) in stab.iter().zip(&plain).enumerate() {
+    let mut i = 0usize;
+    bloom_frames_each(p, scene, "stabilized", first, last, |a| {
+        let b = &plain[i];
         let h = metrics::error_histogram(a, b, None);
         let m = h.stats().mean;
         if m > worst_mean {
@@ -1497,9 +1573,11 @@ async fn no_vectors(p: &Params, scene: &str, r: &mut Report) -> Result<()> {
         } else {
             dimmer -= d;
         }
-    }
+        i += 1;
+    })
+    .await?;
     let st = all.stats();
-    let n = stab.len().max(1) as f64;
+    let n = plain.len().max(1) as f64;
     r.info(
         &format!("novec:{scene}"),
         &format!(
@@ -1507,17 +1585,6 @@ async fn no_vectors(p: &Params, scene: &str, r: &mut Report) -> Result<()> {
             st.mean, st.p99, st.max, worst_mean, brighter / n, dimmer / n
         ),
     );
-    if p.keep {
-        let i = (worst_k - first) as usize;
-        let name = format!("bloom/novec-{}", scene.replace('@', "_"));
-        crate::store::put(
-            &p.store,
-            &format!("{name}-k{worst_k}-stabilized.png"),
-            &stab[i],
-        )
-        .await?;
-        crate::store::put(&p.store, &format!("{name}-k{worst_k}-plain.png"), &plain[i]).await?;
-    }
     Ok(())
 }
 

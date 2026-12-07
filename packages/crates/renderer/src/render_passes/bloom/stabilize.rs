@@ -687,9 +687,9 @@ pub(crate) mod mirror {
                         // level: broad in the resolved image (the shader's
                         // 2 x 2 block, in one dimension).
                         let top_tap = taps.iter().cloned().fold(0.0, f32::max);
-                        let broad = top_tap > 0.0
-                            && taps[0].min(taps[1]).max(taps[1].min(taps[2]))
-                                >= GUIDE_BROAD * top_tap;
+                        let block = taps[0].min(taps[1]).max(taps[1].min(taps[2]));
+                        let broad = block >= GUIDE_BROAD * top_tap
+                            && block > self.threshold - self.knee.max(1e-4);
                         let broad_gain = if broad {
                             GUIDE_LO / GUIDE_BROAD_LO
                         } else {
@@ -912,8 +912,9 @@ mod tests {
         // taps the centre one is compared with; the 4 pixels under the top
         // tap.
         assert_eq!(own.matches("= sample_src(uv").count(), 13);
-        assert_eq!(own.matches("acc = guide_tap(acc, uv").count(), 25);
-        assert_eq!(own.matches(" = guide_value(uv").count(), 9);
+        // 9 guide taps, or 16 + 9 below render scale 0.8.
+        assert_eq!(own.matches("acc = guide_tap(acc, uv").count(), 16);
+        assert_eq!(own.matches(" = guide_value(uv").count(), 9 + 9);
         // A texel with nothing now and nothing before takes none of them.
         assert!(own.contains("let idle = max3(current) <= 0.0 && max3(own) <= 0.0;"));
         assert_eq!(own.matches("top = heavier(top, ").count(), 12);

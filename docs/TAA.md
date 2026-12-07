@@ -1133,11 +1133,13 @@ the speed class of what it holds, and the level of its recent hits.
    of the texels the bilinear fetch blends (weight above 0.05), as a range;
    in a still image that is one texel and the test is exact.
    Where the brightest thing under the footprint is broad in the resolved
-   image (a 2 x 2 block of the 9 taps within 5% of the brightest: 4 px and
-   more across, both ways; a line or a glint never is), the resolve is
-   steady, and the brightest guide is held to 0.02 / 0.08 (1.4% / 5.7%)
-   instead: a wide emitter that flickers, breathes or fades by less than a
-   factor of 2 is not averaged over the window. Not below render scale 0.8.
+   image (a 2 x 2 block of the 9 taps, the inner 9 of the 25, within 5% of
+   the brightest: 4 px and more across, both ways; a line or a glint never
+   is) and bright enough to bloom, the resolve is steady, and the brightest
+   guide is held to 0.02 / 0.08 (1.4% / 5.7%) instead: a wide emitter that
+   flickers, breathes or fades by less than a factor of 2 is not averaged
+   over the window. (Without "bright enough to bloom" a dim floor counts,
+   and `@thinback` fell to 86% of its halo.)
    And a texel whose own footprint is flat this frame (its dimmest tap
    within 2% of its brightest: the inside of a wide emitter) keeps no
    history at all: the jitter cannot change the prefilter there.
@@ -1392,15 +1394,17 @@ measure flicker too).
       than about a fifth of its light fades over the window (8 frames) when
       it is switched off.
     - A change of brightness by less than a factor of 2 (a flicker, a
-      breathe, a fade) is followed on its frame for a wide emitter (§3.14,
-      step 5; in the CPU mirror within 4% of the swing, `gates=follow` on
-      the GPU still to be run), and over the window for a source thinner
-      than about 4 px, for a wide one's rim below render scale 0.8, and at
-      an exposure that saturates the display.
-    - Bright content with no motion vectors (particles, transparent
-      emissives, lines) moving under a still camera relies on the guides
-      and the miss count alone; `gates=novec` (`taa-transparent@bloom`)
-      reports it and has not been run yet.
+      breathe, a fade) is followed on its frame by the inside of a wide
+      emitter and over the window by its rim (the texels with less than
+      4 px of it under their footprint), by a source thinner than about
+      4 px, and at an exposure that saturates the display. For a sphere
+      60 px across flickering by 20% at 10 Hz the glow is off the frame's
+      own by up to 10% of its swing at 1536x864 (5% at 3024x1964, 13% at
+      960x720, 16-22% at render scale 0.67 / 0.5); it was 54% (§7.8).
+    - Bright content with no motion vectors (particles, glass, flowing
+      water) under a still camera relies on the guides and the miss count
+      alone. On `taa-transparent` with bloom on it shows no glow left
+      behind (§7.8); the reactive mask is not used.
     - A thin source in front of a background that is itself above the bloom
       threshold: a frame that misses the source then holds the background,
       a source far dimmer than the texel's recent hits, and the history
@@ -2277,10 +2281,48 @@ bundled scene with bloom does). Fixed: the first write always uploads.
 `env-ibl` with `&bloom=on` showed it: no AA with bloom on was bit-identical
 to bloom off.
 
-Not measured yet (added after the pre-release review, CPU mirror only): the
-flat-footprint and broad-guide rules for wide emitters (`gates=follow`:
-`bloom-post@flicker`, `@breathe`, `@fade`), bright content without motion
-vectors (`gates=novec`), and the gates above again with those rules in.
+**A wide emitter changing by less than a factor of 2** (`gates=follow`: the
+bloom scene's 60-px sphere at 50x white, camera held; `@flicker` +-20% at
+10 Hz, `@breathe` at 1 Hz, `@fade` in over 30 frames). The level of the
+pixels that change, `Stabilized` against `CurrentFrame` (the truth for a
+wide emitter), worst frame as a share of the level's swing (mean over the 85
+frames in brackets):
+
+| | flicker | breathe | fade |
+|---|--:|--:|--:|
+| Without the flat-footprint and broad-guide rules, 1536x864 | 54.3% (30.5%) | 29.5% (16.0%) | 14.3% (4.7%) |
+| 960x720 | 12.7% (6.8%) | 8.6% (3.9%) | 2.3% (0.7%) |
+| 1536x864 | 9.7% (5.8%) | 7.1% (3.4%) | 1.9% (0.6%) |
+| 3024x1964 | 5.4% (3.1%) | 4.1% (1.8%) | 0.8% (0.3%) |
+| 1536x864, render scale 0.67 | 16.4% (8.5%) | 9.6% (4.7%) | 2.7% (0.9%) |
+| 1536x864, render scale 0.5 | 21.7% (9.1%) | 12.5% (4.8%) | 2.8% (0.9%) |
+
+What is left is the emitter's rim (the texels with less than 4 px of it
+under their footprint), a share that shrinks as the emitter covers more
+pixels. A broad-guide tolerance four times tighter changed nothing (9.5% /
+7.0% / 1.9%).
+
+**Bright content with no motion vectors** (`gates=novec`:
+`taa-transparent` with bloom on at a threshold of 0.5: a particle fountain,
+glass and flowing water under a still camera, the backdrop sliding behind
+them). `Stabilized` against `CurrentFrame` on every frame k30-120: pixels
+differ by mean 0.081, p99 1, max 13 at 1536x864 (0.065, p99 1, max 9 on
+k30-60 at 3024x1964), and the image's level by 0.00004 on average. The
+largest differences are on the frame the backdrop starts to move, over its
+checkerboard; nothing is left behind the particles. The reactive mask is
+therefore not used.
+
+**With those rules in, nothing else moved**: the halo gate (1536x864:
+`@thinstill` 100.1%, 0.106 p99 1; `@thinback` 103.4%, 0.279 p99 3; the other
+sizes and scales within 0.1 of the table above), `offon` bit-identical at
+the three sizes, the flash (14%, 11%, 8%, 3%, 0), the firefly, the speed
+sweep (95.9-99.6%), the pulse and the chase are the numbers above, and the
+cost is +0.09 ms at 1536x864 and +0.31 ms at 3024x1964 on `bloom-post`
+(3.534 → 3.619, 9.504 → 9.811), +0.03 ms on `ssr-arena` at 1536x864 (at
+3024x1964 that load's frame medians were noisier than the difference; the
+bloom pass's share is +0.14 ms). Gates at 960x720: determinism 9/9, hooks
+4/4, AA toggle 5/5, TAA scenes 6/6, bloom scenes 7/7, `halo` 2/2, `offon`
+1/1, `follow` 3/3, baseline-check 46/48 as before.
 
 Not measured: Dreidel Derby (the frozen title menorah of
 `docs/plans/taa-final-round`, and a dark scene with mirror-like thin edges,

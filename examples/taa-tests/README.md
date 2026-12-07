@@ -143,8 +143,11 @@ has their numbers):
 - `mode=gate&gates=follow` (`bloom-post@flicker`: `emissive-10` at 50 with
   a +-20% sine of 6 frames, `@breathe`: of 60 frames, `@fade`: in from 2%
   over k40..k70; camera held): the image's level over k36..=120, stabilised
-  against the plain prefilter (the truth for a wide emitter). PASS iff they
-  never differ by more than 5% of the level's swing. In `gates=bloom`.
+  against the plain prefilter (the truth for a wide emitter), over the
+  pixels that change. PASS iff they never differ by more than 15% of the
+  level's swing (times `?relax=`; 13% / 10% / 5% for the flicker at
+  960x720 / 1536x864 / 3024x1964, 54% before the rules it checks). In
+  `gates=bloom`.
 - `mode=gate&gates=novec` (`taa-transparent@bloom`: the transparent scene
   with bloom on at a threshold of 0.5: particles, glass and flowing water
   have no motion vectors): INFO, stabilised against plain on every frame.

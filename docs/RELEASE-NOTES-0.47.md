@@ -53,13 +53,15 @@ Measured on an M1 Max in Chrome, at 1536x864 (device pixel ratio 1) and
   that frame. A bright source changing level by a factor of 2 and more (50
   to 500 and back) is followed on that frame at EV -4, 0 and +4. A wide
   emitter changing by less (a 10 Hz flicker or a 1 Hz breathe of 20%, a
-  fade-in over half a second) is followed on its frame too: a texel whose
-  footprint is flat keeps no history, and where the brightest thing under
-  the footprint is broad in the resolved image the guide is held to 1.4%.
-  In the CPU mirror the glow stays within 4% of its swing of the frame's
-  own (it was 23-49% off, the window's average); the GPU check
-  (`gates=follow`) is still to be run. Bloom switched off and on again reads
-  no stale history (the first frame is bit-identical to `CurrentFrame`'s).
+  fade-in over half a second) is followed on its frame by its inside: a
+  texel whose footprint is flat keeps no history, and where the brightest
+  thing under the footprint is broad in the resolved image the guide is
+  held to 1.4%. Only its rim still averages over the window. Measured on a
+  sphere 60 px across at 1536x864, the glow is off the frame's own by at
+  most 10% / 7% / 2% of its swing (flicker / breathe / fade-in; 5% / 4% /
+  1% at 3024x1964); averaged over the window it was 54% / 30% / 14%. Bloom
+  switched off and on again reads no stale history (the first frame is
+  bit-identical to `CurrentFrame`'s).
   What is not immediate:
   - a thin source that is removed leaves 14%, 11%, 8%, 3% of its glow on the
     next four frames at 1536x864 (1% at 3024x1964; 10-17% fading over 8
@@ -68,10 +70,16 @@ Measured on an M1 Max in Chrome, at 1536x864 (device pixel ratio 1) and
     than a factor of 4 while the resolved image shows no change (the
     resolve leaves a thin source near white at any level) follows over the
     window, 8 frames;
-  - the same for a wide emitter below render scale 0.8 at its rim, and at
-    an exposure where the display is saturated.
-- **Cost**: +0.08 ms a frame at 1536x864 and +0.32 ms at 3024x1964 on a
-  scene that is bright all over, +0.05 / +0.11 ms on a dark one; four
+  - the rim of a wide emitter changing by less than a factor of 2 (above),
+    more of it below render scale 1 (16% / 22% of the swing for the 10 Hz
+    flicker at 0.67 / 0.5), and any source at an exposure where the display
+    is saturated.
+- **Bright content with no motion vectors** (particles, glass, flowing
+  water) under a still camera leaves no glow behind: on `taa-transparent`
+  with bloom on, the frames differ from `CurrentFrame`'s by 0.08 on average
+  (p99 1).
+- **Cost**: +0.09 ms a frame at 1536x864 and +0.31 ms at 3024x1964 on a
+  scene that is bright all over, +0.03 to +0.05 / +0.11 ms on a dark one; four
   half-size `rgba16float` textures (8 bytes per output pixel), released
   after 120 frames with bloom off. Nothing with TAA off or another source
   selected. With no AA, MSAA and SMAA, and with TAA without bloom, frames
