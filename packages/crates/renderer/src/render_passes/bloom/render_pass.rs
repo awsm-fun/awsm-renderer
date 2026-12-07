@@ -44,6 +44,9 @@ use crate::{
 pub struct BloomParams {
     pub gpu_buffer: web_sys::GpuBuffer,
     raw_data: [u8; Self::BYTE_SIZE],
+    /// `raw_data` is on the GPU. False until the first [`Self::write`]: the
+    /// buffer is created zeroed, and the seed below is only in `raw_data`.
+    uploaded: bool,
     uploader: MappedUploader,
 }
 
@@ -63,6 +66,7 @@ impl BloomParams {
         let mut params = Self {
             gpu_buffer,
             raw_data: [0; Self::BYTE_SIZE],
+            uploaded: false,
             uploader: MappedUploader::new("BloomParams"),
         };
         // Seed with defaults so the pass renders sanely before config is wired.
@@ -104,9 +108,15 @@ impl BloomParams {
     ) -> Result<()> {
         let prev = self.raw_data;
         self.pack(threshold, knee, intensity, scatter, stabilize);
-        if self.raw_data == prev {
+        // The first write always uploads. (It used to be skipped when the
+        // config equalled the seed, i.e. bloom at its default threshold 1,
+        // knee 0.5, intensity 1, scatter 1: the buffer stayed zeroed, the
+        // combine multiplied by an intensity of 0, and bloom was on and
+        // invisible.)
+        if self.raw_data == prev && self.uploaded {
             return Ok(());
         }
+        self.uploaded = true;
         self.uploader.write_dirty_ranges(
             gpu,
             &self.gpu_buffer,

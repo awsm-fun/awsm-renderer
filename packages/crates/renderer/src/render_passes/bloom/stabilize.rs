@@ -12,9 +12,10 @@
 //! is on with that source (`AwsmRenderer::sync_bloom_stabilize`, from
 //! `set_anti_aliasing`; a bloom pass built under such a config builds it in
 //! `BloomRenderPass::new`). Four mip-0-sized `rgba16float` textures
-//! (ping-pong pairs: the stabilised prefilter, and per-texel state: two
-//! guides, the misses in a row, the speed class), released again once bloom
-//! has been off for [`IDLE_RELEASE_FRAMES`]. Self-contained like the RCAS
+//! (ping-pong pairs: the stabilised prefilter with its frame count, and
+//! per-texel state: two guides, the misses in a row with the longest run
+//! seen and the speed class, the level of the recent hits), released again
+//! once bloom has been off for [`IDLE_RELEASE_FRAMES`]. Self-contained like the RCAS
 //! pass: one shader with its own layout and pipeline.
 //!
 //! Bookkeeping follows the TAA resolve's (`ResolveBookkeeping`): the
@@ -66,11 +67,15 @@ impl ShaderTemplateBloomPrefilterStabilized {
 
 /// The shortest and the longest blend window, frames. The window is TAA's
 /// jitter cycle (8 phases at native scale, 18 at 0.67, 32 at 0.5) held to
-/// this range: 8 consecutive phases already spread over a render pixel, and
-/// past 16 a thin source whose brightness changes would take a quarter of a
-/// second and more to follow.
+/// this range, and the range is one value: 8 consecutive phases already
+/// spread over a render pixel, and a longer window lengthens what is left of
+/// a removed source by as much. Measured on `bloom-post@thinstill` /
+/// `@thinflash` at 1536x864 with a cap of 16: the halo's frame-to-frame
+/// change at render scale 0.67 / 0.5 is 0.115 / 0.107 against 0.142 / 0.177
+/// (the plain prefilter: 0.82 / 1.12), and a removed thin source's glow
+/// lasts up to 20 frames against 8 (`docs/TAA.md` 7.8).
 pub const WINDOW_MIN: f32 = 8.0;
-pub const WINDOW_MAX: f32 = 16.0;
+pub const WINDOW_MAX: f32 = 8.0;
 
 /// The guides are `log2(1 + guide_scale * value)` with `guide_scale` this
 /// times the larger of the exposure and `1 / bloom_threshold`: a change is
@@ -481,14 +486,17 @@ impl BloomStabilize {
 /// the constants are pinned by `mirror_constants_are_the_shaders`.
 #[cfg(test)]
 pub(crate) mod mirror {
-    pub const GUIDE_LO: f32 = 0.08;
-    pub const GUIDE_HI: f32 = 0.32;
+    pub const GUIDE_LO: f32 = 0.25;
+    pub const GUIDE_HI: f32 = 1.0;
+    pub const GUIDE_BLEND: f32 = 0.25;
     pub const SPEED_LO: f32 = 0.15;
     pub const SPEED_HI: f32 = 0.75;
     pub const GUIDE_MIN_WEIGHT: f32 = 0.05;
     pub const MISS_RATIO: f32 = 0.5;
-    pub const MISS_FADE: f32 = 4.0;
+    pub const MISS_FADE: f32 = 2.0;
     pub const LEVEL_RATIO: f32 = 4.0;
+    pub const MISS_SLACK: f32 = 2.0;
+    pub const MISS_MAX: f32 = 15.0;
 
     /// What one jittered sample of the scene returns.
     #[derive(Clone, Copy)]
@@ -526,6 +534,8 @@ pub(crate) mod mirror {
         aux: Vec<[f32; 4]>,
         /// Current: the level of each texel's recent hits.
         levels: Vec<f32>,
+        /// Current: the longest run of misses each texel has seen.
+        gaps: Vec<f32>,
     }
 
     fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
@@ -561,6 +571,7 @@ pub(crate) mod mirror {
                 counts: vec![0.0; pixels / 2],
                 aux: vec![[0.0, 0.0, 0.0, 1.0]; pixels / 2],
                 levels: vec![0.0; pixels / 2],
+                gaps: vec![0.0; pixels / 2],
             }
         }
 
@@ -603,6 +614,7 @@ pub(crate) mod mirror {
             let (old_history, old_aux) = (self.history.clone(), self.aux.clone());
             let old_counts = self.counts.clone();
             let old_levels = self.levels.clone();
+            let old_gaps = self.gaps.clone();
             let mut out = vec![0.0; texels];
             for k in 0..texels {
                 let base = 2 * k as isize;
@@ -667,16 +679,33 @@ pub(crate) mod mirror {
                     Logic::Current => {
                         let taps = [res_tap(-2), res_tap(0), res_tap(2)];
                         let log = |v: f32| (1.0 + self.params.guide_scale * v).log2();
-                        let guide = [
-                            log(taps.iter().cloned().fold(0.0, f32::max)),
-                            log(taps.iter().sum::<f32>() / 3.0),
-                        ];
+                        let own_now = if self.params.history_weight > 0.0 {
+                            old_history[k]
+                        } else {
+                            0.0
+                        };
+                        let idle = current <= 0.0 && own_now <= 0.0;
+                        let guide = if idle {
+                            [0.0, 0.0]
+                        } else {
+                            [
+                                log(taps.iter().cloned().fold(0.0, f32::max)),
+                                log(taps.iter().sum::<f32>() / 3.0),
+                            ]
+                        };
                         let above = |v: f32| (v - (self.threshold - self.knee.max(1e-4))).max(0.0);
                         let (mut keep, mut history, mut misses, mut class) = (0.0, 0.0, 0.0, 1.0);
                         let mut stored = 0.0;
-                        let mut level = current;
+                        let mut gap = 0.0f32;
+                        // The brightest tap, without its kernel weight.
+                        let level_now = TAPS.iter().map(|(o, _)| tap(*o)).fold(0.0, f32::max);
+                        let mut level = level_now;
+                        let mut guide_store = guide;
                         let fade = 0.707_106_77f32.powf(1.0 / self.params.miss_limit.max(1.0));
-                        if self.params.history_weight > 0.0 {
+                        if idle {
+                            misses = (old_aux[k][2] + 1.0).min(MISS_MAX);
+                            gap = old_gaps[k];
+                        } else if self.params.history_weight > 0.0 {
                             let own = old_history[k];
                             let own_aux = old_aux[k];
                             let mut top = (above(tap(0)) * 0.25, 0isize);
@@ -687,6 +716,11 @@ pub(crate) mod mirror {
                             }
                             let miss = current < MISS_RATIO * own;
                             if top.0 > 0.0 && !miss {
+                                gap = if own_aux[2] >= MISS_MAX {
+                                    0.0
+                                } else {
+                                    own_aux[2].max(old_gaps[k])
+                                };
                                 let best = brightest(top.1);
                                 let v = if best.sky {
                                     self.sky_velocity
@@ -711,29 +745,52 @@ pub(crate) mod mirror {
                                             outside(guide[c], s0 * w0 + s1 * w1, s0, s1, w0, w1)
                                         })
                                         .fold(0.0, f32::max);
-                                    keep = speed_keep * (1.0 - smoothstep(GUIDE_LO, GUIDE_HI, off));
+                                    let guide_keep = 1.0 - smoothstep(GUIDE_LO, GUIDE_HI, off);
+                                    keep = speed_keep * guide_keep;
+                                    for c in 0..2 {
+                                        let blended = old_aux[i0][c] * w0 + old_aux[i1][c] * w1;
+                                        let averaged = blended + (guide[c] - blended) * GUIDE_BLEND;
+                                        guide_store[c] =
+                                            guide[c] + (averaged - guide[c]) * guide_keep;
+                                    }
                                     let was = old_levels[i0] * w0 + old_levels[i1] * w1;
                                     if was > 0.0
-                                        && (current > LEVEL_RATIO * was
-                                            || current * LEVEL_RATIO < was)
+                                        && (level_now > LEVEL_RATIO * was
+                                            || level_now * LEVEL_RATIO < was)
                                     {
                                         keep = 0.0;
                                     } else {
-                                        level = current.max(was * fade);
+                                        level = level_now.max(was * fade);
                                     }
                                 }
                             } else {
                                 let off = (guide[0] - own_aux[0])
                                     .abs()
                                     .max((guide[1] - own_aux[1]).abs());
-                                misses = (own_aux[2] + 1.0).min(1024.0);
+                                // A frame that holds a source, dimmer than
+                                // half the history: a source that dimmed.
+                                let present = top.0 > 0.0;
+                                misses = (own_aux[2] + 1.0).min(MISS_MAX);
+                                gap = old_gaps[k];
                                 class = own_aux[3];
                                 history = own;
                                 stored = old_counts[k];
-                                level = current.max(old_levels[k] * fade);
-                                let limit = self.params.miss_limit;
-                                keep = class
-                                    * (1.0 - smoothstep(GUIDE_LO, GUIDE_HI, off))
+                                let dimmed = present && level_now * LEVEL_RATIO < old_levels[k];
+                                level = if dimmed {
+                                    level_now
+                                } else {
+                                    level_now.max(old_levels[k] * fade)
+                                };
+                                let limit = self.params.miss_limit.min(old_gaps[k] + MISS_SLACK);
+                                let guide_keep = 1.0 - smoothstep(GUIDE_LO, GUIDE_HI, off);
+                                for c in 0..2 {
+                                    let averaged =
+                                        own_aux[c] + (guide[c] - own_aux[c]) * GUIDE_BLEND;
+                                    guide_store[c] = guide[c] + (averaged - guide[c]) * guide_keep;
+                                }
+                                keep = if dimmed { 0.0 } else { 1.0 }
+                                    * class
+                                    * guide_keep
                                     * (1.0 - smoothstep(limit, limit + MISS_FADE, misses));
                             }
                         }
@@ -745,13 +802,14 @@ pub(crate) mod mirror {
                         let w = count / (count + 1.0);
                         self.counts[k] = count + 1.0;
                         self.levels[k] = if level.is_finite() { level } else { 0.0 };
+                        self.gaps[k] = gap.clamp(0.0, MISS_MAX);
                         let value = current + (history - current) * w;
                         out[k] = if value.is_finite() {
                             value.max(0.0)
                         } else {
                             0.0
                         };
-                        self.aux[k] = [guide[0], guide[1], misses, class];
+                        self.aux[k] = [guide_store[0], guide_store[1], misses, class];
                     }
                 }
             }
@@ -833,6 +891,8 @@ mod tests {
         // tap.
         assert_eq!(own.matches("= sample_src(uv").count(), 13);
         assert_eq!(own.matches("acc = guide_tap(acc, uv").count(), 9 + 25);
+        // A texel with nothing now and nothing before takes none of them.
+        assert!(own.contains("let idle = max3(current) <= 0.0 && max3(own) <= 0.0;"));
         assert_eq!(own.matches("top = heavier(top, ").count(), 12);
         assert_eq!(own.matches("best = brighter(best, p0").count(), 4);
         // Nothing that is not finite is stored: the colour goes through
@@ -879,12 +939,15 @@ mod tests {
         for (name, value) in [
             ("GUIDE_LO", mirror::GUIDE_LO),
             ("GUIDE_HI", mirror::GUIDE_HI),
+            ("GUIDE_BLEND", mirror::GUIDE_BLEND),
             ("SPEED_LO", mirror::SPEED_LO),
             ("SPEED_HI", mirror::SPEED_HI),
             ("GUIDE_MIN_WEIGHT", mirror::GUIDE_MIN_WEIGHT),
             ("MISS_RATIO", mirror::MISS_RATIO),
             ("MISS_FADE", mirror::MISS_FADE),
             ("LEVEL_RATIO", mirror::LEVEL_RATIO),
+            ("MISS_SLACK", mirror::MISS_SLACK),
+            ("MISS_MAX", mirror::MISS_MAX),
         ] {
             let line = format!("const {name}: f32 = ");
             let at = src.find(&line).unwrap_or_else(|| panic!("{name} missing")) + line.len();
@@ -897,15 +960,17 @@ mod tests {
     fn params_follow_the_jitter_cycle_the_scale_and_the_exposure() {
         let p =
             |scale: f32| BloomStabilizeParams::new(true, (1920.0 * scale) as u32, 1920, 1.0, 1.0);
-        // 8 phases at native: a window of 8. 18 at 0.67 and 32 at 0.5: 16.
+        // 8 phases at native: a window of 8. 18 at 0.67 and 32 at 0.5:
+        // held to WINDOW_MAX. Below scale 0.8 the guide takes 25 taps.
         assert_eq!(p(1.0).history_weight, 0.875);
         assert_eq!(p(1.0).miss_limit, 8.0);
         assert_eq!(p(1.0).guide_wide, 0.0);
         for scale in [0.67, 0.5] {
-            assert_eq!(p(scale).history_weight, 1.0 - 1.0 / 16.0);
-            assert_eq!(p(scale).miss_limit, 16.0);
+            assert_eq!(p(scale).history_weight, 1.0 - 1.0 / WINDOW_MAX);
+            assert_eq!(p(scale).miss_limit, WINDOW_MAX);
             assert_eq!(p(scale).guide_wide, 1.0);
         }
+        assert_eq!(history_window(3), WINDOW_MIN);
         assert_eq!(
             BloomStabilizeParams::new(false, 1920, 1920, 1.0, 1.0).history_weight,
             0.0
@@ -1165,40 +1230,45 @@ mod tests {
         }
     }
 
-    /// Item 3: a dimmer source beside a brighter one switches off. V1's
-    /// guide was the brightest value under the footprint and did not move.
+    /// Item 3: one of two sources under a footprint switches off. V1's guide
+    /// was the brightest value under the footprint and did not move. The
+    /// mean guide sees it when the source carried enough of the footprint's
+    /// light to move the mean by the guides' tolerance (19%): an equal
+    /// neighbour is seen at once, one of 20 beside one of 50 is not and
+    /// fades over the window.
     #[test]
-    fn a_dimmer_neighbour_switching_off_is_seen() {
-        let scene = |x: f32, frame: u32| {
-            if (40.0..42.0).contains(&x) {
-                flat(50.0, 0.0)
-            } else if (43.0..45.0).contains(&x) && frame < 40 {
-                flat(20.0, 0.0)
-            } else {
-                flat(FLOOR, 0.0)
-            }
-        };
-        let k = 21;
-        let plain = series(Logic::Plain, &scene, &|_| {}, k, 60);
-        let kept = |logic: Logic| {
+    fn a_neighbour_switching_off_is_seen_when_it_carried_enough() {
+        let kept = |neighbour: f32, logic: Logic| {
+            let scene = move |x: f32, frame: u32| {
+                if (40.0..42.0).contains(&x) {
+                    flat(50.0, 0.0)
+                } else if (43.0..45.0).contains(&x) && frame < 40 {
+                    flat(neighbour, 0.0)
+                } else {
+                    flat(FLOOR, 0.0)
+                }
+            };
+            let k = 21;
+            let plain = series(Logic::Plain, &scene, &|_| {}, k, 60);
             let s = series(logic, &scene, &|_| {}, k, 60);
             (s[40] - plain[40]) / (s[39] - plain[40])
         };
-        let (v1, now) = (kept(Logic::V1), kept(Logic::Current));
-        println!(
-            "MIRROR dimmer neighbour off: its glow kept on the next frame V1 {v1:.2}, now {now:.2}"
-        );
-        assert!(v1 > 0.8);
-        assert!(now < 0.1, "{now}");
+        for neighbour in [50.0f32, 20.0] {
+            let (v1, now) = (kept(neighbour, Logic::V1), kept(neighbour, Logic::Current));
+            println!("MIRROR neighbour at {neighbour} beside a source at 50 switching off: its glow kept on the next frame V1 {v1:.2}, now {now:.2}");
+            assert!(v1 > 0.8);
+        }
+        assert!(kept(50.0, Logic::Current) < 0.3);
     }
 
     /// Item 3, the bound: a source is removed and the guide cannot see it at
     /// all (the worst case; here the resolved image is the floor's
-    /// throughout). Its glow is gone within `miss_limit + MISS_FADE` frames:
-    /// 12 at native scale, 20 below. V1's decayed by 0.875 a frame.
+    /// throughout). Its glow is gone within `miss_limit + MISS_FADE` frames,
+    /// 10 at any scale, and sooner for a texel whose source was hit more
+    /// often (this one: every other frame). V1's decayed by 0.875 a frame.
     #[test]
     fn a_removed_source_is_gone_within_the_bound_even_unseen() {
-        for (scale, bound) in [(1.0f32, 12usize), (0.5, 20)] {
+        for (scale, bound) in [(1.0f32, 10usize), (0.5, 10)] {
             for level in [100.0f32, 5000.0] {
                 let scene = move |x: f32, frame: u32| {
                     if (40.3..40.8).contains(&x) && frame < 64 {

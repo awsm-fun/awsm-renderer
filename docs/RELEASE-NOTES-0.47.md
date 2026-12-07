@@ -4,13 +4,12 @@
 
 0.47 is a minor version because it changes source compatibility: three
 enums became `#[non_exhaustive]` and one gained a variant (see Breaking).
-What it changes on screen is bloom under TAA.
+What it changes on screen is bloom under TAA, and bloom at its default
+parameters, which was invisible.
 
-**Status of the numbers.** The GPU measurements below were taken with the
-first version of the new prefilter. A review found cases it got wrong, and
-it was rewritten; the rewrite is covered by a CPU mirror of its logic
-(`docs/TAA.md` §3.14) and is still to be measured on the GPU (§7.8 lists
-what). Do not release before that.
+Measured on an M1 Max in Chrome, at 1536x864 (device pixel ratio 1) and
+3024x1964 (a 1512x982 viewport at ratio 2); every number is in
+`docs/TAA.md` §7.8. Not yet checked in Dreidel Derby.
 
 ## Bloom under TAA
 
@@ -30,28 +29,40 @@ what). Do not release before that.
     behind it (a still thin light over a moving background, a cockpit, the
     trim of a car under a chase camera);
   - either is dropped where the resolved image changed, judged by ratio and
-    at the scene's exposure, so a change between two bright levels counts
-    like one between two dim ones; when a hit is 4 times brighter or dimmer
-    than the texel's recent ones; and after a jitter cycle of misses.
-- **A removed source's glow is gone within 12 frames at native scale** (20
-  below it) in the worst case, a source the resolved image cannot show at
-  all; in one frame otherwise.
-- First version, measured on `bloom-post@thinstill` (a 1-px line and a 2-px
-  glint at 50x white, camera still), frame-to-frame change inside the halo,
-  0-255: at 1536x864 mean 1.49, p99 7 → mean 0.19, p99 1; at 3024x1964
-  mean 0.77, p99 3 → mean 0.13, p99 1, with the halo's energy the
-  reference's as before (99.6-100.0%). The harness's dark arena
-  (`ssr-arena`), whole frame at 960x720: 0.526, p99 6 → 0.233, p99 4. Cost
-  on an M1 Max: +0.05 ms a frame at 1536x864, +0.25 ms at 3024x1964. The
-  rewrite reads and writes two more half-size textures and is not yet
-  timed.
-- In motion it is the old behaviour: a texel that holds a moving source
-  keeps less of its history from 0.15 px a frame and none from 0.75.
-- Memory: four half-size `rgba16float` textures (8 bytes per output pixel)
-  while bloom is on and TAA is on with this source; released after 120
-  frames with bloom off. Nothing with TAA off or another source selected.
-  With no AA, MSAA and SMAA, and with TAA without bloom, frames are
-  bit-identical to 0.46.11 (first version; to be checked again).
+    at the scene's exposure; when a hit is 4 times brighter or dimmer than
+    the texel's recent ones; and when the texel has been missed for two
+    frames longer than it ever was between two hits.
+- **Still image** (`bloom-post@thinstill`: a 1-px line and a 2-px glint at
+  50x white), frame-to-frame change inside the halo ring, 0-255: at
+  1536x864 mean 1.49 / 1.45, p99 7 / 7 → mean 0.18 / 0.35, p99 1 / 2; at
+  3024x1964 mean 0.77 / 0.63, p99 3 / 4 → mean 0.13 / 0.10, p99 1 / 1. The
+  halo's energy is the reference's as before (99.7-100.0%). At render scale
+  0.67 / 0.5: 0.82 / 1.12 → 0.14 / 0.18. The harness's dark arena
+  (`ssr-arena`), whole frame at 960x720: 0.526, p99 6 → 0.232, p99 4.
+- **A still source thinner than a pixel over a moving background**
+  (`bloom-post@thinback`): 103% of the reference's halo with no frame under
+  101% (`CurrentFrame`: 102%, lowest frame 83%), changing by 0.28 a frame,
+  p99 3, against 1.88, p99 30.
+- **In motion** it is the old behaviour: a texel that holds a moving source
+  keeps less of its history from 0.15 px a frame and none from 0.75. In
+  that band a source shows 96-99% of its glow. Nothing more is left behind
+  a source moving at 8 px a frame than before, and under a camera turning
+  5 px a frame over an HDR sky the frames are bit-identical to
+  `CurrentFrame`'s.
+- **Changes are followed at once**, with one exception. A light switched on
+  has its whole glow on that frame. A bright source changing level (50 to
+  500 and back) is followed on that frame at EV -4, 0 and +4. Bloom
+  switched off and on again reads no stale history (the first frame is
+  bit-identical to `CurrentFrame`'s). The exception: a thin source that is
+  removed leaves 14%, 11%, 8%, 3% of its glow on the next four frames at
+  1536x864 (1% at 3024x1964; 10-17% fading over 8 frames at render scale
+  0.67 / 0.5). It is never longer than 10 frames.
+- **Cost**: +0.08 ms a frame at 1536x864 and +0.32 ms at 3024x1964 on a
+  scene that is bright all over, +0.05 / +0.11 ms on a dark one; four
+  half-size `rgba16float` textures (8 bytes per output pixel), released
+  after 120 frames with bloom off. Nothing with TAA off or another source
+  selected. With no AA, MSAA and SMAA, and with TAA without bloom, frames
+  are bit-identical to 0.46.11.
 - If the new shader does not build on a device, a warning is logged and
   bloom runs as with `CurrentFrame`; `set_anti_aliasing` does not fail.
 - `Resolved` was described as "a steady but dimmer glow (12-25%)".
@@ -59,6 +70,16 @@ what). Do not release before that.
   at 1536x864 and 51% at 3024x1964, and at 3024x1964 that halo is less
   steady than `CurrentFrame`'s. It stays for a transparent-pipeline HUD
   that must bloom.
+
+## Fixed
+
+- **Bloom at its default parameters was on and invisible.** The bloom
+  uniform's first upload was skipped when the configuration equalled the
+  values its CPU copy is seeded with (threshold 1, knee 0.5, intensity 1,
+  scatter 1), so the GPU buffer stayed zeroed and the result was multiplied
+  by an intensity of 0. In every AA mode. A scene that sets any of the four
+  to another value was not affected. A scene that turns bloom on and leaves
+  them alone now blooms.
 
 ## What to do
 
@@ -118,8 +139,9 @@ what). Do not release before that.
 
 `docs/TAA.md` §6. For bloom under TAA: above 0.75 px of motion a frame the
 glow of a source thinner than a pixel changes from frame to frame as with
-`CurrentFrame`; a source thinner than a pixel that dims while the resolved
-image shows no change keeps its old glow for up to 12 frames (20 below
-native scale); a thin source in front of a moving background that is itself
-above the bloom threshold loses the benefit; not yet checked in Dreidel
-Derby.
+`CurrentFrame`; a thin source that is removed leaves up to 17% of its glow
+fading over 4 to 8 frames; a source that carries less than about a fifth of
+the light under a footprint fades over 8 frames when switched off; a thin
+source in front of a background that is itself above the bloom threshold,
+and one far thinner than a render pixel over a moving background below
+render scale 1, get no benefit; not yet checked in Dreidel Derby.

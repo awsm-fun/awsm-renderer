@@ -112,18 +112,19 @@ pub enum TaaBloomSource {
     /// along that source's motion vector (the camera's rotation for sky),
     /// fading out between 0.15 and 0.75 pixels of motion a frame; a texel
     /// the jitter missed keeps its own, whatever moves behind it. Either is
-    /// dropped where the resolved image changed (judged by ratio, at the
-    /// scene's exposure), when a hit is 4 times brighter or dimmer than the
-    /// texel's recent ones, and after a jitter cycle of misses in a row: a
-    /// removed source's glow is gone within 12 frames at native scale (20
-    /// below), in one frame when the resolved image shows the change.
+    /// dropped where the resolved image changed (by ratio: 19% is ignored,
+    /// 2 times drops it all), when a hit is 4 times brighter or dimmer than
+    /// the texel's recent ones, and when the texel has been missed for two
+    /// frames longer than it ever was between two hits (8 at most): a
+    /// removed source's glow is gone within 10 frames in the worst case, in
+    /// one to four where the resolved image shows the change.
     ///
     /// Costs four half-size `rgba16float` textures (8 bytes per output
-    /// pixel) and one heavier dispatch; nothing while TAA is off or another
-    /// source is selected, and the textures are released once bloom has
-    /// been off for 120 frames. If its shader does not build on a device,
-    /// bloom falls back to `CurrentFrame` with a warning. HUD and depth of
-    /// field as `CurrentFrame`.
+    /// pixel) and a heavier first dispatch (`docs/TAA.md` §7.8); nothing
+    /// while TAA is off or another source is selected, and the textures are
+    /// released once bloom has been off for 120 frames. If its shader does
+    /// not build on a device, bloom falls back to `CurrentFrame` with a
+    /// warning. HUD and depth of field as `CurrentFrame`.
     #[default]
     Stabilized,
     /// This frame's HDR render (`composite`, jittered, at render size), as
