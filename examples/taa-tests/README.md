@@ -110,33 +110,41 @@ source for every TAA session (default: the renderer's), and `frame-cost`'s
 `reference` captures of the same frames, analysed off-line (halo ring: 4 to
 32 px from the source's core at 1536x864).
 
-More variants and gates for the stabilised prefilter (added after its
-review; not yet run on a GPU):
+More variants and gates for the stabilised prefilter (`docs/TAA.md` 7.8
+has their numbers):
 
-- `bloom-post@thinback`: `@thinstill` with the floor sliding 0.1 m a frame
-  under the still sources, back and forth every 30 frames (a still thin
-  source over a moving background). `@thinhidden`: the two sources never
-  shown (the background a halo is measured against). `@thinfirefly`: shown
-  for frame 30 only. `bloom-post@pulse`: the scene as authored, camera
-  held, `emissive-10` at 50 with a step to 500 from k40 to k70.
-  `<scene>@yaw`: the frame-0 camera turning in place 0.3 degrees a frame
-  (sky pixels move with no vector in the velocity target; `env-ibl@yaw`).
+- `bloom-post@thinback`: `@thinstill` with the two sources a tenth as thick
+  (well under a pixel at 1536x864; `&thin=<factor>` scales the thin sources
+  of every `@thin...` variant, e.g. `&thin=0.5` at 3024x1964) and the floor
+  sliding 0.05 units a frame under them, back and forth every 6 frames: a
+  still thin source over a background that moves 2 px a frame and more.
+  `@thinhidden` / `@thinbackhidden`: the same views with the two sources
+  never shown (what a halo is measured against). `@thinfirefly`: shown for
+  frame 30 only. `bloom-post@pulse`: the scene as authored, camera held,
+  `emissive-10` at 50 with a step to 500 from k40 to k70.
+  `bloom-post@chase`: a 20x emissive gain running along the three emissive
+  spheres, 6 frames on each (a bright pattern travelling over still
+  geometry, as a scrolling emissive texture does). `<scene>@yaw`: the
+  frame-0 camera turning in place, `&yaw=<degrees a frame>` (default 0.3;
+  sky pixels move with no vector in the velocity target; `env-ibl@yaw`).
 - `&bloom=on|off`, `&ev=<stops>`, `&bloomthr=<threshold>`: post-processing
   overrides for every session. `&scale=0.67` / `0.5` as everywhere.
 - `mode=gate&gates=halo` (default scenes `bloom-post@thinstill`,
   `@thinback`): the halo of the thin sources over frames k40..=71 against
-  64-phase references with the sources shown and hidden. PASS iff its mean
-  energy is within 5% of the reference's, no frame is below 85%, and its
-  frame-to-frame change has p99 <= 4.
+  64-phase references with the sources shown and hidden, and against the
+  plain prefilter (`CurrentFrame`) on the same frames. PASS iff its mean
+  energy is within 5% of the reference's or of the plain prefilter's, no
+  frame is below 85% of the reference, and its frame-to-frame change has
+  p99 <= 4 or a mean of at most half the plain prefilter's.
 - `mode=gate&gates=offon` (`bloom-post@thin`): bloom off from k30 to k59
   while the camera orbits, on at k60; PASS iff k60 is bit-identical to the
   same run with `CurrentFrame` (no stale history is read).
   `gates=bloom` runs both.
 - Ratchets (`RATCHETS` in `src/gates.rs`): `converged:bloom-post` and
   `flicker:ssr-arena` failed their bound before this work and still do;
-  they pass at their last measured value and fail above it. A scene with no
-  lockstep reference (`converged:ssr-arena`: SSR temporal) is reported as
-  INFO "not run" instead of FAIL.
+  they pass at or below their measured value (0.125; 0.25 with p99 4) and
+  fail above it. A scene with no lockstep reference (`converged:ssr-arena`:
+  SSR temporal) is reported as INFO "not run" instead of FAIL.
 
 URL params: `scenes=a,b`, `aa=msaa,smaa,none,taa`, `size=WxH`,
 `frames=5,60`, `k=30,90`, `runs=2`, `warmup=8`, `phases=64`, `set=…`,

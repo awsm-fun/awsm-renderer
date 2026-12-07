@@ -318,15 +318,43 @@ pub fn bloom_thin_hidden_scenario(base: &str) -> Scenario {
 }
 
 /// `bloom-post@thinback` (review item 1): `@thinstill` with the floor under
-/// the sources sliding 0.1 m a frame (2 px a frame and more at 960x720),
-/// back and forth every 30 frames. The sources and the camera are still, so
+/// the sources sliding 0.05 units a frame, back and forth every 6 frames (the
+/// floor's edge stays clear of the sources). The sources and the camera are still, so
 /// the image is `@thinstill`'s (the floor is one flat colour), but the
 /// vectors behind the thin sources are not zero: on a frame the jitter
 /// misses a source, the brightest pixel under a texel is the moving floor.
+///
+/// The line and the glint are a tenth of `@thinstill`'s thickness here
+/// (well under a pixel at 1536x864; `&thin=` scales them further, e.g. 0.5
+/// at 3024x1964): a source a pixel wide or more is in every frame and never
+/// missed. (With the single-fetch logic of the first version forced into
+/// this shader, this scenario's halo is 72% of the reference's and its
+/// frame-to-frame p99 20.)
 pub fn bloom_thin_back_scenario(base: &str) -> Scenario {
+    let mut s = bloom_thin_scenario(base, true);
+    for (name, scale) in s.rescaled.iter_mut() {
+        match *name {
+            "emissive-2" => {
+                scale.y *= 0.1;
+                scale.z *= 0.1;
+            }
+            "emissive-10" => *scale *= 0.1,
+            _ => {}
+        }
+    }
     Scenario {
-        swung: vec![("floor", Vec3::new(0.1, 0.0, 0.0), 30)],
-        ..bloom_thin_scenario(base, true)
+        swung: vec![("floor", Vec3::new(0.05, 0.0, 0.0), 6)],
+        ..s
+    }
+}
+
+/// `bloom-post@thinbackhidden`: `@thinback` with the two sources never
+/// shown (the halo gate's background for it: the same floor, in the same
+/// place).
+pub fn bloom_thin_back_hidden_scenario(base: &str) -> Scenario {
+    Scenario {
+        appear: vec![("emissive-2", u32::MAX), ("emissive-10", u32::MAX)],
+        ..bloom_thin_back_scenario(base)
     }
 }
 
@@ -367,14 +395,46 @@ pub fn bloom_pulse_scenario(base: &str) -> Scenario {
     }
 }
 
+/// `bloom-post@chase` (review item 3, "scrolling emissive"): the bloom scene
+/// as authored, camera held, with a 20x emissive gain running along its
+/// three emissive spheres, 6 frames on each, five rounds from k40. The
+/// spheres bloom at their authored 2 / 5 / 10 times white too, so every
+/// step is one bright level to another, on geometry that does not move: a
+/// bright pattern travelling with no motion vectors, as a scrolling emissive
+/// texture is.
+pub fn bloom_chase_scenario(base: &str) -> Scenario {
+    let mut steps = Vec::new();
+    for round in 0..5u32 {
+        for (i, name) in ["emissive-2", "emissive-5", "emissive-10"]
+            .into_iter()
+            .enumerate()
+        {
+            let from = 40 + 18 * round + 6 * i as u32;
+            steps.push((name, from, from + 6, 20.0));
+        }
+    }
+    Scenario {
+        frames: 140,
+        phases: vec![
+            ("still", 0, 40),
+            ("chase", 40, 130),
+            ("still-again", 130, 140),
+        ],
+        emissive_gain: vec![],
+        emissive_steps: steps,
+        ..bloom_pulse_scenario(base)
+    }
+}
+
 /// `<scene>@yaw` (review item 2): the scene's frame-0 camera turning in
 /// place 0.3 degrees a frame (about 5 px a frame at 960x720 and a 45 degree
-/// field of view). Sky pixels move across the screen with no vector in the
-/// velocity target. Use a scene with an HDR sky (`env-ibl`) and `&bloom=on`.
-pub fn yaw_scenario(base: &str) -> Scenario {
+/// field of view; `degrees` from `&yaw=`). Sky pixels move across the
+/// screen with no vector in the velocity target. Use a scene with an HDR
+/// sky (`env-ibl`: a bright window) and `&bloom=on`.
+pub fn yaw_scenario(base: &str, degrees: f32) -> Scenario {
     Scenario {
         still_camera: true,
-        yaw_per_frame: 0.3f32.to_radians(),
+        yaw_per_frame: degrees.to_radians(),
         ..scenario_for(base)
     }
 }

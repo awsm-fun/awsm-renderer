@@ -317,14 +317,21 @@ impl Session {
             scenario::bloom_thin_fast_scenario(&base_scene, speed)
         } else if variant_scene.ends_with("@thinhidden") {
             scenario::bloom_thin_hidden_scenario(&base_scene)
+        } else if variant_scene.ends_with("@thinbackhidden") {
+            scenario::bloom_thin_back_hidden_scenario(&base_scene)
         } else if variant_scene.ends_with("@thinback") {
             scenario::bloom_thin_back_scenario(&base_scene)
         } else if variant_scene.ends_with("@thinfirefly") {
             scenario::bloom_thin_firefly_scenario(&base_scene)
+        } else if variant_scene.ends_with("@chase") {
+            scenario::bloom_chase_scenario(&base_scene)
         } else if variant_scene.ends_with("@pulse") {
             scenario::bloom_pulse_scenario(&base_scene)
         } else if variant_scene.ends_with("@yaw") {
-            scenario::yaw_scenario(&base_scene)
+            let degrees = crate::url_value("yaw")
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(0.3);
+            scenario::yaw_scenario(&base_scene, degrees)
         } else if variant_scene.ends_with("@thinflash") {
             scenario::bloom_thin_flash_scenario(&base_scene)
         } else if variant_scene.ends_with("@thin") || variant_scene.ends_with("@thinstill") {
@@ -657,6 +664,17 @@ impl Session {
                 .get(*name)
                 .ok_or_else(|| anyhow!("scenario rescaled node `{name}` not in scene"))?;
             let base = self.setup.base(name);
+            // `&thin=<factor>`: the thin sources' thickness (the line's
+            // cross-section, the glints' size), to keep them thinner than a
+            // pixel at another canvas size.
+            let thin = crate::url_value("thin")
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(1.0);
+            let scale = &if *name == "emissive-2" {
+                glam::Vec3::new(scale.x, scale.y * thin, scale.z * thin)
+            } else {
+                *scale * thin
+            };
             // `@thinfast`: moving from its frame on.
             let offset = self
                 .scenario
