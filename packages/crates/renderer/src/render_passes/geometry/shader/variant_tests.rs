@@ -15,15 +15,22 @@ use crate::render_passes::geometry::shader::{
     template::ShaderTemplateGeometry,
 };
 
-fn dynamic_vertex() -> DynamicVertexShaderInfo {
+/// A vertex hook as a registered material would supply it.
+pub(crate) fn dynamic_vertex() -> DynamicVertexShaderInfo {
     DynamicVertexShaderInfo {
         shader_includes: Default::default(),
-        struct_decl: "struct MaterialData { amp: f32, }".to_string(),
+        struct_decl: "struct MaterialData { amp: f32, buf_offset: u32, }".to_string(),
         loader_decl: "fn material_data_load(byte_offset: u32) -> MaterialData { \
-                      return MaterialData(bitcast<f32>(materials[byte_offset / 4u])); }"
+                      return MaterialData(bitcast<f32>(materials[byte_offset / 4u]), \
+                      materials[byte_offset / 4u + 1u]); }"
+            .to_string(),
+        prev_loader_decl: "fn material_data_load_prev(byte_offset: u32) -> MaterialData { \
+                      var data = material_data_load(byte_offset); \
+                      data.buf_offset = materials[byte_offset / 4u + 2u]; return data; }"
             .to_string(),
         wgsl_vertex: "var out: VertexDisplaceOutput; \
-                      out.position = input.position + input.normal * input.material.amp * sin(input.globals.time); \
+                      let height = extras_load_f32(input.material.buf_offset + input.vertex_index); \
+                      out.position = input.position + input.normal * (height + input.material.amp * sin(input.globals.time)); \
                       out.normal = input.normal; out.tangent = input.tangent; return out;"
             .to_string(),
     }

@@ -65,6 +65,8 @@ pub struct DynamicStorageBuffer<K: Key, const ZERO: u8 = 0> {
     /// The original `initial_bytes` argument passed to [`Self::new`],
     /// kept so that [`Self::clear`] can reset to the same starting size.
     initial_bytes_arg: usize,
+    /// The largest power-of-two capacity this buffer may grow to.
+    max_capacity: usize,
     /// TAA (G10): byte ranges allocated since the last
     /// [`Self::take_new_allocations`] — new keys, reused slots and
     /// relocations, i.e. data with no previous-frame value. `None` (the
@@ -97,8 +99,18 @@ impl<K: Key, const ZERO: u8> DynamicStorageBuffer<K, ZERO> {
             gpu_buffer_needs_resize: capacity != initial_bytes,
             label,
             initial_bytes_arg,
+            max_capacity: Self::MAX_BUDDY_CAPACITY,
             new_allocations: None,
         }
+    }
+
+    /// Limits growth to `bytes` (rounded down to a power of two): inserting
+    /// what would need more fails with
+    /// [`DynamicStorageBufferError::CapacityOverflow`].
+    pub fn with_max_capacity(mut self, bytes: usize) -> Self {
+        let bytes = bytes.clamp(MIN_BLOCK, Self::MAX_BUDDY_CAPACITY);
+        self.max_capacity = 1usize << bytes.ilog2();
+        self
     }
 
     /// Starts (`true`) or stops recording newly allocated byte ranges, for a
@@ -122,6 +134,7 @@ impl<K: Key, const ZERO: u8> DynamicStorageBuffer<K, ZERO> {
     /// constructed one (with the same `initial_bytes` and `label`).
     pub fn clear(&mut self) {
         let mut fresh = Self::new(self.initial_bytes_arg, self.label.clone());
+        fresh.max_capacity = self.max_capacity;
         fresh.new_allocations = self.new_allocations.take().map(|_| Vec::new());
         *self = fresh;
     }
@@ -429,12 +442,12 @@ impl<K: Key, const ZERO: u8> DynamicStorageBuffer<K, ZERO> {
     fn grow(&mut self, min_extra: usize) -> Result<(), DynamicStorageBufferError> {
         let old_cap = self.raw_data.len();
 
-        if old_cap >= Self::MAX_BUDDY_CAPACITY {
+        if old_cap >= self.max_capacity {
             tracing::error!(
-                "DynamicStorageBuffer at platform ceiling: \
+                "DynamicStorageBuffer at its ceiling: \
                  capacity={old_cap} used={} max={} label={:?}",
                 self.used_size(),
-                Self::MAX_BUDDY_CAPACITY,
+                self.max_capacity,
                 self.label,
             );
             return Err(DynamicStorageBufferError::CapacityOverflow);
@@ -444,18 +457,18 @@ impl<K: Key, const ZERO: u8> DynamicStorageBuffer<K, ZERO> {
             .checked_add(min_extra)
             .ok_or(DynamicStorageBufferError::CapacityOverflow)?;
 
-        // Double until we meet the requirement, but cap at the platform ceiling.
+        // Double until we meet the requirement, but cap at the ceiling.
         let mut new_cap = old_cap
             .checked_mul(2)
-            .map(|c| c.min(Self::MAX_BUDDY_CAPACITY))
+            .map(|c| c.min(self.max_capacity))
             .ok_or(DynamicStorageBufferError::CapacityOverflow)?;
 
         while new_cap < needed {
-            if new_cap >= Self::MAX_BUDDY_CAPACITY {
+            if new_cap >= self.max_capacity {
                 tracing::error!(
                     "DynamicStorageBuffer cannot grow enough: \
                      needed={needed} max={} used={} label={:?}",
-                    Self::MAX_BUDDY_CAPACITY,
+                    self.max_capacity,
                     self.used_size(),
                     self.label,
                 );
@@ -463,7 +476,7 @@ impl<K: Key, const ZERO: u8> DynamicStorageBuffer<K, ZERO> {
             }
             new_cap = new_cap
                 .checked_mul(2)
-                .map(|c| c.min(Self::MAX_BUDDY_CAPACITY))
+                .map(|c| c.min(self.max_capacity))
                 .ok_or(DynamicStorageBufferError::CapacityOverflow)?;
         }
 

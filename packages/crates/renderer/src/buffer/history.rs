@@ -34,9 +34,8 @@
 //! **One storage buffer for the vertex stage.** The previous transforms, joint
 //! matrices and morph weights share ONE `prev` buffer ([`MotionHistoryBuffer`],
 //! three regions), so the TAA geometry variant binds a single extra storage
-//! buffer. The custom-vertex variants already bind nine storage buffers to the
-//! vertex stage, and Chrome on Apple GPUs allows ten
-//! (`maxStorageBuffersPerShaderStage`). Instance transforms are a vertex
+//! buffer. The custom-vertex variants bind nine others to the vertex stage, and
+//! Chrome on Apple GPUs allows ten (`maxStorageBuffersPerShaderStage`). Instance transforms are a vertex
 //! buffer and keep a prev buffer of their own ([`BufferHistory::sync_own`]).
 //!
 //! **Zero cost when off.** A disabled history owns no buffer, records no

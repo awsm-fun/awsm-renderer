@@ -12,7 +12,9 @@ use std::hash::{Hash, Hasher};
 use awsm_renderer::dynamic_materials::MaterialRegistration;
 use awsm_renderer::materials::Material;
 use awsm_renderer::AwsmRenderer;
-use awsm_renderer_materials::dynamic::{DynamicMaterial, DynamicTextureBinding};
+use awsm_renderer_materials::dynamic::{
+    DynamicBufferBinding, DynamicMaterial, DynamicTextureBinding,
+};
 use awsm_renderer_materials::dynamic_layout::{
     BufferSlotRuntime, FieldType, MaterialLayout, TextureSlotRuntime, UniformFieldRuntime,
     UniformValue,
@@ -294,7 +296,7 @@ fn build_custom(renderer: &mut AwsmRenderer, inst: &MaterialInstance) -> Option<
                 {
                     Some(words) => {
                         if let Some(slot) = dm.buffers.get_mut(i) {
-                            *slot = Some(words);
+                            *slot = Some(DynamicBufferBinding::Words(words));
                         }
                     }
                     // No per-instance data, but a registration default covers it.

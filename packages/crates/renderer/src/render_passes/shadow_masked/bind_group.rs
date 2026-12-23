@@ -37,7 +37,7 @@ use crate::textures::SamplerKey;
 /// Number of fixed buffer bindings on the masked-shadow group 0, before the
 /// texture pool arrays/samplers. Keep in sync with
 /// `shadow_masked_wgsl/bind_groups.wgsl`.
-const MASKED_SHADOW_GROUP0_BUFFER_BINDINGS: u32 = 6;
+const MASKED_SHADOW_GROUP0_BUFFER_BINDINGS: u32 = 7;
 
 /// Masked-shadow group-0 bind group (shadow_view + material data + texture pool).
 pub struct ShadowMaskedBindGroup {
@@ -122,9 +122,14 @@ impl ShadowMaskedBindGroup {
                 5,
                 BindGroupResource::Buffer(BufferBinding::new(&ctx.frame_globals.gpu_buffer)),
             ),
+            // 6: the buffer slots' pool (storage, vertex+fragment)
+            BindGroupEntry::new(
+                6,
+                BindGroupResource::Buffer(BufferBinding::new(&ctx.extras_pool.buffer)),
+            ),
         ];
 
-        // Texture pool: arrays then samplers (binding indices continue from 6).
+        // Texture pool: arrays then samplers (binding indices continue from 7).
         for view in ctx.textures.pool.texture_views() {
             entries.push(BindGroupEntry::new(
                 entries.len() as u32,
@@ -188,8 +193,8 @@ impl ShadowMaskedBindGroup {
 }
 
 /// Builds the masked-shadow group-0 layout: shadow_view (uniform, dynamic
-/// offset, vertex) + 4 fragment storage buffers + frame_globals (uniform,
-/// fragment), then `arrays_len` texture-array bindings, then the pool samplers.
+/// offset, vertex) + 4 storage buffers + frame_globals (uniform) + the
+/// buffer-slot pool (storage, vertex+fragment), then `arrays_len` texture-array bindings, then the pool samplers.
 fn build_layout_key(
     ctx: &mut RenderPassInitContext<'_>,
     arrays_len: u32,
@@ -197,8 +202,17 @@ fn build_layout_key(
     // Re-read the pool deps so the layout matches what `recreate` will bind
     // (tier-padded sampler count).
     let pool = TexturePoolDeps::new(ctx, TexturePoolVisibility::Render)?;
-    let samplers_len = pool.samplers_len;
+    Ok(ctx.bind_group_layouts.get_key(
+        ctx.gpu,
+        BindGroupLayoutCacheKey::new(group0_layout_entries(arrays_len, pool.samplers_len)),
+    )?)
+}
 
+/// The layout's entries, in binding order.
+pub(crate) fn group0_layout_entries(
+    arrays_len: u32,
+    samplers_len: u32,
+) -> Vec<BindGroupLayoutCacheKeyEntry> {
     let shadow_view_v = BindGroupLayoutCacheKeyEntry {
         resource: BindGroupLayoutResource::Buffer(
             BufferBindingLayout::new()
@@ -247,6 +261,7 @@ fn build_layout_key(
         storage_vf(),     // visibility_data — per-vertex UVs read by the custom-vertex vertex hook
         storage_vf(),     // texture_transforms (read by the custom-vertex vertex hook)
         frame_globals_vf, // frame_globals (uniform, vertex+fragment)
+        storage_vf(), // extras_pool (buffer slots, read by the vertex hook and the alpha window)
     ];
     debug_assert_eq!(entries.len() as u32, MASKED_SHADOW_GROUP0_BUFFER_BINDINGS);
 
@@ -275,7 +290,5 @@ fn build_layout_key(
         });
     }
 
-    Ok(ctx
-        .bind_group_layouts
-        .get_key(ctx.gpu, BindGroupLayoutCacheKey { entries })?)
+    entries
 }

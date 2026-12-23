@@ -137,11 +137,12 @@ pub enum BindGroupCreate {
     /// TAA-variant group 1 binds it. Never fires with TAA off.
     MotionHistoryBuffers,
     GeometryMorphTargetWeightsResize,
-    GeometryMorphTargetValuesResize,
+    /// The buffer with the geometry-morph targets and the skin joint
+    /// indices/weights grew.
+    DeformDataResize,
     MaterialMorphTargetWeightsResize,
     MaterialMorphTargetValuesResize,
     SkinJointMatricesResize,
-    SkinJointIndexAndWeightsResize,
     GeometryMeshMetaResize,
     MaterialMeshMetaResize,
     /// Merged geometry pool was reallocated — opaque main must rebind
@@ -203,10 +204,8 @@ pub enum BindGroupCreate {
     /// kept here so a future dynamic-resize path (when MAX_DECAL_COUNT
     /// becomes a per-frame value) doesn't need to add a new variant.
     DecalsResize,
-    /// Dynamic-materials `extras_pool` GPU buffer was reallocated (the
-    /// bump allocator overflowed and the pool grew to 2× capacity).
-    /// Both the opaque and transparent main bind groups bind
-    /// `extras_pool.buffer` and must re-bind the new handle.
+    /// The `extras_pool` GPU buffer was replaced by a bigger one, and
+    /// destroyed: every bind group holding it must be rebuilt.
     ExtrasPoolResize,
     /// GPU light-culling froxel buffers were (re)allocated — either
     /// because the viewport tile count grew, or because the auto-grow
@@ -275,7 +274,22 @@ impl BindGroups {
         if self.create_list.is_empty() {
             return Ok(());
         }
+        let pending = std::mem::take(&mut self.create_list);
+        let result = Self::recreate_for(&pending, ctx, render_passes, picker);
+        if result.is_err() {
+            // Try again next frame. A forgotten mark would leave its groups on
+            // a buffer that may be destroyed by now, failing every submit.
+            self.create_list.extend(pending);
+        }
+        result
+    }
 
+    fn recreate_for(
+        create_list: &HashSet<BindGroupCreate>,
+        ctx: BindGroupRecreateContext<'_>,
+        render_passes: &mut RenderPasses,
+        picker: Option<&mut Picker>,
+    ) -> crate::error::Result<()> {
         #[derive(Hash, Debug, Clone, Copy, PartialEq, Eq)]
         enum FunctionToCall {
             GeometryCamera,
@@ -332,7 +346,7 @@ impl BindGroups {
 
         let mut functions_to_call = HashSet::new();
 
-        for create in self.create_list.drain() {
+        for create in create_list {
             match create {
                 BindGroupCreate::CameraHud => {
                     functions_to_call.insert(FunctionToCall::GeometryCamera);
@@ -393,9 +407,8 @@ impl BindGroups {
                     functions_to_call.insert(FunctionToCall::TransparentMeshMaterial);
                 }
                 BindGroupCreate::GeometryMorphTargetWeightsResize
-                | BindGroupCreate::GeometryMorphTargetValuesResize
-                | BindGroupCreate::SkinJointMatricesResize
-                | BindGroupCreate::SkinJointIndexAndWeightsResize => {
+                | BindGroupCreate::DeformDataResize
+                | BindGroupCreate::SkinJointMatricesResize => {
                     functions_to_call.insert(FunctionToCall::GeometryAnimation);
                     functions_to_call.insert(FunctionToCall::TransparentMain);
                 }
@@ -611,11 +624,13 @@ impl BindGroups {
                     functions_to_call.insert(FunctionToCall::MaterialDecalMain);
                 }
                 BindGroupCreate::ExtrasPoolResize => {
-                    // `extras_pool.buffer` is bound on the opaque
-                    // + transparent main bind groups (see the
-                    // `recreate_main` paths in each pass). A pool
-                    // resize re-allocates the GPU buffer, so both
-                    // groups must re-bind the new handle.
+                    // The pool backs buffer slots: bound on the opaque and
+                    // transparent main groups, and on the masked groups that
+                    // vertex-hook geometry, overlay and shadow draws use. The
+                    // old buffer is destroyed, so a group left out here would
+                    // fail every submit.
+                    functions_to_call.insert(FunctionToCall::GeometryMasked);
+                    functions_to_call.insert(FunctionToCall::ShadowMasked);
                     functions_to_call.insert(FunctionToCall::OpaqueMain);
                     functions_to_call.insert(FunctionToCall::TransparentMain);
                 }

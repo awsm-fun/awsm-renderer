@@ -28,6 +28,10 @@ pub struct DynamicVertexShaderInfo {
     /// accessor, then the material's `wgsl_helpers`
     /// (`MaterialRegistration::module_decls`).
     pub loader_decl: String,
+    /// Auto-generated `fn material_data_load_prev`: the same, with buffer slots
+    /// on what the last frame drew (`dynamic_layout::generate_wgsl_previous_loader`).
+    /// Only the TAA variants declare it.
+    pub prev_loader_decl: String,
     /// The author's WGSL displacement body, verbatim. Wrapped at template-render
     /// time into `fn custom_displace_vertex(input: VertexDisplaceInput) ->
     /// VertexDisplaceOutput { <body> }`.

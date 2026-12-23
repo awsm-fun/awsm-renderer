@@ -85,27 +85,7 @@ impl GeometryBindGroupCamera {
     /// per-frame state) at binding 1 — their lifetimes are identical,
     /// so co-locating them saves a bind-group switch per pass.
     pub async fn new(ctx: &mut RenderPassInitContext<'_>) -> Result<Self> {
-        let bind_group_layout_cache_key = BindGroupLayoutCacheKey {
-            entries: vec![
-                BindGroupLayoutCacheKeyEntry {
-                    resource: BindGroupLayoutResource::Buffer(
-                        BufferBindingLayout::new().with_binding_type(BufferBindingType::Uniform),
-                    ),
-                    visibility_vertex: true,
-                    visibility_fragment: true,
-                    visibility_compute: false,
-                },
-                // FrameGlobals uniform.
-                BindGroupLayoutCacheKeyEntry {
-                    resource: BindGroupLayoutResource::Buffer(
-                        BufferBindingLayout::new().with_binding_type(BufferBindingType::Uniform),
-                    ),
-                    visibility_vertex: true,
-                    visibility_fragment: true,
-                    visibility_compute: false,
-                },
-            ],
-        };
+        let bind_group_layout_cache_key = BindGroupLayoutCacheKey::new(camera_layout_entries());
 
         let bind_group_layout_key = ctx
             .bind_group_layouts
@@ -201,6 +181,54 @@ fn storage_entry(fragment: bool) -> BindGroupLayoutCacheKeyEntry {
     }
 }
 
+fn uniform_entry(dynamic_offset: bool) -> BindGroupLayoutCacheKeyEntry {
+    let mut layout = BufferBindingLayout::new().with_binding_type(BufferBindingType::Uniform);
+    if dynamic_offset {
+        layout = layout.with_dynamic_offset(true);
+    }
+    BindGroupLayoutCacheKeyEntry {
+        resource: BindGroupLayoutResource::Buffer(layout),
+        visibility_vertex: true,
+        visibility_fragment: true,
+        visibility_compute: false,
+    }
+}
+
+/// Group 0: camera, frame globals.
+pub(crate) fn camera_layout_entries() -> Vec<BindGroupLayoutCacheKeyEntry> {
+    vec![uniform_entry(false), uniform_entry(false)]
+}
+
+/// Group 1: transforms and, for TAA's variants (`velocity`), the shared
+/// previous-frame buffer, which only the vertex stage reads.
+pub(crate) fn transforms_layout_entries(velocity: bool) -> Vec<BindGroupLayoutCacheKeyEntry> {
+    let mut entries = vec![storage_entry(true)];
+    if velocity {
+        entries.push(storage_entry(false));
+    }
+    entries
+}
+
+/// Group 2: the mesh meta, as a storage array or as one dynamic-offset uniform.
+pub(crate) fn meta_layout_entries(storage_array: bool) -> Vec<BindGroupLayoutCacheKeyEntry> {
+    vec![if storage_array {
+        storage_entry(true)
+    } else {
+        uniform_entry(true)
+    }]
+}
+
+/// Group 3: morph weights, deform data (morph targets + skin weights), joint
+/// matrices. Every geometry, shadow and TAA-overlay pipeline carries these, so
+/// an entry here costs each of them a storage buffer.
+pub(crate) fn animation_layout_entries() -> Vec<BindGroupLayoutCacheKeyEntry> {
+    vec![
+        storage_entry(true),
+        storage_entry(true),
+        storage_entry(true),
+    ]
+}
+
 /// Bind group for transform buffers in the geometry pass.
 #[derive(Default)]
 pub struct GeometryBindGroupTransforms {
@@ -218,20 +246,8 @@ pub struct GeometryBindGroupTransforms {
 impl GeometryBindGroupTransforms {
     /// Creates the transforms bind group layout.
     pub async fn new(ctx: &mut RenderPassInitContext<'_>) -> Result<Self> {
-        let bind_group_layout_cache_key = BindGroupLayoutCacheKey {
-            entries: vec![
-                // Transform
-                BindGroupLayoutCacheKeyEntry {
-                    resource: BindGroupLayoutResource::Buffer(
-                        BufferBindingLayout::new()
-                            .with_binding_type(BufferBindingType::ReadOnlyStorage),
-                    ),
-                    visibility_vertex: true,
-                    visibility_fragment: true,
-                    visibility_compute: false,
-                },
-            ],
-        };
+        let bind_group_layout_cache_key =
+            BindGroupLayoutCacheKey::new(transforms_layout_entries(false));
 
         let bind_group_layout_key = ctx
             .bind_group_layouts
@@ -256,11 +272,7 @@ impl GeometryBindGroupTransforms {
         }
         let key = ctx.bind_group_layouts.get_key(
             ctx.gpu,
-            BindGroupLayoutCacheKey {
-                // Binding 0 as in the plain layout; binding 1 (previous-frame
-                // state) is read by the vertex stage only.
-                entries: vec![storage_entry(true), storage_entry(false)],
-            },
+            BindGroupLayoutCacheKey::new(transforms_layout_entries(true)),
         )?;
         self.velocity_layout_key.set(Some(key));
         Ok(key)
@@ -382,29 +394,8 @@ pub struct GeometryBindGroupMeta {
 impl GeometryBindGroupMeta {
     /// Creates the metadata bind group layouts (storage + uniform).
     pub async fn new(ctx: &mut RenderPassInitContext<'_>) -> Result<Self> {
-        let storage_layout_cache_key = BindGroupLayoutCacheKey {
-            entries: vec![BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Buffer(
-                    BufferBindingLayout::new()
-                        .with_binding_type(BufferBindingType::ReadOnlyStorage),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            }],
-        };
-        let uniform_layout_cache_key = BindGroupLayoutCacheKey {
-            entries: vec![BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Buffer(
-                    BufferBindingLayout::new()
-                        .with_binding_type(BufferBindingType::Uniform)
-                        .with_dynamic_offset(true),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            }],
-        };
+        let storage_layout_cache_key = BindGroupLayoutCacheKey::new(meta_layout_entries(true));
+        let uniform_layout_cache_key = BindGroupLayoutCacheKey::new(meta_layout_entries(false));
 
         let storage_layout_key = ctx
             .bind_group_layouts
@@ -487,46 +478,7 @@ pub struct GeometryBindGroupAnimation {
 impl GeometryBindGroupAnimation {
     /// Creates the animation bind group layout.
     pub async fn new(ctx: &mut RenderPassInitContext<'_>) -> Result<Self> {
-        let bind_group_layout_cache_key = BindGroupLayoutCacheKey {
-            entries: vec![
-                BindGroupLayoutCacheKeyEntry {
-                    resource: BindGroupLayoutResource::Buffer(
-                        BufferBindingLayout::new()
-                            .with_binding_type(BufferBindingType::ReadOnlyStorage),
-                    ),
-                    visibility_vertex: true,
-                    visibility_fragment: true,
-                    visibility_compute: false,
-                },
-                BindGroupLayoutCacheKeyEntry {
-                    resource: BindGroupLayoutResource::Buffer(
-                        BufferBindingLayout::new()
-                            .with_binding_type(BufferBindingType::ReadOnlyStorage),
-                    ),
-                    visibility_vertex: true,
-                    visibility_fragment: true,
-                    visibility_compute: false,
-                },
-                BindGroupLayoutCacheKeyEntry {
-                    resource: BindGroupLayoutResource::Buffer(
-                        BufferBindingLayout::new()
-                            .with_binding_type(BufferBindingType::ReadOnlyStorage),
-                    ),
-                    visibility_vertex: true,
-                    visibility_fragment: true,
-                    visibility_compute: false,
-                },
-                BindGroupLayoutCacheKeyEntry {
-                    resource: BindGroupLayoutResource::Buffer(
-                        BufferBindingLayout::new()
-                            .with_binding_type(BufferBindingType::ReadOnlyStorage),
-                    ),
-                    visibility_vertex: true,
-                    visibility_fragment: true,
-                    visibility_compute: false,
-                },
-            ],
-        };
+        let bind_group_layout_cache_key = BindGroupLayoutCacheKey::new(animation_layout_entries());
 
         let bind_group_layout_key = ctx
             .bind_group_layouts
@@ -540,6 +492,7 @@ impl GeometryBindGroupAnimation {
 
     /// Recreates the animation bind group.
     pub fn recreate(&mut self, ctx: &BindGroupRecreateContext<'_>) -> Result<()> {
+        let deform_data = ctx.meshes.deform_data.gpu_buffer();
         let descriptor = BindGroupDescriptor::new(
             ctx.bind_group_layouts.get(self.bind_group_layout_key)?,
             Some("Geometry animation"),
@@ -552,20 +505,12 @@ impl GeometryBindGroupAnimation {
                 ),
                 BindGroupEntry::new(
                     1,
-                    BindGroupResource::Buffer(BufferBinding::new(
-                        &ctx.meshes.morphs.geometry.gpu_buffer_values,
-                    )),
+                    BindGroupResource::Buffer(BufferBinding::new(&deform_data)),
                 ),
                 BindGroupEntry::new(
                     2,
                     BindGroupResource::Buffer(BufferBinding::new(
                         &ctx.meshes.skins.matrices_gpu_buffer,
-                    )),
-                ),
-                BindGroupEntry::new(
-                    3,
-                    BindGroupResource::Buffer(BufferBinding::new(
-                        &ctx.meshes.skins.joint_index_weights_gpu_buffer,
                     )),
                 ),
             ],

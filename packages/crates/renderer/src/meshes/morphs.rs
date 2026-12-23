@@ -4,8 +4,9 @@ use std::sync::LazyLock;
 
 use awsm_renderer_core::buffers::{BufferDescriptor, BufferUsage};
 use awsm_renderer_core::renderer::AwsmRendererWebGpu;
-use slotmap::{new_key_type, SlotMap};
+use slotmap::{new_key_type, SecondaryMap, SlotMap};
 
+use super::deform_data::{DeformData, DeformSliceKey};
 use super::error::{AwsmMeshError, Result};
 use crate::bind_groups::BindGroupCreate;
 use crate::bind_groups::BindGroups;
@@ -24,15 +25,18 @@ pub struct Morphs {
 }
 
 impl Morphs {
-    /// Creates morph target buffers.
-    pub fn new(gpu: &AwsmRendererWebGpu) -> Result<Self> {
+    /// Creates morph target buffers. The geometry targets go into
+    /// `deform_data`, the buffer the vertex stage reads skin weights from too.
+    pub(crate) fn new(gpu: &AwsmRendererWebGpu, deform_data: DeformData) -> Result<Self> {
         Ok(Self {
-            geometry: MorphData::new(gpu)?,
-            material: MorphData::new(gpu)?,
+            geometry: MorphData::new(gpu, deform_data)?,
+            material: MorphData::new(gpu, DeformData::new(gpu, "Material Morph Values")?)?,
         })
     }
 
-    /// Writes morph target data to the GPU.
+    /// Writes morph target data to the GPU, except the geometry target values:
+    /// they go with the rest of the deform data
+    /// (`Meshes::write_deform_data_gpu`).
     pub fn write_gpu(
         &mut self,
         logging: &AwsmRendererLogging,
@@ -54,13 +58,17 @@ impl Morphs {
             gpu,
             bind_groups,
             BindGroupCreate::GeometryMorphTargetWeightsResize,
-            BindGroupCreate::GeometryMorphTargetValuesResize,
         )?;
         self.material.write_gpu(
             logging,
             gpu,
             bind_groups,
             BindGroupCreate::MaterialMorphTargetWeightsResize,
+        )?;
+        self.material.values.write_gpu(
+            logging,
+            gpu,
+            bind_groups,
             BindGroupCreate::MaterialMorphTargetValuesResize,
         )?;
         Ok(())
@@ -92,17 +100,13 @@ static BUFFER_USAGE_WEIGHTS: LazyLock<BufferUsage> = LazyLock::new(|| {
         .with_copy_dst()
         .with_copy_src()
 });
-static BUFFER_USAGE_VALUES: LazyLock<BufferUsage> =
-    LazyLock::new(|| BufferUsage::new().with_storage().with_copy_dst());
 
 impl<Key: slotmap::Key, Info: MorphInfo> MorphData<Key, Info> {
     /// Initial size for morph weights buffer.
     pub const WEIGHTS_INITIAL_SIZE: usize = 4096; // 4kB is a good starting point
-    /// Initial size for morph values buffer.
-    pub const VALUES_INITIAL_SIZE: usize = 4096; // 4kB is a good starting point
 
-    /// Creates morph data buffers.
-    pub fn new(gpu: &AwsmRendererWebGpu) -> Result<Self> {
+    /// Creates the weights buffer; the target values go into `values`.
+    pub(crate) fn new(gpu: &AwsmRendererWebGpu, values: DeformData) -> Result<Self> {
         let gpu_buffer_weights = gpu.create_buffer(
             &BufferDescriptor::new(
                 Some("Morph Weights"),
@@ -112,33 +116,17 @@ impl<Key: slotmap::Key, Info: MorphInfo> MorphData<Key, Info> {
             .into(),
         )?;
 
-        let gpu_buffer_values = gpu.create_buffer(
-            &BufferDescriptor::new(
-                Some("Morph Values"),
-                Self::VALUES_INITIAL_SIZE,
-                *BUFFER_USAGE_VALUES,
-            )
-            .into(),
-        )?;
-
         Ok(Self {
             weights: DynamicStorageBuffer::new(
                 Self::WEIGHTS_INITIAL_SIZE,
                 Some("MorphWeights".to_string()),
             ),
-            values: DynamicStorageBuffer::new(
-                Self::VALUES_INITIAL_SIZE,
-                Some("MorphValues".to_string()),
-            ),
+            values,
+            value_slices: SecondaryMap::new(),
             weights_dirty: true,
-            values_dirty: true,
             infos: SlotMap::with_key(),
-            values_alias: slotmap::SecondaryMap::new(),
-            values_alias_refs: slotmap::SecondaryMap::new(),
             gpu_buffer_weights,
-            gpu_buffer_values,
             weights_uploader: crate::buffer::mapped_uploader::MappedUploader::new("Morph Weights"),
-            values_uploader: crate::buffer::mapped_uploader::MappedUploader::new("Morph Values"),
             weights_history: BufferHistory::new("Morph Weights (previous frame)"),
             track_deformed: false,
             deformed: Vec::new(),
@@ -148,11 +136,6 @@ impl<Key: slotmap::Key, Info: MorphInfo> MorphData<Key, Info> {
     /// Mapped-ring upload telemetry for the morph weights buffer.
     pub fn weights_upload_stats(&self) -> crate::buffer::mapped_staging_ring::UploadStats {
         self.weights_uploader.stats()
-    }
-
-    /// Mapped-ring upload telemetry for the morph values buffer.
-    pub fn values_upload_stats(&self) -> crate::buffer::mapped_staging_ring::UploadStats {
-        self.values_uploader.stats()
     }
 
     /// Returns morph info by key.
@@ -214,26 +197,27 @@ impl<Key: slotmap::Key, Info: MorphInfo> MorphData<Key, Info> {
 
         let key = self.infos.insert(morph_buffer_info.clone());
 
-        if let Err(e) = self
+        let slice = self
             .weights
             .update(key, &weights_with_count)
             .map_err(|e| AwsmMeshError::BufferCapacityOverflow(format!("morph weights: {e}")))
             .and_then(|_| {
-                self.values.update(key, values).map_err(|e| {
+                self.values.insert(values).map_err(|e| {
                     AwsmMeshError::BufferCapacityOverflow(format!("morph values: {e}"))
                 })
-            })
-        {
-            // Roll back the info entry (and any successful weights write) so we don't
-            // leak an orphaned key when a buffer update fails.
-            self.weights.remove(key);
-            self.values.remove(key);
-            self.infos.remove(key);
-            return Err(e);
-        }
+            });
+        match slice {
+            Ok(slice) => self.value_slices.insert(key, slice),
+            Err(e) => {
+                // Roll back the info entry (and any successful weights write) so we don't
+                // leak an orphaned key when a buffer update fails.
+                self.weights.remove(key);
+                self.infos.remove(key);
+                return Err(e);
+            }
+        };
 
         self.weights_dirty = true;
-        self.values_dirty = true;
 
         Ok(key)
     }
@@ -253,8 +237,7 @@ impl<Key: slotmap::Key, Info: MorphInfo> MorphData<Key, Info> {
             .get(source)
             .ok_or_else(|| AwsmMeshError::MorphNotFound(format!("{source:?}")))?
             .to_vec();
-        // Collapse alias chains so every alias points at a real slot owner.
-        let owner = self.values_owner(source);
+        let values = self.value_slice(source)?;
 
         let key = self.infos.insert(info);
         if let Err(e) = self
@@ -265,16 +248,22 @@ impl<Key: slotmap::Key, Info: MorphInfo> MorphData<Key, Info> {
             self.infos.remove(key);
             return Err(e);
         }
-        self.values_alias.insert(key, owner);
-        *self.values_alias_refs.entry(owner).unwrap().or_insert(0) += 1;
+        self.values.retain(values);
+        self.value_slices.insert(key, values);
         self.weights_dirty = true;
         Ok(key)
     }
 
-    /// The key whose `values` slot `key` reads — itself unless it's a
-    /// value-sharing instance (see [`Self::insert_instance`]).
-    fn values_owner(&self, key: Key) -> Key {
-        self.values_alias.get(key).copied().unwrap_or(key)
+    fn value_slice(&self, key: Key) -> Result<DeformSliceKey> {
+        self.value_slices
+            .get(key)
+            .copied()
+            .ok_or_else(|| AwsmMeshError::MorphNotFound(format!("{key:?}")))
+    }
+
+    /// Mapped-ring upload telemetry for the buffer holding the target values.
+    pub fn values_upload_stats(&self) -> crate::buffer::mapped_staging_ring::UploadStats {
+        self.values.upload_stats()
     }
 
     /// Removes morph data by key.
@@ -282,42 +271,11 @@ impl<Key: slotmap::Key, Info: MorphInfo> MorphData<Key, Info> {
         self.weights.remove(key);
         self.infos.remove(key);
 
-        if let Some(owner) = self.values_alias.remove(key) {
-            // Value-sharing instance: the shared slot belongs to its owner.
-            if let Some(refs) = self.values_alias_refs.get_mut(owner) {
-                *refs = refs.saturating_sub(1);
-                if *refs == 0 {
-                    self.values_alias_refs.remove(owner);
-                }
-            }
-        } else if self.values_alias_refs.get(key).copied().unwrap_or(0) > 0 {
-            // Values OWNER removed while instances still read its slot:
-            // PROMOTE the slot to a surviving instance so it stays keyed by a
-            // live entry (this key's SlotMap slot may be recycled, which would
-            // collide inside the SecondaryMap-keyed values buffer).
-            let heir = self
-                .values_alias
-                .iter()
-                .find(|(_, o)| **o == key)
-                .map(|(k, _)| k)
-                .expect("alias refs > 0 but no alias found");
-            self.values.rekey(key, heir);
-            self.values_alias.remove(heir);
-            let refs = self.values_alias_refs.remove(key).unwrap_or(1) - 1;
-            for (_, owner) in self.values_alias.iter_mut() {
-                if *owner == key {
-                    *owner = heir;
-                }
-            }
-            if refs > 0 {
-                self.values_alias_refs.insert(heir, refs);
-            }
-        } else {
-            self.values.remove(key);
+        if let Some(slice) = self.value_slices.remove(key) {
+            self.values.release(slice);
         }
 
         self.weights_dirty = true;
-        self.values_dirty = true;
     }
 
     /// Returns the weights buffer offset for a morph key.
@@ -327,12 +285,11 @@ impl<Key: slotmap::Key, Info: MorphInfo> MorphData<Key, Info> {
             .ok_or_else(|| AwsmMeshError::MorphNotFound(format!("{:?}", key)))
     }
 
-    /// Returns the values buffer offset for a morph key. For a value-sharing
-    /// instance this resolves to the SHARED slot it reads (see
-    /// [`Self::insert_instance`]).
+    /// Returns the values buffer offset for a morph key (for an instance, the
+    /// shared data it reads).
     pub fn values_buffer_offset(&self, key: Key) -> Result<usize> {
         self.values
-            .offset(self.values_owner(key))
+            .offset(self.value_slice(key)?)
             .ok_or_else(|| AwsmMeshError::MorphNotFound(format!("{:?}", key)))
     }
 
@@ -419,7 +376,6 @@ impl<Key: slotmap::Key, Info: MorphInfo> MorphData<Key, Info> {
         gpu: &AwsmRendererWebGpu,
         bind_groups: &mut BindGroups,
         bind_group_create_weight_kind: BindGroupCreate,
-        bind_group_create_value_kind: BindGroupCreate,
     ) -> Result<()> {
         if self.weights_dirty {
             let _maybe_span_guard = if logging.cpu.sub_frame() {
@@ -469,47 +425,6 @@ impl<Key: slotmap::Key, Info: MorphInfo> MorphData<Key, Info> {
                 self.weights_history.mark_fresh(offset, size);
             }
         }
-        if self.values_dirty {
-            let _maybe_span_guard = if logging.cpu.sub_frame() {
-                Some(tracing::span!(tracing::Level::INFO, "Morph Values GPU write").entered())
-            } else {
-                None
-            };
-
-            let mut resized = false;
-            if let Some(new_size) = self.values.take_gpu_needs_resize() {
-                self.gpu_buffer_values = gpu.create_buffer(
-                    &BufferDescriptor::new(Some("Morph Values"), new_size, *BUFFER_USAGE_VALUES)
-                        .into(),
-                )?;
-
-                bind_groups.mark_create(bind_group_create_value_kind);
-                resized = true;
-            }
-            if resized {
-                self.values.clear_dirty_ranges();
-                gpu.write_buffer(
-                    &self.gpu_buffer_values,
-                    None,
-                    self.values.raw_slice(),
-                    None,
-                    None,
-                )?;
-            } else {
-                let ranges = self.values.take_dirty_ranges();
-                self.values_uploader.write_dirty_ranges(
-                    gpu,
-                    &self.gpu_buffer_values,
-                    self.values.raw_slice().len(),
-                    self.values.raw_slice(),
-                    &ranges,
-                )?;
-                self.values.recycle_dirty_ranges(ranges);
-            }
-
-            self.values_dirty = false;
-        }
-
         Ok(())
     }
 }
@@ -517,25 +432,17 @@ impl<Key: slotmap::Key, Info: MorphInfo> MorphData<Key, Info> {
 /// Morph target data and GPU buffers.
 pub struct MorphData<Key: slotmap::Key, Info> {
     weights: DynamicStorageBuffer<Key>,
-    values: DynamicStorageBuffer<Key>,
+    /// The store holding the target deltas (geometry morphs share theirs with
+    /// the skin weights).
+    values: DeformData,
+    /// Each entry's target deltas. An instance ([`Self::insert_instance`])
+    /// owns its WEIGHTS (per-instance animation state) but holds its source's
+    /// deltas, which are static geometry data.
+    value_slices: SecondaryMap<Key, DeformSliceKey>,
     weights_dirty: bool,
-    values_dirty: bool,
     infos: SlotMap<Key, Info>,
-    /// Target-VALUE sharing for per-instance morphs (prefab clones): an
-    /// instance inserted via [`Self::insert_instance`] owns its own WEIGHTS
-    /// slot (per-instance animation state) but reads the big target-delta
-    /// stream from another key's `values` slot. Maps `instance → the key
-    /// whose values slot it reads` (always a non-alias owner; chains are
-    /// collapsed at insert).
-    values_alias: slotmap::SecondaryMap<Key, Key>,
-    /// Owner-side alias count; on owner removal with live aliases the values
-    /// slot is PROMOTED to a surviving alias (see [`Self::remove`]) so the
-    /// slot's key always names a live morph entry.
-    values_alias_refs: slotmap::SecondaryMap<Key, usize>,
     pub(crate) gpu_buffer_weights: web_sys::GpuBuffer,
-    pub(crate) gpu_buffer_values: web_sys::GpuBuffer,
     weights_uploader: crate::buffer::mapped_uploader::MappedUploader,
-    values_uploader: crate::buffer::mapped_uploader::MappedUploader,
     /// TAA: last frame's weights (same layout and offsets as
     /// `gpu_buffer_weights`). Only the geometry morphs enable it (material
     /// morphs do not move vertices). Disabled, owning nothing, unless TAA is

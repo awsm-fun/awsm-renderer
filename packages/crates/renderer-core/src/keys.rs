@@ -21,3 +21,9 @@ new_key_type! {
     /// Opaque key for samplers.
     pub struct SamplerKey;
 }
+
+new_key_type! {
+    /// Opaque key for a buffer slice the application's compute shaders write
+    /// (`AwsmRenderer::add_gpu_written_buffer`).
+    pub struct GpuWrittenBufferKey;
+}

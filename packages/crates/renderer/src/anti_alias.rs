@@ -116,10 +116,11 @@ pub const TAA_COLOR_ATTACHMENT_BYTES_PER_SAMPLE: u32 = 36;
 
 /// Storage buffers visible to the vertex stage in the largest TAA geometry
 /// variant (masked + custom-vertex): materials, material meta, the geometry
-/// pool, texture transforms (group 0), transforms + the shared previous-frame
-/// buffer (group 1), morph weights + values, joint matrices + joint weights
-/// (group 3). Chrome on Apple GPUs allows exactly 10, which is why the
-/// previous transforms, joint matrices and morph weights share one buffer.
+/// pool, texture transforms, the buffer-slot pool (group 0), transforms + the
+/// shared previous-frame buffer (group 1), morph weights, deform data (morph
+/// targets + skin weights), joint matrices (group 3). Chrome on Apple GPUs
+/// allows exactly 10, which is why the previous transforms, joint matrices and
+/// morph weights share one buffer, and the deform data another.
 pub const TAA_GEOMETRY_STORAGE_BUFFERS: u32 = 10;
 
 /// Where TAA's motion vectors come from on this device
@@ -139,15 +140,15 @@ pub enum TaaVelocityPath {
 /// of the fallback's deforming-mesh velocity overlay
 /// ([`TaaFallbackOverlay`]): transforms + the shared previous-frame buffer
 /// (group 1), the mesh-meta storage array (group 2, non-instanced draws under
-/// `indirect-first-instance`), morph weights + values, joint matrices + joint
-/// weights (group 3). The uniform-meta and instanced variants need 6.
+/// `indirect-first-instance`), morph weights, deform data, joint matrices
+/// (group 3). The uniform-meta and instanced variants need 5.
 /// `wgsl_validation` counts them in the generated shaders.
-pub const TAA_OVERLAY_STORAGE_BUFFERS: u32 = 7;
+pub const TAA_OVERLAY_STORAGE_BUFFERS: u32 = 6;
 
-/// The same for the overlay's vertex-hook (custom-vertex) variant: the four
+/// The same for the overlay's vertex-hook (custom-vertex) variant: the five
 /// buffers a hook may read on group 0 (materials, material meta, the geometry
-/// pool, texture transforms: a hook can sample textures in the vertex stage),
-/// plus groups 1 and 3 (the meta is a uniform). Equal to
+/// pool, texture transforms, the buffer-slot pool: a hook can sample textures
+/// and read buffer slots), plus groups 1 and 3 (the meta is a uniform). Equal to
 /// [`TAA_GEOMETRY_STORAGE_BUFFERS`].
 pub const TAA_OVERLAY_CUSTOM_VERTEX_STORAGE_BUFFERS: u32 = 10;
 
@@ -1200,6 +1201,18 @@ impl AwsmRenderer {
         self.instances.set_motion_history(per_vertex);
         self.meshes.skins.set_motion_history(per_vertex);
         self.meshes.morphs.geometry.set_motion_history(per_vertex);
+    }
+
+    /// Whether vertex hooks are evaluated a second time, for the vertex's
+    /// position last frame: TAA, except on a prep-pass fallback whose overlay
+    /// leaves them out. GPU-written buffers keep their history only then.
+    pub(crate) fn vertex_hooks_have_previous(&self) -> bool {
+        let formats = &self.render_textures.formats;
+        self.anti_aliasing.taa.is_some()
+            && (!formats.taa_prep_velocity(&self.anti_aliasing)
+                || formats
+                    .taa_fallback_overlay(&self.anti_aliasing)
+                    .vertex_hooks())
     }
 
     /// The scene resolution: swap-chain size scaled by

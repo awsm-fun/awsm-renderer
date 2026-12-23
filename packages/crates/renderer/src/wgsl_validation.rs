@@ -34,6 +34,8 @@ use crate::render_passes::material_transparent::shader::template::ShaderTemplate
 use crate::render_passes::shared::material::cache_key::ShaderMaterialVertexAttributes;
 
 /// Parse + validate `src` with naga; panic with a readable error on failure.
+/// A compute shader must also fit the storage-buffer limit (render pipelines
+/// are held to it stage by stage in `wgsl_layout_tests`).
 fn naga_validate(src: &str, label: &str) {
     let module = match naga::front::wgsl::parse_str(src) {
         Ok(m) => m,
@@ -50,6 +52,19 @@ fn naga_validate(src: &str, label: &str) {
         panic!(
             "{label}: naga WGSL VALIDATION failed:\n{}",
             e.emit_to_string(src)
+        );
+    }
+    let compute = |e: &naga::EntryPoint| e.stage == naga::ShaderStage::Compute;
+    if module.entry_points.iter().any(compute) {
+        let count = module
+            .global_variables
+            .iter()
+            .filter(|(_, v)| matches!(v.space, naga::AddressSpace::Storage { .. }))
+            .count() as u32;
+        let max = crate::wgsl_layout_tests::MAX_STORAGE_BUFFERS;
+        assert!(
+            count <= max,
+            "{label}: {count} storage buffers, limit {max}"
         );
     }
 }
@@ -1257,7 +1272,7 @@ fn custom_froxel_lights_accessors_validate() {
     }
 }
 
-fn transparent_first_party_key(
+pub(crate) fn transparent_first_party_key(
     base: ShadingBase,
     msaa: Option<u32>,
 ) -> ShaderCacheKeyMaterialTransparent {
@@ -1284,6 +1299,49 @@ fn transparent_first_party_key(
         dynamic_vertex_shader: None,
         froxel_slice_count: crate::render_passes::light_culling::buffers::DEFAULT_SLICE_COUNT,
     }
+}
+
+/// Transparent modules for the layout check (`wgsl_layout_tests`): the
+/// built-in families, plain and instanced, and a custom material with a vertex
+/// hook. `(label, wgsl)`.
+pub(crate) fn transparent_layout_variants() -> Vec<(String, String)> {
+    let mut keys = Vec::new();
+    for base in [
+        ShadingBase::Pbr,
+        ShadingBase::Unlit,
+        ShadingBase::Toon,
+        ShadingBase::Flipbook,
+    ] {
+        for instancing in [false, true] {
+            let mut key = transparent_first_party_key(base, None);
+            key.instancing_transforms = instancing;
+            keys.push((format!("transparent {base:?} inst={instancing}"), key));
+        }
+    }
+    let hook = crate::render_passes::geometry::shader::variant_tests::dynamic_vertex();
+    let mut key = transparent_first_party_key(ShadingBase::Custom, None);
+    key.dispatch_hash = 1;
+    key.dynamic_shader_id = Some(MaterialShaderId::from_dynamic_raw(
+        MaterialShaderId::DYNAMIC_START,
+    ));
+    key.dynamic_shader = Some(DynamicShaderInfo {
+        shader_includes: awsm_renderer_materials::ShaderIncludes::all(),
+        struct_decl: hook.struct_decl.clone(),
+        loader_decl: hook.loader_decl.clone(),
+        wgsl_fragment: "return TransparentShadingOutput(vec4<f32>(input.material.amp));"
+            .to_string(),
+    });
+    key.dynamic_vertex_shader = Some(hook);
+    keys.push(("transparent hook".to_string(), key));
+    keys.into_iter()
+        .map(|(label, key)| {
+            let src = ShaderTemplateMaterialTransparent::try_from(&key)
+                .unwrap()
+                .into_source()
+                .unwrap();
+            (label, src)
+        })
+        .collect()
 }
 
 #[test]
@@ -3850,29 +3908,18 @@ fn taa_prev_functions_mirror_current() {
 /// Every TAA fallback velocity-overlay variant, rendered: the three plain
 /// draw shapes and a vertex-hook material, each in the shipping and the debug
 /// check variant. `(label, key, wgsl)`.
-fn taa_overlay_variants() -> Vec<(
+pub(crate) fn taa_overlay_variants() -> Vec<(
     String,
     crate::render_passes::taa_overlay::shader::cache_key::ShaderCacheKeyTaaOverlay,
     String,
 )> {
-    use crate::render_passes::geometry::shader::cache_key::DynamicVertexShaderInfo;
     use crate::render_passes::taa_overlay::shader::{
         cache_key::{ShaderCacheKeyTaaOverlay, TaaOverlayCustomVertex},
         template::ShaderTemplateTaaOverlay,
     };
     let hook = TaaOverlayCustomVertex {
         shader_id: MaterialShaderId::PBR,
-        dynamic_vertex: DynamicVertexShaderInfo {
-            shader_includes: Default::default(),
-            struct_decl: "struct MaterialData { amp: f32, }".to_string(),
-            loader_decl: "fn material_data_load(byte_offset: u32) -> MaterialData { \
-                          return MaterialData(bitcast<f32>(materials[byte_offset / 4u])); }"
-                .to_string(),
-            wgsl_vertex: "var out: VertexDisplaceOutput; \
-                          out.position = input.position + input.normal * input.material.amp * sin(input.globals.time); \
-                          out.normal = input.normal; out.tangent = input.tangent; return out;"
-                .to_string(),
-        },
+        dynamic_vertex: crate::render_passes::geometry::shader::variant_tests::dynamic_vertex(),
         texture_pool_arrays_len: 2,
         texture_pool_samplers_len: 2,
     };
@@ -3984,8 +4031,8 @@ fn taa_overlay_storage_buffers_fit_the_tiers() {
     assert_eq!(hook_max, TAA_OVERLAY_CUSTOM_VERTEX_STORAGE_BUFFERS);
     for (limit, tier) in [
         (4, TaaFallbackOverlay::Off),
-        (6, TaaFallbackOverlay::Off),
-        (7, TaaFallbackOverlay::NoVertexHooks),
+        (5, TaaFallbackOverlay::Off),
+        (6, TaaFallbackOverlay::NoVertexHooks),
         // The WebGPU default.
         (8, TaaFallbackOverlay::NoVertexHooks),
         (9, TaaFallbackOverlay::NoVertexHooks),

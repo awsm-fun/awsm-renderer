@@ -381,6 +381,7 @@ reactive.
 | `AwsmRenderer::reset_temporal_history()` | Camera cuts. Forgets all TAA history and restarts the jitter cycle. |
 | `AwsmRenderer::reset_motion_history(transform_key)` | An object teleported: its subtree, instances and skins get zero motion this frame. Call it in the frame of the jump, after setting the new transform. |
 | `Transforms::reset_history(transform_key)` | The same for one transform only (children not included). |
+| `AwsmRenderer::reset_gpu_written_buffer_history(key)` | A simulation the app writes to a GPU-written buffer was restarted or jumped: the surfaces vertex hooks move from it get zero motion for one frame. |
 | `Skins::reset_history`, morph `reset_history` | Lower-level, per skin and morph set (`reset_motion_history` calls these). |
 
 All are free when TAA is off. The renderer resets the TAA history itself on
@@ -435,7 +436,7 @@ against flicker.
 - `AwsmRenderer::taa_fallback_overlay() -> TaaFallbackOverlay`: on the
   fallback path, which deforming meshes get exact vectors from the velocity
   overlay (§3.10): `All` (10 or more storage buffers per stage), `NoVertexHooks`
-  (7-9: vertex-hook meshes stay reactive) or `Off` (fewer than 7).
+  (6-9: vertex-hook meshes stay reactive) or `Off` (fewer than 6).
 - `AwsmRenderer::set_taa_fallback_storage_limit_override(Option<u32>)`:
   replaces the device's storage-buffer limit in that decision, for testing
   each outcome on a capable device (next `set_anti_aliasing`).
@@ -571,6 +572,14 @@ separate buffers needed 12 in the largest variant. The region bases and
   range gets `prev = current` (G10): an object that appears has zero motion,
   never a stale vector from a recycled slot. A relocated instancer block gets
   one frame of zero motion.
+- A GPU-written buffer with history (`add_gpu_written_buffer(words, true)`)
+  keeps its previous contents in the buffer-slot pool, next to the current
+  ones, because a vertex hook's stage has no storage buffer left for them.
+  What the frame draws is copied aside before the geometry pass and becomes
+  the previous contents at the end of the frame, so a write in between cannot
+  pass for something that was drawn. A new or reset buffer gets
+  `prev = current`. It is copied every frame, because the renderer cannot see
+  whether the app wrote it.
 - The previous depth (a depth-format copy, bound as `texture_depth_2d`) and
   the previous velocity (a copy of the velocity target, same format) are
   copied right after the resolve, their only reader. On the fallback path
@@ -945,15 +954,16 @@ same triangles.
   depths differ by ulps); the shipping compare loses none, and every drawn
   mesh wrote pixels.
 - **Limits.** The overlay's vertex stage binds what the geometry pass's TAA
-  vertex stage binds: 7 storage buffers (transforms, `prev_state`, mesh meta
-  array, morph weights and values, joint matrices and weights), 10 for a
-  vertex hook (plus materials, material meta, the geometry pool and texture
-  transforms on group 0; a hook can sample textures). `TaaFallbackOverlay`
-  is a pure function of the device's limit: 10 or more covers everything;
-  7-9 (the WebGPU default is 8) covers skins, morphs and instances and leaves
-  vertex-hook meshes reactive; below 7 there is no overlay.
-  `wgsl_validation` counts the bindings of each generated variant against
-  those constants. A hook variant's fragment stage also sees the texture
+  vertex stage binds: 6 storage buffers (transforms, `prev_state`, mesh meta
+  array, morph weights, deform data, joint matrices), 10 for a vertex hook
+  (its mesh meta is a uniform; plus materials, material meta, the geometry
+  pool, texture transforms and the buffer-slot pool on group 0; a hook can
+  sample textures and read buffer slots). `TaaFallbackOverlay` is a pure function of the device's limit: 10 or
+  more covers everything; 6-9 (the WebGPU default is 8) covers skins, morphs
+  and instances and leaves vertex-hook meshes reactive; below 6 there is no
+  overlay. `wgsl_validation` counts the bindings of each generated variant
+  against those constants, and `wgsl_layout_tests` those of every render
+  pipeline's layout. A hook variant's fragment stage also sees the texture
   pool's arrays plus the two identity targets; past the device's
   sampled-texture limit that hook stays reactive.
 - **Previous state.** With the overlay the joint matrices, morph weights and
@@ -1501,7 +1511,7 @@ measure flicker too).
   8 B/px copy.
 - **The 32-byte fallback** on a device with fewer than 10 storage buffers per
   stage loses vertex-hook motion (those meshes are reactive instead), and
-  below 7 also skin, morph and per-instance motion (§3.10). With 10 or more
+  below 6 also skin, morph and per-instance motion (§3.10). With 10 or more
   its vectors match the geometry path's (§7.3).
   Two of the overlay's cases are verified only indirectly: no bundled scene
   has a masked (alpha-tested) deforming mesh (the identity test needs no
@@ -1654,7 +1664,7 @@ built; its comparisons between the paths hold.
 With the velocity overlay (§3.10), 960x720, the M1's 10 storage buffers
 (`TaaFallbackOverlay::All`):
 
-| | Geometry target | Fallback, overlay | Fallback, no overlay (before it; a limit below 7 measures the same) |
+| | Geometry target | Fallback, overlay | Fallback, no overlay (before it; a limit below 6 measures the same) |
 |---|---|---|---|
 | Vectors (`?mode=vectors`, 120 lines) | 120/120 | 120/120 | 103/115 |
 | `taa-vertex-hook` analytic max, k30 / k60 | 0.00155 / 0.00151 px | 0.00029 / 0.00030 px | 2.14 / 2.11 px (hook motion absent) |

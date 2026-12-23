@@ -1,4 +1,4 @@
-// `instance_attrs` (binding 9) uses `InstanceAttr`; declare the struct here
+// `instance_attrs` uses `InstanceAttr`; declare the struct here
 // so the binding's type is in scope at parse time.
 {% include "shared_wgsl/instance_attrs.wgsl" %}
 
@@ -13,32 +13,30 @@ struct TransformPacked {
 @group(0) @binding(1) var<storage, read> transforms: array<TransformPacked>;
 @group(0) @binding(2) var<storage, read> materials: array<u32>;
 @group(0) @binding(3) var<storage, read> geometry_morph_weights: array<f32>;
-@group(0) @binding(4) var<storage, read> geometry_morph_values: array<f32>;
+// Morph target deltas + skin joint indices/weights, as in the geometry pass.
+@group(0) @binding(4) var<storage, read> deform_data: array<f32>;
 @group(0) @binding(5) var<storage, read> skin_joint_matrices: array<mat4x4<f32>>;
-// Joint buffer - indexed per original vertex (matches morph pattern)
-// We interleave indices with weights and get our index back losslessly via bitcast
-// Layout: vertex 0: [joints_0, joints_1, ...], vertex 1: [joints_0, joints_1, ...], etc.
-@group(0) @binding(6) var<storage, read> skin_joint_index_weights: array<f32>;
-@group(0) @binding(7) var<storage, read> texture_transforms: array<TextureTransform>;
-@group(0) @binding(8) var opaque_tex: texture_2d<f32>;
-@group(0) @binding(9) var<storage, read> instance_attrs: array<InstanceAttr>;
+@group(0) @binding(6) var<storage, read> texture_transforms: array<TextureTransform>;
+@group(0) @binding(7) var opaque_tex: texture_2d<f32>;
+@group(0) @binding(8) var<storage, read> instance_attrs: array<InstanceAttr>;
 // ─── Lights (folded into group 0) ──────────────────────────────────
-@group(0) @binding(10) var ibl_filtered_env_tex: texture_cube<f32>;
-@group(0) @binding(11) var ibl_filtered_env_sampler: sampler;
-@group(0) @binding(12) var ibl_irradiance_tex: texture_cube<f32>;
-@group(0) @binding(13) var ibl_irradiance_sampler: sampler;
-@group(0) @binding(14) var brdf_lut_tex: texture_2d<f32>;
-@group(0) @binding(15) var brdf_lut_sampler: sampler;
-@group(0) @binding(16) var<uniform> lights_info: LightsInfoPacked;
+@group(0) @binding(9) var ibl_filtered_env_tex: texture_cube<f32>;
+@group(0) @binding(10) var ibl_filtered_env_sampler: sampler;
+@group(0) @binding(11) var ibl_irradiance_tex: texture_cube<f32>;
+@group(0) @binding(12) var ibl_irradiance_sampler: sampler;
+@group(0) @binding(13) var brdf_lut_tex: texture_2d<f32>;
+@group(0) @binding(14) var brdf_lut_sampler: sampler;
+@group(0) @binding(15) var<uniform> lights_info: LightsInfoPacked;
 // Lights are uniform. Same fixed-size 1024-entry array as the opaque pass.
-@group(0) @binding(17) var<uniform> lights: array<LightPacked, 1024>;
+@group(0) @binding(16) var<uniform> lights: array<LightPacked, 1024>;
 // Renderer-wide per-frame uniform (time / delta_time / frame_count /
 // resolution). Rides alongside camera; see
 // `shared_wgsl/frame_globals.wgsl`.
-@group(0) @binding(18) var<uniform> frame_globals_raw: FrameGlobalsRaw;
+@group(0) @binding(17) var<uniform> frame_globals_raw: FrameGlobalsRaw;
 // Renderer-wide variable-length per-material data pool — backs
-// custom-material `BufferSlot` declarations on transparents.
-@group(0) @binding(19) var<storage, read> extras_pool: array<u32>;
+// custom-material `BufferSlot` declarations on transparents, in the vertex
+// hook and the fragment.
+@group(0) @binding(18) var<storage, read> extras_pool: array<u32>;
 // ─── Light-culling readback ───────────────────────────────────────
 // `cull_params` + `lights_storage` are the merged consumer-side
 // bindings the GPU light-culling pass writes. The transparent shader
@@ -68,8 +66,8 @@ struct CullParams {
     _pad3: u32,
     _pad4: u32,
 };
-@group(0) @binding(20) var<uniform> cull_params: CullParams;
-@group(0) @binding(21) var<storage, read> lights_storage: array<u32>;
+@group(0) @binding(19) var<uniform> cull_params: CullParams;
+@group(0) @binding(20) var<storage, read> lights_storage: array<u32>;
 
 // ─── Shadow bind group (group 1) ───────────────────────────────────
 // Includes the shared shadow bindings (atlas + cube + EVSM + globals

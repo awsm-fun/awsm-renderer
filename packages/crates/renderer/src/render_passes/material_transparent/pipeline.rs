@@ -20,8 +20,8 @@ use slotmap::SecondaryMap;
 use crate::anti_alias::AntiAliasing;
 use crate::error::Result;
 use crate::meshes::buffer_info::{
-    MeshBufferInfo, MeshBufferInfoKey, MeshBufferInfos, MeshBufferVertexAttributeInfo,
-    MeshBufferVertexInfo,
+    MeshBufferCustomVertexAttributeInfo, MeshBufferInfo, MeshBufferInfoKey, MeshBufferInfos,
+    MeshBufferVertexAttributeInfo, MeshBufferVertexInfo,
 };
 use crate::meshes::mesh::Mesh;
 use crate::meshes::MeshKey;
@@ -33,6 +33,7 @@ use crate::render_passes::{
         bind_group::MaterialTransparentBindGroups,
         shader::cache_key::ShaderCacheKeyMaterialTransparent,
     },
+    shared::material::cache_key::ShaderMaterialVertexAttributes,
     RenderPassInitContext,
 };
 use crate::render_textures::RenderTextureFormats;
@@ -256,7 +257,7 @@ impl MaterialTransparentPipelines {
             };
             let reactive = shader_cache_key.reactive;
             let shader_key = shaders.get_key(gpu, shader_cache_key).await?;
-            let vbo_layouts = vertex_buffer_layouts(req.mesh, mesh_buffer_info);
+            let vbo_layouts = vertex_buffer_layouts(req.mesh.instanced, mesh_buffer_info);
             let cull_mode = if req.mesh.double_sided {
                 CullMode::None
             } else {
@@ -371,7 +372,7 @@ impl MaterialTransparentPipelines {
         for (req, shader_cache_key) in requests.iter().zip(shader_cache_keys.iter()) {
             let mesh_buffer_info = mesh_buffer_infos.get(req.buffer_info_key)?;
             let shader_key = shaders.get_key(gpu, shader_cache_key.clone()).await?;
-            let vbo_layouts = vertex_buffer_layouts(req.mesh, mesh_buffer_info);
+            let vbo_layouts = vertex_buffer_layouts(req.mesh.instanced, mesh_buffer_info);
             let cull_mode = if req.mesh.double_sided {
                 CullMode::None
             } else {
@@ -592,7 +593,7 @@ pub struct TransparentMeshPipelineRequest<'a> {
         Option<crate::render_passes::geometry::shader::cache_key::DynamicVertexShaderInfo>,
 }
 
-fn vertex_buffer_layouts(mesh: &Mesh, buffer_info: &MeshBufferInfo) -> Vec<VertexBufferLayout> {
+fn vertex_buffer_layouts(instanced: bool, buffer_info: &MeshBufferInfo) -> Vec<VertexBufferLayout> {
     let mut out = vec![VertexBufferLayout {
         // this is the stride across all of the attributes
         // position (12) + normal (12) + tangent (16) = 40 bytes
@@ -620,7 +621,7 @@ fn vertex_buffer_layouts(mesh: &Mesh, buffer_info: &MeshBufferInfo) -> Vec<Verte
         ],
     }];
 
-    if mesh.instanced {
+    if instanced {
         let mut vertex_buffer_layout_instancing = VertexBufferLayout {
             // this is the stride across all of the attributes
             array_stride: MeshBufferVertexInfo::INSTANCING_BYTE_SIZE as u64,
@@ -656,22 +657,29 @@ fn vertex_buffer_layouts(mesh: &Mesh, buffer_info: &MeshBufferInfo) -> Vec<Verte
         .shader_location
         + 1;
 
-    for (shader_location, attribute_info) in (start_shader_location..).zip(
-        buffer_info
-            .triangles
-            .vertex_attributes
-            .iter()
-            .filter(|x| x.is_custom_attribute()),
-    ) {
-        let custom_attribute_info = match attribute_info {
-            MeshBufferVertexAttributeInfo::Custom(info) => info,
-            _ => unreachable!("Expected custom attribute info"),
+    // The location says which attribute it is: the shader has the colour sets
+    // first, then the UV sets (`in_color_set_start`, `in_uv_set_start` in
+    // `shader/template.rs`). The offset follows the list, which is the order
+    // the bytes are packed in.
+    let color_sets = ShaderMaterialVertexAttributes::from(buffer_info)
+        .color_sets
+        .unwrap_or_default();
+
+    for attribute_info in &buffer_info.triangles.vertex_attributes {
+        let MeshBufferVertexAttributeInfo::Custom(custom_attribute_info) = attribute_info else {
+            continue;
         };
 
         attributes.push(VertexAttribute {
             format: custom_attribute_info.vertex_format(),
             offset,
-            shader_location,
+            shader_location: start_shader_location
+                + match custom_attribute_info {
+                    MeshBufferCustomVertexAttributeInfo::Colors { index, .. } => *index,
+                    MeshBufferCustomVertexAttributeInfo::TexCoords { index, .. } => {
+                        color_sets + index
+                    }
+                },
         });
 
         offset += attribute_info.vertex_size() as u64;
@@ -684,4 +692,141 @@ fn vertex_buffer_layouts(mesh: &Mesh, buffer_info: &MeshBufferInfo) -> Vec<Verte
     });
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::dynamic_materials::ShadingBase;
+    use crate::meshes::buffer_info::{
+        MeshBufferAttributeIndexInfo, MeshBufferTriangleDataInfo, MeshBufferTriangleInfo,
+    };
+    use crate::render_passes::material_transparent::shader::template::ShaderTemplateMaterialTransparent;
+
+    fn color(index: u32) -> MeshBufferVertexAttributeInfo {
+        MeshBufferVertexAttributeInfo::Custom(MeshBufferCustomVertexAttributeInfo::Colors {
+            index,
+            data_size: 4,
+            component_len: 4,
+        })
+    }
+
+    fn uv(index: u32) -> MeshBufferVertexAttributeInfo {
+        MeshBufferVertexAttributeInfo::Custom(MeshBufferCustomVertexAttributeInfo::TexCoords {
+            index,
+            data_size: 4,
+            component_len: 2,
+        })
+    }
+
+    fn buffer_info(vertex_attributes: &[MeshBufferVertexAttributeInfo]) -> MeshBufferInfo {
+        MeshBufferInfo {
+            visibility_geometry_vertex: None,
+            transparency_geometry_vertex: None,
+            triangles: MeshBufferTriangleInfo {
+                count: 0,
+                vertex_attribute_indices: MeshBufferAttributeIndexInfo { count: 0 },
+                vertex_attributes: vertex_attributes.to_vec(),
+                vertex_attributes_size: 0,
+                triangle_data: MeshBufferTriangleDataInfo {
+                    size_per_triangle: 12,
+                    total_size: 0,
+                },
+            },
+            geometry_morph: None,
+            material_morph: None,
+            skin: None,
+        }
+    }
+
+    /// The vertex inputs of the generated shader, by name.
+    fn shader_locations(info: &MeshBufferInfo, instanced: bool) -> BTreeMap<String, u32> {
+        let mut key = crate::wgsl_validation::transparent_first_party_key(ShadingBase::Pbr, None);
+        key.instancing_transforms = instanced;
+        key.attributes = info.into();
+        let source = ShaderTemplateMaterialTransparent::try_from(&key)
+            .unwrap()
+            .into_source()
+            .unwrap();
+        let module = naga::front::wgsl::parse_str(&source).unwrap();
+        let entry = module
+            .entry_points
+            .iter()
+            .find(|e| e.stage == naga::ShaderStage::Vertex)
+            .unwrap();
+        let naga::TypeInner::Struct { members, .. } =
+            &module.types[entry.function.arguments[0].ty].inner
+        else {
+            panic!("the vertex input is not a struct");
+        };
+        members
+            .iter()
+            .filter_map(|member| match member.binding {
+                Some(naga::Binding::Location { location, .. }) => {
+                    Some((member.name.clone().unwrap(), location))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whatever order the attributes are packed in, the shader's `color_n` and
+    /// `uv_n` get the format and the bytes of colour set and UV set `n`.
+    #[test]
+    fn custom_attributes_reach_the_shader_inputs_of_their_name() {
+        let orders: [&[MeshBufferVertexAttributeInfo]; 6] = [
+            &[uv(0), color(0)],
+            &[color(0), uv(0)],
+            &[uv(0), uv(1), color(0)],
+            &[color(0), uv(0), uv(1)],
+            &[uv(1), color(1), uv(0), color(0)],
+            &[uv(0)],
+        ];
+        for attributes in orders {
+            for instanced in [false, true] {
+                let label = format!("{attributes:?} instanced={instanced}");
+                let info = buffer_info(attributes);
+                let locations = shader_locations(&info, instanced);
+                let layouts = vertex_buffer_layouts(instanced, &info);
+
+                let mut bound: Vec<u32> = layouts
+                    .iter()
+                    .flat_map(|layout| &layout.attributes)
+                    .map(|attribute| attribute.shader_location)
+                    .collect();
+                bound.sort_unstable();
+                let mut declared: Vec<u32> = locations.values().copied().collect();
+                declared.sort_unstable();
+                assert_eq!(bound, declared, "{label}");
+
+                let custom = layouts.last().unwrap();
+                let mut offset = 0;
+                for attribute in attributes {
+                    let (name, format) = match attribute {
+                        MeshBufferVertexAttributeInfo::Custom(
+                            MeshBufferCustomVertexAttributeInfo::Colors { index, .. },
+                        ) => (format!("color_{index}"), VertexFormat::Float32x4),
+                        MeshBufferVertexAttributeInfo::Custom(
+                            MeshBufferCustomVertexAttributeInfo::TexCoords { index, .. },
+                        ) => (format!("uv_{index}"), VertexFormat::Float32x2),
+                        _ => unreachable!(),
+                    };
+                    let expected = VertexAttribute {
+                        format,
+                        offset,
+                        shader_location: locations[&name],
+                    };
+                    assert!(
+                        custom.attributes.contains(&expected),
+                        "{label}: {name} should be {expected:?}, bound: {:?}",
+                        custom.attributes
+                    );
+                    offset += attribute.vertex_size() as u64;
+                }
+                assert_eq!(custom.array_stride, offset, "{label}");
+            }
+        }
+    }
 }

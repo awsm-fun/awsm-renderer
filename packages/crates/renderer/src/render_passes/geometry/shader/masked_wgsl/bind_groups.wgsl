@@ -31,11 +31,15 @@
 // Per-material UV transforms (KHR_texture_transform). Referenced by
 // `texture_transform_uvs` in textures.wgsl.
 @group(0) @binding(5) var<storage, read> texture_transforms: array<TextureTransform>;
+// The buffer slots' pool, for the vertex hook and the alpha window, and the
+// helpers that read it.
+@group(0) @binding(6) var<storage, read> extras_pool: array<u32>;
+{% include "shared_wgsl/extras.wgsl" %}
 {% for i in 0..texture_pool_arrays_len %}
-@group(0) @binding({{ 6 + i }}u) var pool_tex_{{ i }}: texture_2d_array<f32>;
+@group(0) @binding({{ 7 + i }}u) var pool_tex_{{ i }}: texture_2d_array<f32>;
 {% endfor %}
 {% for i in 0..texture_pool_samplers_len %}
-@group(0) @binding({{ 6 + texture_pool_arrays_len + i }}u) var pool_sampler_{{ i }}: sampler;
+@group(0) @binding({{ 7 + texture_pool_arrays_len + i }}u) var pool_sampler_{{ i }}: sampler;
 {% endfor %}
 
 // === Group 1: transforms (vertex) — mirrors geometry bind_groups ===
@@ -50,6 +54,5 @@ struct TransformPacked {
 
 // === Group 3: morph + skin animation (vertex) — mirrors geometry bind_groups ===
 @group(3) @binding(0) var<storage, read> geometry_morph_weights: array<f32>;
-@group(3) @binding(1) var<storage, read> geometry_morph_values: array<f32>;
+@group(3) @binding(1) var<storage, read> deform_data: array<f32>;
 @group(3) @binding(2) var<storage, read> skin_joint_matrices: array<mat4x4<f32>>;
-@group(3) @binding(3) var<storage, read> skin_joint_index_weights: array<f32>;

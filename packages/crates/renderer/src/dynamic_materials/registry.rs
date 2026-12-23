@@ -8,7 +8,11 @@ use std::hash::{Hash, Hasher};
 
 use awsm_renderer_materials::{MaterialAlphaMode, MaterialShaderId};
 
-use awsm_renderer_materials::dynamic::{DynamicMaterialContext, DynamicTextureBinding};
+use awsm_renderer_core::keys::GpuWrittenBufferKey;
+use awsm_renderer_materials::dynamic::{
+    BufferSlice, DynamicBufferBinding, DynamicMaterial, DynamicMaterialContext,
+    DynamicTextureBinding,
+};
 use awsm_renderer_materials::dynamic_layout::MaterialLayout;
 use awsm_renderer_materials::TextureContext;
 
@@ -130,9 +134,18 @@ impl<'a> DynamicMaterialContext for DynamicMaterialPackContext<'a> {
         &self,
         shader_id: MaterialShaderId,
         buffer_slot_index: usize,
-    ) -> Option<(u32, u32)> {
-        self.extras
-            .and_then(|pool| pool.slice_for(shader_id, buffer_slot_index))
+        binding: Option<&DynamicBufferBinding>,
+    ) -> Option<BufferSlice> {
+        let pool = self.extras?;
+        if let Some(DynamicBufferBinding::GpuWritten(key)) = binding {
+            return pool.gpu_written_slice(*key);
+        }
+        let (offset, length) = pool.slice_for(shader_id, buffer_slot_index)?;
+        Some(BufferSlice {
+            offset,
+            length,
+            previous_offset: offset,
+        })
     }
 }
 
@@ -932,6 +945,13 @@ impl DynamicMaterials {
                     &reg.layout,
                 ),
                 loader_decl: reg.module_decls(),
+                prev_loader_decl:
+                    awsm_renderer_materials::dynamic_layout::generate_wgsl_previous_loader(
+                        "MaterialData",
+                        "material_data_load_prev",
+                        "material_data_load",
+                        &reg.layout,
+                    ),
                 wgsl_vertex,
             },
         )
@@ -1455,8 +1475,8 @@ pub struct MaterialRegistration {
     /// pipeline template at the `{% match shader_id %}` site.
     pub wgsl_fragment: String,
     /// Default buffer-slot data, one `Vec<u32>` per `BufferSlot` in
-    /// declaration order. Passed at registration time to the extras
-    /// pool's bump allocator; per-instance overrides (the per-instance
+    /// declaration order. Written to the extras pool at registration time;
+    /// per-instance overrides (the per-instance
     /// `MaterialInstance::buffer_overrides`) can also override.
     /// Empty Vec for slots without a registration default.
     pub buffer_defaults: Vec<Vec<u32>>,
@@ -1632,34 +1652,15 @@ impl crate::AwsmRenderer {
         // variant must (re)build on the next finalize even with no texture change.
         self.masked_dynamic_dirty = true;
         // Assign extras-pool slices for any buffer-slot defaults
-        // declared on the registration. Per-instance overrides
-        // (the per-instance MaterialInstance.buffer_overrides) can
-        // overwrite these per instance — the bridge calls
-        // `extras_pool.assign_or_update` directly for those.
-        for (slot_index, data) in buffer_defaults.iter().enumerate() {
-            if data.is_empty() {
-                continue;
-            }
-            match self
-                .extras_pool
-                .assign_or_update(&self.gpu, id, slot_index, data)
-            {
-                Ok(outcome) => {
-                    if outcome.resized {
-                        self.bind_groups
-                            .mark_create(crate::bind_groups::BindGroupCreate::ExtrasPoolResize);
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        "extras_pool: failed to assign default for ({:?}, {}): {:?}",
-                        id,
-                        slot_index,
-                        e
-                    );
-                }
-            }
-        }
+        // declared on the registration. An instance's own words
+        // overwrite them (`upload_dynamic_material_buffers`).
+        self.assign_buffer_words(
+            id,
+            buffer_defaults
+                .iter()
+                .enumerate()
+                .map(|(slot, words)| (slot, words.as_slice())),
+        );
         // Scheduler bridge: submit the material to the pipeline-readiness
         // scheduler so its lifecycle is observable via the status stream /
         // `pipeline_group_status` (the editor polls
@@ -1696,7 +1697,8 @@ impl crate::AwsmRenderer {
     /// / `_length` resolve to those bytes. The registration-time `buffer_defaults`
     /// path only covers material-level defaults; per-instance `buffer_overrides`
     /// flow through HERE — without this call the slice stays `(0, 0)` and the
-    /// shader's `extras_load_*` reads pool[0] (zero → black).
+    /// shader's `extras_load_*` reads pool[0]. Slots bound to a GPU-written
+    /// buffer need nothing uploaded and are skipped.
     ///
     /// Call BEFORE [`Materials::insert`]/`update`: `insert` packs the payload by
     /// reading `extras_pool.slice_for`, so the slice must exist first.
@@ -1708,26 +1710,184 @@ impl crate::AwsmRenderer {
         let crate::materials::Material::Custom(dm) = material else {
             return;
         };
-        for (slot_index, data) in dm.buffers.iter().enumerate() {
-            let Some(words) = data else { continue };
-            if words.is_empty() {
-                continue;
-            }
-            match self
-                .extras_pool
-                .assign_or_update(&self.gpu, dm.shader_id, slot_index, words)
+        self.assign_buffer_words(
+            dm.shader_id,
+            dm.buffers
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, binding)| match binding {
+                    Some(DynamicBufferBinding::Words(words)) => Some((slot, words.as_slice())),
+                    _ => None,
+                }),
+        );
+    }
+
+    /// Writes CPU words to the slices of `shader_id`'s slots.
+    fn assign_buffer_words<'a>(
+        &mut self,
+        shader_id: MaterialShaderId,
+        words: impl Iterator<Item = (usize, &'a [u32])>,
+    ) {
+        let mut outcome = extras_pool::AssignOutcome::default();
+        for (slot, words) in words.filter(|(_, words)| !words.is_empty()) {
+            if let Err(e) =
+                self.extras_pool
+                    .assign_or_update(&self.gpu, shader_id, slot, words, &mut outcome)
             {
-                Ok(outcome) => {
-                    if outcome.resized {
-                        self.bind_groups
-                            .mark_create(crate::bind_groups::BindGroupCreate::ExtrasPoolResize);
-                    }
-                }
-                Err(e) => tracing::warn!(
-                    "extras_pool: per-instance buffer assign failed (slot {slot_index}): {e:?}"
-                ),
+                tracing::warn!(
+                    "extras_pool: buffer assign failed ({shader_id:?}, slot {slot}): {e}"
+                );
             }
         }
+        if outcome.resized {
+            self.bind_groups
+                .mark_create(crate::bind_groups::BindGroupCreate::ExtrasPoolResize);
+        }
+        // Live instances hold the old offset, which is free for reuse now.
+        if outcome.moved {
+            self.repack_materials(|material| material.shader_id == shader_id);
+        }
+    }
+
+    /// Packs the matching custom materials again, after a slice they read
+    /// moved or went away.
+    fn repack_materials(&mut self, matches: impl Fn(&DynamicMaterial) -> bool) {
+        let keys: Vec<_> = self
+            .materials
+            .iter()
+            .filter(|(_, material)| {
+                matches!(material, crate::materials::Material::Custom(dm) if matches(dm))
+            })
+            .map(|(key, _)| key)
+            .collect();
+        for key in keys {
+            self.materials.update(
+                key,
+                &self.textures,
+                &self.dynamic_materials,
+                &self.extras_pool,
+                |_| {},
+            );
+        }
+    }
+
+    /// Adds a buffer of `words` 32-bit words for the application's own compute
+    /// passes to write and custom materials to read, in the vertex hook and
+    /// the fragment. It starts zeroed.
+    ///
+    /// Bind it to a material's buffer slot with
+    /// [`Self::set_material_gpu_buffer`]; several materials can read one
+    /// buffer, and materials sharing a shader can read different ones. Write
+    /// it through [`Self::gpu_written_buffer`].
+    ///
+    /// With `history`, the renderer also keeps what the last frame drew, and
+    /// the vertex hook reads that when it is evaluated for TAA's motion
+    /// vectors: write the hook once, and a surface it displaces from the
+    /// buffer gets correct vectors. It doubles the memory and, with TAA on,
+    /// copies the buffer twice a frame. Without `history` the displacement
+    /// itself counts as standing still. See
+    /// `docs/dynamic-materials/contract-vertex.md`.
+    ///
+    /// [`Self::remove_all`] removes these buffers with the rest of the scene;
+    /// keys from before it must not be used after it.
+    ///
+    /// # Errors
+    ///
+    /// When `words` is 0, or the pool all these buffers share would exceed
+    /// what the device can bind (`maxStorageBufferBindingSize`).
+    pub fn add_gpu_written_buffer(
+        &mut self,
+        words: u32,
+        history: bool,
+    ) -> crate::error::Result<GpuWrittenBufferKey> {
+        let mut resized = false;
+        let key = self
+            .extras_pool
+            .add_gpu_written(&self.gpu, words, history, &mut resized);
+        // Also on an error: the pool may have grown before it.
+        if resized {
+            self.bind_groups
+                .mark_create(crate::bind_groups::BindGroupCreate::ExtrasPoolResize);
+        }
+        Ok(key.map_err(AwsmDynamicMaterialError::ExtrasPool)?)
+    }
+
+    /// Where to write a buffer from [`Self::add_gpu_written_buffer`]. `None`
+    /// once it is removed.
+    ///
+    /// Writes must be submitted before `render()`, or recorded in the
+    /// `first_pass` hook (which has
+    /// [`RenderContext::gpu_written_buffer`](crate::render::RenderContext::gpu_written_buffer)).
+    /// Fetch it again each time: adding buffers or materials can replace the
+    /// underlying buffer, and using the old one is a validation error.
+    pub fn gpu_written_buffer(
+        &self,
+        key: GpuWrittenBufferKey,
+    ) -> Option<extras_pool::GpuWrittenBuffer<'_>> {
+        self.extras_pool.gpu_written(key)
+    }
+
+    /// Points the buffer slot `slot` of one custom material at a GPU-written
+    /// buffer, or back at its words with `None`.
+    ///
+    /// Per material: a cheap variant (`set_mesh_cheap_material`) of a surface
+    /// the buffer moves needs the same binding, or the surface jumps when the
+    /// variant takes over.
+    pub fn set_material_gpu_buffer(
+        &mut self,
+        material: crate::materials::MaterialKey,
+        slot: &str,
+        buffer: Option<GpuWrittenBufferKey>,
+    ) -> crate::error::Result<()> {
+        let unknown_slot = || AwsmDynamicMaterialError::UnknownBufferSlot(slot.to_string());
+        let crate::materials::Material::Custom(dm) = self.materials.get(material)? else {
+            return Err(unknown_slot().into());
+        };
+        let index = self
+            .dynamic_materials
+            .get(dm.shader_id)
+            .and_then(|reg| reg.layout.buffers.iter().position(|b| b.name == slot))
+            .ok_or_else(unknown_slot)?;
+        if let Some(key) = buffer {
+            if self.extras_pool.gpu_written(key).is_none() {
+                return Err(AwsmDynamicMaterialError::UnknownGpuWrittenBuffer(key).into());
+            }
+        }
+        self.materials.update(
+            material,
+            &self.textures,
+            &self.dynamic_materials,
+            &self.extras_pool,
+            |material| {
+                if let crate::materials::Material::Custom(dm) = material {
+                    if dm.buffers.len() <= index {
+                        dm.buffers.resize(index + 1, None);
+                    }
+                    dm.buffers[index] = buffer.map(DynamicBufferBinding::GpuWritten);
+                }
+            },
+        );
+        Ok(())
+    }
+
+    /// Tells TAA that a buffer with history jumped: the next frame draws its
+    /// contents as standing still instead of streaking from the old ones.
+    /// Call it when the simulation is reset or teleported. A new buffer
+    /// starts that way, and one the application did not write since the last
+    /// frame has no motion anyway.
+    pub fn reset_gpu_written_buffer_history(&mut self, key: GpuWrittenBufferKey) {
+        self.extras_pool.reset_history(key);
+    }
+
+    /// Removes a GPU-written buffer. Materials still bound to it read
+    /// `<slot>_length == 0` from then on. `false` if it was already gone.
+    pub fn remove_gpu_written_buffer(&mut self, key: GpuWrittenBufferKey) -> bool {
+        let removed = self.extras_pool.remove_gpu_written(key);
+        if removed {
+            let bound = Some(DynamicBufferBinding::GpuWritten(key));
+            self.repack_materials(|material| material.buffers.contains(&bound));
+        }
+        removed
     }
 
     /// Per-frame reconcile: route each opaque PBR material to its
@@ -1918,11 +2078,9 @@ impl crate::AwsmRenderer {
     /// registered or has already been removed.
     ///
     /// Releases any extras-pool slices owned by the shader_id back to
-    /// the free list — the next equal-length `assign_or_update` will
-    /// reclaim the bytes. This is the editor's edit→re-register cycle
-    /// closing back on itself; without it every recompile leaks the
-    /// previous slice into the pool's used region until the bump
-    /// allocator grows past the leak.
+    /// the free list. This is the editor's edit→re-register cycle closing
+    /// back on itself; without it every recompile would leak the previous
+    /// slice.
     pub fn unregister_material(
         &mut self,
         shader_id: MaterialShaderId,
@@ -2440,6 +2598,101 @@ mod tests {
             "combined masked + custom-vertex shadow shader failed naga validation:\n{}",
             errors.join("\n")
         );
+    }
+
+    /// A vertex hook reads its buffer slots in every module it is compiled
+    /// into, and the TAA modules evaluate it a second time on the previous
+    /// contents.
+    #[cfg(feature = "dynamic-material-validation")]
+    #[test]
+    fn a_vertex_hook_reads_buffer_slots_in_every_pass() {
+        use crate::render_passes::geometry::shader::{
+            custom_vertex_cache_key::ShaderCacheKeyGeometryCustomVertex,
+            custom_vertex_template::ShaderTemplateGeometryCustomVertex,
+        };
+        use awsm_renderer_materials::dynamic_layout::{
+            BufferSlotRuntime, FieldType, UniformFieldRuntime,
+        };
+
+        let mut dm = DynamicMaterials::new();
+        for (name, alpha_mode) in [
+            ("cloth", MaterialAlphaMode::Opaque),
+            ("cloth_masked", MaterialAlphaMode::Mask { cutoff: 0.5 }),
+            ("cloth_blend", MaterialAlphaMode::Blend),
+        ] {
+            let mut r = reg(name, 1, 1);
+            r.alpha_mode = alpha_mode;
+            // A vec3, so that the struct starts (and its tail words follow)
+            // at a 16-byte alignment.
+            r.layout.uniforms.push(UniformFieldRuntime {
+                name: "tint".to_string(),
+                ty: FieldType::Vec3,
+            });
+            for slot in ["positions", "normals"] {
+                r.layout.buffers.push(BufferSlotRuntime {
+                    name: slot.to_string(),
+                });
+            }
+            r.wgsl_fragment = if alpha_mode == MaterialAlphaMode::Blend {
+                "return TransparentShadingOutput(vec4<f32>(input.material.tint, 0.5));"
+            } else {
+                "return OpaqueShadingOutput(input.material.tint, 1.0);"
+            }
+            .to_string();
+            r.alpha_wgsl = Some("return input.material.tint.x;".to_string());
+            r.wgsl_vertex = Some(
+                "var o: VertexDisplaceOutput;\n\
+                 let p = extras_load_vec4_f32(input.material.positions_offset + input.vertex_index * 4u);\n\
+                 let n = extras_load_vec4_f32(input.material.normals_offset + input.vertex_index * 4u);\n\
+                 o.position = p.xyz; o.normal = n.xyz; o.tangent = input.tangent;\n\
+                 return o;"
+                    .to_string(),
+            );
+            let id = dm.insert(r).unwrap();
+            let mut errors = Vec::new();
+            match alpha_mode {
+                MaterialAlphaMode::Opaque => {
+                    errors.extend(dm.validate_dynamic_vertex_wgsl(id));
+                    errors.extend(dm.validate_dynamic_vertex_shadow_wgsl(id));
+                }
+                MaterialAlphaMode::Mask { .. } => {
+                    errors.extend(dm.validate_dynamic_masked_vertex_wgsl(id));
+                    errors.extend(dm.validate_dynamic_masked_vertex_shadow_wgsl(id));
+                }
+                MaterialAlphaMode::Blend => {
+                    errors.extend(dm.validate_dynamic_vertex_transparent_wgsl(id));
+                }
+            }
+            assert!(errors.is_empty(), "{name}: {}", errors.join("\n"));
+
+            let dynamic_vertex = dm.vertex_shader_info_for(id).unwrap();
+            // shader id + 3 words of alignment, vec3 + 2 (offset, length)
+            // pairs rounded up to 8 words: the tail starts at word 12.
+            assert!(dynamic_vertex
+                .prev_loader_decl
+                .contains("data.positions_offset = material_load_u32(byte_offset / 4u + 12u);"));
+            assert!(dynamic_vertex
+                .prev_loader_decl
+                .contains("data.normals_offset = material_load_u32(byte_offset / 4u + 13u);"));
+            let key = ShaderCacheKeyGeometryCustomVertex {
+                shader_id: id,
+                dynamic_vertex,
+                texture_pool_arrays_len: 1,
+                texture_pool_samplers_len: 1,
+                msaa_samples: None,
+                velocity: true,
+                mip_bias: true,
+                instancing_transforms: false,
+                meta_storage_array: false,
+            };
+            let source = ShaderTemplateGeometryCustomVertex::try_from(&key)
+                .unwrap()
+                .into_source()
+                .unwrap();
+            let errors = naga_validate_module(&source);
+            assert!(errors.is_empty(), "{name} (TAA): {}", errors.join("\n"));
+            assert_eq!(source.matches("material_data_load_prev(").count(), 2);
+        }
     }
 
     /// `wgsl_helpers` reaches every module exactly once (twice would be a

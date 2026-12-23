@@ -27,9 +27,9 @@ fn apply_position_morphs(input: ApplyVertexInput) -> ApplyVertexInput {
             let value_offset = base_values_offset + ({{ i }}u * floats_per_target);
             // Position is at offset 0
             let morph_delta = vec3<f32>(
-                geometry_morph_values[value_offset],
-                geometry_morph_values[value_offset + 1u],
-                geometry_morph_values[value_offset + 2u]
+                deform_data[value_offset],
+                deform_data[value_offset + 1u],
+                deform_data[value_offset + 2u]
             );
             output.position += weight * morph_delta;
         }
@@ -43,9 +43,9 @@ fn apply_position_morphs(input: ApplyVertexInput) -> ApplyVertexInput {
             let value_offset = base_values_offset + (target_index * floats_per_target);
             // Position is at offset 0
             let morph_delta = vec3<f32>(
-                geometry_morph_values[value_offset],
-                geometry_morph_values[value_offset + 1u],
-                geometry_morph_values[value_offset + 2u]
+                deform_data[value_offset],
+                deform_data[value_offset + 1u],
+                deform_data[value_offset + 2u]
             );
 
             output.position += weight * morph_delta;
@@ -81,9 +81,9 @@ fn apply_normal_morphs(input: ApplyVertexInput, normal: vec3<f32>) -> vec3<f32> 
             let value_offset = base_values_offset + ({{ i }}u * floats_per_target);
             // Normal is at offset 3 (after position)
             let morph_delta = vec3<f32>(
-                geometry_morph_values[value_offset + floats_per_position],
-                geometry_morph_values[value_offset + floats_per_position + 1u],
-                geometry_morph_values[value_offset + floats_per_position + 2u]
+                deform_data[value_offset + floats_per_position],
+                deform_data[value_offset + floats_per_position + 1u],
+                deform_data[value_offset + floats_per_position + 2u]
             );
             output += weight * morph_delta;
         }
@@ -97,9 +97,9 @@ fn apply_normal_morphs(input: ApplyVertexInput, normal: vec3<f32>) -> vec3<f32> 
             let value_offset = base_values_offset + (target_index * floats_per_target);
             // Normal is at offset 3 (after position)
             let morph_delta = vec3<f32>(
-                geometry_morph_values[value_offset + floats_per_position],
-                geometry_morph_values[value_offset + floats_per_position + 1u],
-                geometry_morph_values[value_offset + floats_per_position + 2u]
+                deform_data[value_offset + floats_per_position],
+                deform_data[value_offset + floats_per_position + 1u],
+                deform_data[value_offset + floats_per_position + 2u]
             );
 
             output += weight * morph_delta;
@@ -138,9 +138,9 @@ fn apply_tangent_morphs(input: ApplyVertexInput, tangent: vec4<f32>) -> vec4<f32
             let value_offset = base_values_offset + ({{ i }}u * floats_per_target);
             // Tangent is at offset 6 (after position + normal), only read xyz
             let morph_delta = vec3<f32>(
-                geometry_morph_values[value_offset + floats_per_position + floats_per_normal],
-                geometry_morph_values[value_offset + floats_per_position + floats_per_normal + 1u],
-                geometry_morph_values[value_offset + floats_per_position + floats_per_normal + 2u]
+                deform_data[value_offset + floats_per_position + floats_per_normal],
+                deform_data[value_offset + floats_per_position + floats_per_normal + 1u],
+                deform_data[value_offset + floats_per_position + floats_per_normal + 2u]
             );
             output_xyz += weight * morph_delta;
         }
@@ -154,9 +154,9 @@ fn apply_tangent_morphs(input: ApplyVertexInput, tangent: vec4<f32>) -> vec4<f32
             let value_offset = base_values_offset + (target_index * floats_per_target);
             // Tangent is at offset 6 (after position + normal), only read xyz
             let morph_delta = vec3<f32>(
-                geometry_morph_values[value_offset + floats_per_position + floats_per_normal],
-                geometry_morph_values[value_offset + floats_per_position + floats_per_normal + 1u],
-                geometry_morph_values[value_offset + floats_per_position + floats_per_normal + 2u]
+                deform_data[value_offset + floats_per_position + floats_per_normal],
+                deform_data[value_offset + floats_per_position + floats_per_normal + 1u],
+                deform_data[value_offset + floats_per_position + floats_per_normal + 2u]
             );
 
             output_xyz += weight * morph_delta;

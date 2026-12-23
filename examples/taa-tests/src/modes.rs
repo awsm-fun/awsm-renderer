@@ -785,6 +785,24 @@ async fn frame_cost_one(
     use awsm_renderer::profiling;
     let n = p.cost_frames;
     let mut s = Session::open(opts(p, scene, aa)).await?;
+    // `skinclones=N`: N more copies of every visible skinned mesh, each with
+    // its own skin, to weigh the vertex work of the geometry and shadow passes.
+    let copies: usize = crate::url_value("skinclones")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if copies > 0 {
+        let meshes = &s.renderer.meshes;
+        let skinned: Vec<_> = meshes
+            .iter()
+            .filter(|(k, m)| !m.hidden && matches!(meshes.mesh_skin_key(*k), Some(Some(_))))
+            .map(|(k, _)| k)
+            .collect();
+        for source in skinned.iter().flat_map(|k| std::iter::repeat_n(*k, copies)) {
+            s.renderer
+                .clone_mesh(source)
+                .map_err(|e| anyhow!("clone_mesh: {e}"))?;
+        }
+    }
     #[cfg(feature = "taa-phase2")]
     if aa == Aa::Taa {
         s.renderer.set_taa_debug_repeat(repeat);

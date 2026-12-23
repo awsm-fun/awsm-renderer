@@ -34,7 +34,7 @@ use crate::textures::SamplerKey;
 
 /// Number of fixed buffer bindings on the masked group 0, before the texture
 /// pool arrays/samplers. Keep in sync with `masked_wgsl/bind_groups.wgsl`.
-const MASKED_GROUP0_BUFFER_BINDINGS: u32 = 6;
+const MASKED_GROUP0_BUFFER_BINDINGS: u32 = 7;
 
 /// Masked geometry group-0 bind group (buffers + texture pool, fragment-heavy).
 pub struct GeometryMaskedBindGroup {
@@ -121,9 +121,14 @@ impl GeometryMaskedBindGroup {
                     &ctx.textures.texture_transforms_gpu_buffer,
                 )),
             ),
+            // 6: the buffer slots' pool (storage, vertex+fragment)
+            BindGroupEntry::new(
+                6,
+                BindGroupResource::Buffer(BufferBinding::new(&ctx.extras_pool.buffer)),
+            ),
         ];
 
-        // Texture pool: arrays then samplers (binding indices continue from 6).
+        // Texture pool: arrays then samplers (binding indices continue from 7).
         for view in ctx.textures.pool.texture_views() {
             entries.push(BindGroupEntry::new(
                 entries.len() as u32,
@@ -215,7 +220,7 @@ impl GeometryMaskedBindGroup {
     }
 }
 
-/// Builds the masked group-0 bind-group layout: 6 fixed buffer bindings, then
+/// Builds the masked group-0 bind-group layout: 7 fixed buffer bindings, then
 /// `arrays_len` texture-array bindings, then the pool samplers. The sampler
 /// count is taken from the live pool (`TexturePoolDeps`) at the call site, so
 /// re-derive it here for the layout entries.
@@ -226,8 +231,17 @@ fn build_layout_key(
     // Re-read the pool deps so the layout matches what `recreate` will bind
     // (tier-padded sampler count).
     let pool = TexturePoolDeps::new(ctx, TexturePoolVisibility::Render)?;
-    let samplers_len = pool.samplers_len;
+    Ok(ctx.bind_group_layouts.get_key(
+        ctx.gpu,
+        BindGroupLayoutCacheKey::new(group0_layout_entries(arrays_len, pool.samplers_len)),
+    )?)
+}
 
+/// The layout's entries, in binding order.
+pub(crate) fn group0_layout_entries(
+    arrays_len: u32,
+    samplers_len: u32,
+) -> Vec<BindGroupLayoutCacheKeyEntry> {
     let uniform_vf = || BindGroupLayoutCacheKeyEntry {
         resource: BindGroupLayoutResource::Buffer(
             BufferBindingLayout::new().with_binding_type(BufferBindingType::Uniform),
@@ -264,6 +278,7 @@ fn build_layout_key(
         storage_vf(), // material_mesh_metas (read by the custom-vertex vertex hook for UV meta)
         storage_vf(), // visibility_data — per-vertex UVs read by the custom-vertex vertex hook
         storage_vf(), // texture_transforms (read by the custom-vertex vertex hook)
+        storage_vf(), // extras_pool (buffer slots, read by the vertex hook and the alpha window)
     ];
     debug_assert_eq!(entries.len() as u32, MASKED_GROUP0_BUFFER_BINDINGS);
 
@@ -292,7 +307,5 @@ fn build_layout_key(
         });
     }
 
-    Ok(ctx
-        .bind_group_layouts
-        .get_key(ctx.gpu, BindGroupLayoutCacheKey { entries })?)
+    entries
 }

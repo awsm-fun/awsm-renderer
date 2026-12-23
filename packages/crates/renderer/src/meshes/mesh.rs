@@ -52,6 +52,10 @@ impl BillboardMode {
 #[derive(Debug, Clone)]
 pub struct Mesh {
     pub world_aabb: Option<Aabb>, // this is the transformed AABB, used for frustum culling and depth sorting
+    /// Local-space bounds that replace the geometry's own, for a mesh whose
+    /// vertex hook moves it outside them. After the mesh is added, change it
+    /// with `AwsmRenderer::set_mesh_local_bounds`.
+    pub local_bounds: Option<Aabb>,
     pub transform_key: TransformKey,
     pub material_key: MaterialKey,
     pub double_sided: bool,
@@ -159,6 +163,7 @@ impl Mesh {
             instanced,
             hud,
             world_aabb: None,
+            local_bounds: None,
             hidden,
             instance_attr_base: u32::MAX,
             billboard_mode: BillboardMode::None,

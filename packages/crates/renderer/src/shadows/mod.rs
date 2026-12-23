@@ -27,7 +27,7 @@ mod api;
 mod consts;
 mod helpers;
 mod record;
-mod state;
+pub(crate) mod state;
 
 pub use cascade::Cascade;
 pub use config::{ShadowMaskResolution, ShadowsConfig};

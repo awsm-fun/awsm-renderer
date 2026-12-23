@@ -423,6 +423,19 @@ let base = input.material.frames_offset + i * 4u;
 let cell = extras_load_vec4_f32(base);
 ```
 
+The vertex hook and the alpha window have the same helpers and fields. The
+words of a slot come from one of two places:
+
+- **The CPU**: `BufferSlot` defaults, a node's buffer override, or
+  `DynamicBufferBinding::Words`. These are stored per *material definition*:
+  instances of one custom material that upload different words overwrite each
+  other, the last one wins.
+- **The app's own compute passes**: a buffer from
+  `AwsmRenderer::add_gpu_written_buffer`, bound with
+  `set_material_gpu_buffer`. This binding is per *material instance*, so two
+  materials of one definition can read different buffers. See
+  [Data the app computes on the GPU](contract-vertex.md#data-the-app-computes-on-the-gpu).
+
 ### `shared_wgsl/shadow/bind_groups.wgsl`
 
 Shadow maps are bound on the opaque pass, and a prep pass turns them into a
@@ -493,7 +506,7 @@ a **second, alpha-only WGSL window** you author via
 `shared_wgsl/masked_alpha.wgsl`), compiled into the masked visibility
 raster so cut fragments never enter the depth/visibility buffer. The
 window gets your `MaterialData` + the `material_sample_<name>` texture
-helpers, so a texture-alpha or procedural cutout reads the same
+helpers and the `extras_load_*` buffer-slot helpers, so a texture-alpha or procedural cutout reads the same
 per-instance state as the main fragment. **A Mask registration with an
 EMPTY alpha window is downgraded to plain Opaque with a warning** (both
 by the editor bridge at author time and by the player scene-loader at

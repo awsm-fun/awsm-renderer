@@ -61,9 +61,9 @@ fn apply_position_morphs_prev(input: ApplyVertexInput) -> ApplyVertexInput {
             let value_offset = base_values_offset + ({{ i }}u * floats_per_target);
             // Position is at offset 0
             let morph_delta = vec3<f32>(
-                geometry_morph_values[value_offset],
-                geometry_morph_values[value_offset + 1u],
-                geometry_morph_values[value_offset + 2u]
+                deform_data[value_offset],
+                deform_data[value_offset + 1u],
+                deform_data[value_offset + 2u]
             );
             output.position += weight * morph_delta;
         }
@@ -77,9 +77,9 @@ fn apply_position_morphs_prev(input: ApplyVertexInput) -> ApplyVertexInput {
             let value_offset = base_values_offset + (target_index * floats_per_target);
             // Position is at offset 0
             let morph_delta = vec3<f32>(
-                geometry_morph_values[value_offset],
-                geometry_morph_values[value_offset + 1u],
-                geometry_morph_values[value_offset + 2u]
+                deform_data[value_offset],
+                deform_data[value_offset + 1u],
+                deform_data[value_offset + 2u]
             );
 
             output.position += weight * morph_delta;
@@ -116,9 +116,9 @@ fn apply_normal_morphs_prev(input: ApplyVertexInput, normal: vec3<f32>) -> vec3<
             let value_offset = base_values_offset + ({{ i }}u * floats_per_target);
             // Normal is at offset 3 (after position)
             let morph_delta = vec3<f32>(
-                geometry_morph_values[value_offset + floats_per_position],
-                geometry_morph_values[value_offset + floats_per_position + 1u],
-                geometry_morph_values[value_offset + floats_per_position + 2u]
+                deform_data[value_offset + floats_per_position],
+                deform_data[value_offset + floats_per_position + 1u],
+                deform_data[value_offset + floats_per_position + 2u]
             );
             output += weight * morph_delta;
         }
@@ -132,9 +132,9 @@ fn apply_normal_morphs_prev(input: ApplyVertexInput, normal: vec3<f32>) -> vec3<
             let value_offset = base_values_offset + (target_index * floats_per_target);
             // Normal is at offset 3 (after position)
             let morph_delta = vec3<f32>(
-                geometry_morph_values[value_offset + floats_per_position],
-                geometry_morph_values[value_offset + floats_per_position + 1u],
-                geometry_morph_values[value_offset + floats_per_position + 2u]
+                deform_data[value_offset + floats_per_position],
+                deform_data[value_offset + floats_per_position + 1u],
+                deform_data[value_offset + floats_per_position + 2u]
             );
 
             output += weight * morph_delta;
@@ -173,9 +173,9 @@ fn apply_tangent_morphs_prev(input: ApplyVertexInput, tangent: vec4<f32>) -> vec
             let value_offset = base_values_offset + ({{ i }}u * floats_per_target);
             // Tangent is at offset 6 (after position + normal), only read xyz
             let morph_delta = vec3<f32>(
-                geometry_morph_values[value_offset + floats_per_position + floats_per_normal],
-                geometry_morph_values[value_offset + floats_per_position + floats_per_normal + 1u],
-                geometry_morph_values[value_offset + floats_per_position + floats_per_normal + 2u]
+                deform_data[value_offset + floats_per_position + floats_per_normal],
+                deform_data[value_offset + floats_per_position + floats_per_normal + 1u],
+                deform_data[value_offset + floats_per_position + floats_per_normal + 2u]
             );
             output_xyz += weight * morph_delta;
         }
@@ -189,9 +189,9 @@ fn apply_tangent_morphs_prev(input: ApplyVertexInput, tangent: vec4<f32>) -> vec
             let value_offset = base_values_offset + (target_index * floats_per_target);
             // Tangent is at offset 6 (after position + normal), only read xyz
             let morph_delta = vec3<f32>(
-                geometry_morph_values[value_offset + floats_per_position + floats_per_normal],
-                geometry_morph_values[value_offset + floats_per_position + floats_per_normal + 1u],
-                geometry_morph_values[value_offset + floats_per_position + floats_per_normal + 2u]
+                deform_data[value_offset + floats_per_position + floats_per_normal],
+                deform_data[value_offset + floats_per_position + floats_per_normal + 1u],
+                deform_data[value_offset + floats_per_position + floats_per_normal + 2u]
             );
 
             output_xyz += weight * morph_delta;
@@ -223,17 +223,17 @@ fn apply_position_skin_prev(input: ApplyVertexInput) -> ApplyVertexInput {
         if skin_sets_count >= {{ i + 1}}u {
             let buffer_offset = base_offset + ({{ i }}u * floats_per_set);
 
-            let joint_index_0 = bitcast<u32>(skin_joint_index_weights[buffer_offset]);
-            let joint_weight_0 = skin_joint_index_weights[buffer_offset + 1u];
+            let joint_index_0 = bitcast<u32>(deform_data[buffer_offset]);
+            let joint_weight_0 = deform_data[buffer_offset + 1u];
 
-            let joint_index_1 = bitcast<u32>(skin_joint_index_weights[buffer_offset + 2u]);
-            let joint_weight_1 = skin_joint_index_weights[buffer_offset + 3u];
+            let joint_index_1 = bitcast<u32>(deform_data[buffer_offset + 2u]);
+            let joint_weight_1 = deform_data[buffer_offset + 3u];
 
-            let joint_index_2 = bitcast<u32>(skin_joint_index_weights[buffer_offset + 4u]);
-            let joint_weight_2 = skin_joint_index_weights[buffer_offset + 5u];
+            let joint_index_2 = bitcast<u32>(deform_data[buffer_offset + 4u]);
+            let joint_weight_2 = deform_data[buffer_offset + 5u];
 
-            let joint_index_3 = bitcast<u32>(skin_joint_index_weights[buffer_offset + 6u]);
-            let joint_weight_3 = skin_joint_index_weights[buffer_offset + 7u];
+            let joint_index_3 = bitcast<u32>(deform_data[buffer_offset + 6u]);
+            let joint_weight_3 = deform_data[buffer_offset + 7u];
 
             let skin_mat_acc = joint_weight_0 * prev_skin_joint_matrix(joint_index_0 + matrix_offset)
                             + joint_weight_1 * prev_skin_joint_matrix(joint_index_1 + matrix_offset)
@@ -253,17 +253,17 @@ fn apply_position_skin_prev(input: ApplyVertexInput) -> ApplyVertexInput {
         for (var skin_set_index = {{ max_skin_unroll }}u; skin_set_index < skin_sets_count; skin_set_index = skin_set_index + 1u) {
             let buffer_offset = base_offset + (skin_set_index * floats_per_set);
 
-            let joint_index_0 = bitcast<u32>(skin_joint_index_weights[buffer_offset]);
-            let joint_weight_0 = skin_joint_index_weights[buffer_offset + 1u];
+            let joint_index_0 = bitcast<u32>(deform_data[buffer_offset]);
+            let joint_weight_0 = deform_data[buffer_offset + 1u];
 
-            let joint_index_1 = bitcast<u32>(skin_joint_index_weights[buffer_offset + 2u]);
-            let joint_weight_1 = skin_joint_index_weights[buffer_offset + 3u];
+            let joint_index_1 = bitcast<u32>(deform_data[buffer_offset + 2u]);
+            let joint_weight_1 = deform_data[buffer_offset + 3u];
 
-            let joint_index_2 = bitcast<u32>(skin_joint_index_weights[buffer_offset + 4u]);
-            let joint_weight_2 = skin_joint_index_weights[buffer_offset + 5u];
+            let joint_index_2 = bitcast<u32>(deform_data[buffer_offset + 4u]);
+            let joint_weight_2 = deform_data[buffer_offset + 5u];
 
-            let joint_index_3 = bitcast<u32>(skin_joint_index_weights[buffer_offset + 6u]);
-            let joint_weight_3 = skin_joint_index_weights[buffer_offset + 7u];
+            let joint_index_3 = bitcast<u32>(deform_data[buffer_offset + 6u]);
+            let joint_weight_3 = deform_data[buffer_offset + 7u];
 
             let skin_mat_acc = joint_weight_0 * prev_skin_joint_matrix(joint_index_0 + matrix_offset)
                              + joint_weight_1 * prev_skin_joint_matrix(joint_index_1 + matrix_offset)
@@ -303,7 +303,9 @@ fn apply_vertex_prev(vertex_orig: ApplyVertexInput, camera: Camera {% if has_cus
         let _disp = custom_displace_vertex(VertexDisplaceInput(
             vertex.position, normal, tangent, custom_uv, custom_uv_count,
             vertex.vertex_index, custom_instance_id,
-            material_data_load(custom_material_offset),
+            // The same values, but buffer slots with history point at what the
+            // last frame drew.
+            material_data_load_prev(custom_material_offset),
             custom_globals,
         ));
         vertex.position = _disp.position;

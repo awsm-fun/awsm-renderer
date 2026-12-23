@@ -104,7 +104,7 @@ impl GeometryMetaGroups for TaaOverlayMetaGroups {
     }
 }
 
-fn group2_layout(storage_meta: bool, debug: bool) -> BindGroupLayoutCacheKey {
+pub(crate) fn group2_layout(storage_meta: bool, debug: bool) -> BindGroupLayoutCacheKey {
     let fragment = |resource| BindGroupLayoutCacheKeyEntry {
         resource,
         visibility_vertex: false,
