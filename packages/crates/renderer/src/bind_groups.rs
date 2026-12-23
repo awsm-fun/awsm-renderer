@@ -137,11 +137,12 @@ pub enum BindGroupCreate {
     /// TAA-variant group 1 binds it. Never fires with TAA off.
     MotionHistoryBuffers,
     GeometryMorphTargetWeightsResize,
-    GeometryMorphTargetValuesResize,
+    /// The buffer with the geometry-morph targets and the skin joint
+    /// indices/weights grew.
+    DeformDataResize,
     MaterialMorphTargetWeightsResize,
     MaterialMorphTargetValuesResize,
     SkinJointMatricesResize,
-    SkinJointIndexAndWeightsResize,
     GeometryMeshMetaResize,
     MaterialMeshMetaResize,
     /// Merged geometry pool was reallocated — opaque main must rebind
@@ -393,9 +394,8 @@ impl BindGroups {
                     functions_to_call.insert(FunctionToCall::TransparentMeshMaterial);
                 }
                 BindGroupCreate::GeometryMorphTargetWeightsResize
-                | BindGroupCreate::GeometryMorphTargetValuesResize
-                | BindGroupCreate::SkinJointMatricesResize
-                | BindGroupCreate::SkinJointIndexAndWeightsResize => {
+                | BindGroupCreate::DeformDataResize
+                | BindGroupCreate::SkinJointMatricesResize => {
                     functions_to_call.insert(FunctionToCall::GeometryAnimation);
                     functions_to_call.insert(FunctionToCall::TransparentMain);
                 }

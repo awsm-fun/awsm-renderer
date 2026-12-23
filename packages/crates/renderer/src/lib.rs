@@ -98,6 +98,7 @@ mod renderer;
 #[cfg(test)]
 mod shader_completeness;
 #[cfg(test)]
+mod wgsl_layout_tests;
 mod wgsl_validation;
 pub use renderer::*;
 

@@ -226,8 +226,17 @@ fn build_layout_key(
     // Re-read the pool deps so the layout matches what `recreate` will bind
     // (tier-padded sampler count).
     let pool = TexturePoolDeps::new(ctx, TexturePoolVisibility::Render)?;
-    let samplers_len = pool.samplers_len;
+    Ok(ctx.bind_group_layouts.get_key(
+        ctx.gpu,
+        BindGroupLayoutCacheKey::new(group0_layout_entries(arrays_len, pool.samplers_len)),
+    )?)
+}
 
+/// The layout's entries, in binding order.
+pub(crate) fn group0_layout_entries(
+    arrays_len: u32,
+    samplers_len: u32,
+) -> Vec<BindGroupLayoutCacheKeyEntry> {
     let uniform_vf = || BindGroupLayoutCacheKeyEntry {
         resource: BindGroupLayoutResource::Buffer(
             BufferBindingLayout::new().with_binding_type(BufferBindingType::Uniform),
@@ -292,7 +301,5 @@ fn build_layout_key(
         });
     }
 
-    Ok(ctx
-        .bind_group_layouts
-        .get_key(ctx.gpu, BindGroupLayoutCacheKey { entries })?)
+    entries
 }

@@ -747,18 +747,7 @@ impl Shadows {
         // active shadow descriptor).
         let shadow_view_bind_group_layout_key = bind_group_layouts.get_key(
             gpu,
-            BindGroupLayoutCacheKey {
-                entries: vec![BindGroupLayoutCacheKeyEntry {
-                    resource: BindGroupLayoutResource::Buffer(
-                        BufferBindingLayout::new()
-                            .with_binding_type(BufferBindingType::Uniform)
-                            .with_dynamic_offset(true),
-                    ),
-                    visibility_vertex: true,
-                    visibility_fragment: false,
-                    visibility_compute: false,
-                }],
-            },
+            BindGroupLayoutCacheKey::new(shadow_view_layout_entries()),
         )?;
 
         let shadow_view_bind_group = crate::shadows::helpers::build_shadow_view_bind_group(
@@ -3043,6 +3032,20 @@ fn cube_overflow_warning(warned: &mut bool, cubeless: u32, capacity: usize) -> O
         "point-light shadow cube pool exhausted (capacity {capacity}): {cubeless} casting \
          point light(s) render without shadows until slots free up (logged once per episode)"
     ))
+}
+
+/// Group 0 of the plain shadow pipelines: the per-view uniform.
+pub(crate) fn shadow_view_layout_entries() -> Vec<BindGroupLayoutCacheKeyEntry> {
+    vec![BindGroupLayoutCacheKeyEntry {
+        resource: BindGroupLayoutResource::Buffer(
+            BufferBindingLayout::new()
+                .with_binding_type(BufferBindingType::Uniform)
+                .with_dynamic_offset(true),
+        ),
+        visibility_vertex: true,
+        visibility_fragment: false,
+        visibility_compute: false,
+    }]
 }
 
 #[cfg(test)]

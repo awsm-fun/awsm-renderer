@@ -498,6 +498,8 @@ impl AwsmRenderer {
         self.meshes
             .morphs
             .write_gpu(&self.logging, &self.gpu, &mut self.bind_groups)?;
+        self.meshes
+            .write_deform_data_gpu(&self.logging, &self.gpu, &mut self.bind_groups)?;
         // TAA: place the previous transforms / joint matrices / morph weights
         // in their shared previous-frame buffer for this frame's sizes (no-op
         // when TAA is off).

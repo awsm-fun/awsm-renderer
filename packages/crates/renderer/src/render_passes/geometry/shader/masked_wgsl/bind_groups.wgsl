@@ -50,6 +50,5 @@ struct TransformPacked {
 
 // === Group 3: morph + skin animation (vertex) — mirrors geometry bind_groups ===
 @group(3) @binding(0) var<storage, read> geometry_morph_weights: array<f32>;
-@group(3) @binding(1) var<storage, read> geometry_morph_values: array<f32>;
+@group(3) @binding(1) var<storage, read> deform_data: array<f32>;
 @group(3) @binding(2) var<storage, read> skin_joint_matrices: array<mat4x4<f32>>;
-@group(3) @binding(3) var<storage, read> skin_joint_index_weights: array<f32>;

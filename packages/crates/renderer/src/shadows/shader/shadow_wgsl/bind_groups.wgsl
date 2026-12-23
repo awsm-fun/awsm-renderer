@@ -2,8 +2,8 @@
 //
 // The shadow VS reuses the geometry pass's transform / meta / animation
 // bind groups verbatim — the layouts are bound at the same slots (1, 2,
-// 3) so the same per-mesh metadata, model transforms, morph weights /
-// values, and skin joint matrices are visible.
+// 3) so the same per-mesh metadata, model transforms, morph weights,
+// deform data (morph targets + skin weights) and joint matrices are visible.
 //
 // Group 0 is a per-view uniform written from `Shadows::write_gpu` with
 // the current shadow view's light-space matrix.
@@ -38,6 +38,5 @@ struct TransformPacked {
 var<private> geometry_mesh_meta: GeometryMeshMeta;
 {% endif %}
 @group(3) @binding(0) var<storage, read> geometry_morph_weights: array<f32>;
-@group(3) @binding(1) var<storage, read> geometry_morph_values: array<f32>;
+@group(3) @binding(1) var<storage, read> deform_data: array<f32>;
 @group(3) @binding(2) var<storage, read> skin_joint_matrices: array<mat4x4<f32>>;
-@group(3) @binding(3) var<storage, read> skin_joint_index_weights: array<f32>;

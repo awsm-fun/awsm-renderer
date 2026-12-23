@@ -117,10 +117,11 @@ pub const TAA_COLOR_ATTACHMENT_BYTES_PER_SAMPLE: u32 = 36;
 /// Storage buffers visible to the vertex stage in the largest TAA geometry
 /// variant (masked + custom-vertex): materials, material meta, the geometry
 /// pool, texture transforms (group 0), transforms + the shared previous-frame
-/// buffer (group 1), morph weights + values, joint matrices + joint weights
-/// (group 3). Chrome on Apple GPUs allows exactly 10, which is why the
-/// previous transforms, joint matrices and morph weights share one buffer.
-pub const TAA_GEOMETRY_STORAGE_BUFFERS: u32 = 10;
+/// buffer (group 1), morph weights, deform data (morph targets + skin
+/// weights), joint matrices (group 3). Chrome on Apple GPUs allows exactly 10,
+/// which is why the previous transforms, joint matrices and morph weights
+/// share one buffer, and the deform data another.
+pub const TAA_GEOMETRY_STORAGE_BUFFERS: u32 = 9;
 
 /// Where TAA's motion vectors come from on this device
 /// ([`AwsmRenderer::taa_velocity_path`]).
@@ -139,17 +140,17 @@ pub enum TaaVelocityPath {
 /// of the fallback's deforming-mesh velocity overlay
 /// ([`TaaFallbackOverlay`]): transforms + the shared previous-frame buffer
 /// (group 1), the mesh-meta storage array (group 2, non-instanced draws under
-/// `indirect-first-instance`), morph weights + values, joint matrices + joint
-/// weights (group 3). The uniform-meta and instanced variants need 6.
+/// `indirect-first-instance`), morph weights, deform data, joint matrices
+/// (group 3). The uniform-meta and instanced variants need 5.
 /// `wgsl_validation` counts them in the generated shaders.
-pub const TAA_OVERLAY_STORAGE_BUFFERS: u32 = 7;
+pub const TAA_OVERLAY_STORAGE_BUFFERS: u32 = 6;
 
 /// The same for the overlay's vertex-hook (custom-vertex) variant: the four
 /// buffers a hook may read on group 0 (materials, material meta, the geometry
 /// pool, texture transforms: a hook can sample textures in the vertex stage),
 /// plus groups 1 and 3 (the meta is a uniform). Equal to
 /// [`TAA_GEOMETRY_STORAGE_BUFFERS`].
-pub const TAA_OVERLAY_CUSTOM_VERTEX_STORAGE_BUFFERS: u32 = 10;
+pub const TAA_OVERLAY_CUSTOM_VERTEX_STORAGE_BUFFERS: u32 = 9;
 
 /// On the 32 B/sample fallback ([`TaaVelocityPath::PrepReconstruction`]),
 /// which deforming meshes get exact vectors from the velocity overlay (a

@@ -55,258 +55,14 @@ impl MaterialTransparentBindGroups {
             sampler_keys: texture_pool_sampler_keys,
         } = TexturePoolDeps::new(ctx, TexturePoolVisibility::Render)?;
 
-        let entries = vec![
-            // Camera
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Buffer(
-                    BufferBindingLayout::new().with_binding_type(BufferBindingType::Uniform),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            // Transform
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Buffer(
-                    BufferBindingLayout::new()
-                        .with_binding_type(BufferBindingType::ReadOnlyStorage),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            // Materials
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Buffer(
-                    BufferBindingLayout::new()
-                        .with_binding_type(BufferBindingType::ReadOnlyStorage),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            // Morph weights
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Buffer(
-                    BufferBindingLayout::new()
-                        .with_binding_type(BufferBindingType::ReadOnlyStorage),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            // Morph values
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Buffer(
-                    BufferBindingLayout::new()
-                        .with_binding_type(BufferBindingType::ReadOnlyStorage),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            // Skin matrices
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Buffer(
-                    BufferBindingLayout::new()
-                        .with_binding_type(BufferBindingType::ReadOnlyStorage),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            // Skin weights
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Buffer(
-                    BufferBindingLayout::new()
-                        .with_binding_type(BufferBindingType::ReadOnlyStorage),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            // Texture transforms
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Buffer(
-                    BufferBindingLayout::new()
-                        .with_binding_type(BufferBindingType::ReadOnlyStorage),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            // Opaque texture
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Texture(
-                    TextureBindingLayout::new().with_view_dimension(TextureViewDimension::N2d),
-                ),
-                visibility_vertex: false,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            // Per-instance attribute storage buffer — read by both vertex
-            // (to plumb `instance_id` forward) and fragment (to apply the
-            // per-instance tint). Mirrors the opaque pass's binding 23.
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Buffer(
-                    BufferBindingLayout::new()
-                        .with_binding_type(BufferBindingType::ReadOnlyStorage),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            // ── Lights block (was a separate bind group prior to 16.B,
-            // folded into `main` so slot 1 frees up for shadows; every
-            // binding here is global per frame, identical to the
-            // opaque pass's "lights" group. Bindings 10..=17.)
-            // IBL prefiltered env texture (cube)
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Texture(
-                    TextureBindingLayout::new().with_view_dimension(TextureViewDimension::Cube),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Sampler(
-                    SamplerBindingLayout::new().with_binding_type(SamplerBindingType::Filtering),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Texture(
-                    TextureBindingLayout::new().with_view_dimension(TextureViewDimension::Cube),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Sampler(
-                    SamplerBindingLayout::new().with_binding_type(SamplerBindingType::Filtering),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Texture(
-                    TextureBindingLayout::new().with_view_dimension(TextureViewDimension::N2d),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Sampler(
-                    SamplerBindingLayout::new().with_binding_type(SamplerBindingType::Filtering),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            // lights_info uniform
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Buffer(
-                    BufferBindingLayout::new().with_binding_type(BufferBindingType::Uniform),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            // lights — uniform (matches opaque pass; same fixed-size
-            // allocation feeding both passes).
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Buffer(
-                    BufferBindingLayout::new().with_binding_type(BufferBindingType::Uniform),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            // FrameGlobals uniform (renderer-wide per-frame state).
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Buffer(
-                    BufferBindingLayout::new().with_binding_type(BufferBindingType::Uniform),
-                ),
-                visibility_vertex: true,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            // Extras pool — variable-length per-material data backing
-            // custom-material `BufferSlot` declarations on transparents.
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Buffer(
-                    BufferBindingLayout::new()
-                        .with_binding_type(BufferBindingType::ReadOnlyStorage),
-                ),
-                visibility_vertex: false,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            // GPU light-culling `cull_params` uniform — read by the
-            // shading-time froxel index calculation in the shared
-            // `apply_lighting_per_froxel*` helpers.
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Buffer(
-                    BufferBindingLayout::new().with_binding_type(BufferBindingType::Uniform),
-                ),
-                visibility_vertex: false,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-            // GPU light-culling `lights_storage` (the merged per-mesh +
-            // per-froxel buffer; transparent reads the per-froxel tail).
-            // Bound read-only here; the cull pass binds the same buffer
-            // RW with an atomic-array WGSL view.
-            BindGroupLayoutCacheKeyEntry {
-                resource: BindGroupLayoutResource::Buffer(
-                    BufferBindingLayout::new()
-                        .with_binding_type(BufferBindingType::ReadOnlyStorage),
-                ),
-                visibility_vertex: false,
-                visibility_fragment: true,
-                visibility_compute: false,
-            },
-        ];
-
         let main_bind_group_layout_key = ctx
             .bind_group_layouts
-            .get_key(ctx.gpu, BindGroupLayoutCacheKey { entries })?;
+            .get_key(ctx.gpu, BindGroupLayoutCacheKey::new(main_layout_entries()))?;
 
         // Mesh meta
         let mesh_material_bind_group_layout_key = ctx.bind_group_layouts.get_key(
             ctx.gpu,
-            BindGroupLayoutCacheKey {
-                entries: vec![
-                    // GeometryMeshMeta
-                    BindGroupLayoutCacheKeyEntry {
-                        resource: BindGroupLayoutResource::Buffer(
-                            BufferBindingLayout::new()
-                                .with_binding_type(BufferBindingType::Uniform)
-                                .with_dynamic_offset(true),
-                        ),
-                        visibility_vertex: true,
-                        visibility_fragment: true,
-                        visibility_compute: false,
-                    },
-                    // MaterialMeshMeta
-                    BindGroupLayoutCacheKeyEntry {
-                        resource: BindGroupLayoutResource::Buffer(
-                            BufferBindingLayout::new()
-                                .with_binding_type(BufferBindingType::Uniform)
-                                .with_dynamic_offset(true),
-                        ),
-                        visibility_vertex: true,
-                        visibility_fragment: true,
-                        visibility_compute: false,
-                    },
-                ],
-            },
+            BindGroupLayoutCacheKey::new(mesh_material_layout_entries()),
         )?;
 
         // Lights inlined into `main` above; no standalone group needed.
@@ -462,24 +218,16 @@ impl MaterialTransparentBindGroups {
                 &ctx.meshes.morphs.geometry.gpu_buffer_weights,
             )),
         ));
-        // morph values
+        // deform data (morph targets + skin weights)
+        let deform_data = ctx.meshes.deform_data.gpu_buffer();
         entries.push(BindGroupEntry::new(
             entries.len() as u32,
-            BindGroupResource::Buffer(BufferBinding::new(
-                &ctx.meshes.morphs.geometry.gpu_buffer_values,
-            )),
+            BindGroupResource::Buffer(BufferBinding::new(&deform_data)),
         ));
         // skin matrices
         entries.push(BindGroupEntry::new(
             entries.len() as u32,
             BindGroupResource::Buffer(BufferBinding::new(&ctx.meshes.skins.matrices_gpu_buffer)),
-        ));
-        // skin weights
-        entries.push(BindGroupEntry::new(
-            entries.len() as u32,
-            BindGroupResource::Buffer(BufferBinding::new(
-                &ctx.meshes.skins.joint_index_weights_gpu_buffer,
-            )),
         ));
         // texture transforms
         entries.push(BindGroupEntry::new(
@@ -503,7 +251,7 @@ impl MaterialTransparentBindGroups {
             BindGroupResource::Buffer(BufferBinding::new(ctx.instances.gpu_attribute_buffer())),
         ));
 
-        // ── Lights block (was a separate group; bindings 10..=17) ────
+        // ── Lights block (was a separate group; bindings 9..=16) ────
         entries.push(BindGroupEntry::new(
             entries.len() as u32,
             BindGroupResource::TextureView(Cow::Borrowed(
@@ -673,4 +421,222 @@ impl MaterialTransparentBindGroups {
 
         Ok(())
     }
+}
+
+/// Group 0, in binding order (`material_transparent_wgsl/bind_groups.wgsl`).
+pub(crate) fn main_layout_entries() -> Vec<BindGroupLayoutCacheKeyEntry> {
+    vec![
+        // Camera
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Buffer(
+                BufferBindingLayout::new().with_binding_type(BufferBindingType::Uniform),
+            ),
+            visibility_vertex: true,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        // Transform
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Buffer(
+                BufferBindingLayout::new().with_binding_type(BufferBindingType::ReadOnlyStorage),
+            ),
+            visibility_vertex: true,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        // Materials
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Buffer(
+                BufferBindingLayout::new().with_binding_type(BufferBindingType::ReadOnlyStorage),
+            ),
+            visibility_vertex: true,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        // Morph weights
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Buffer(
+                BufferBindingLayout::new().with_binding_type(BufferBindingType::ReadOnlyStorage),
+            ),
+            visibility_vertex: true,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        // Deform data (morph targets + skin weights)
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Buffer(
+                BufferBindingLayout::new().with_binding_type(BufferBindingType::ReadOnlyStorage),
+            ),
+            visibility_vertex: true,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        // Skin matrices
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Buffer(
+                BufferBindingLayout::new().with_binding_type(BufferBindingType::ReadOnlyStorage),
+            ),
+            visibility_vertex: true,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        // Texture transforms
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Buffer(
+                BufferBindingLayout::new().with_binding_type(BufferBindingType::ReadOnlyStorage),
+            ),
+            visibility_vertex: true,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        // Opaque texture
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Texture(
+                TextureBindingLayout::new().with_view_dimension(TextureViewDimension::N2d),
+            ),
+            visibility_vertex: false,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        // Per-instance attribute storage buffer — read by both vertex
+        // (to plumb `instance_id` forward) and fragment (to apply the
+        // per-instance tint). Mirrors the opaque pass.
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Buffer(
+                BufferBindingLayout::new().with_binding_type(BufferBindingType::ReadOnlyStorage),
+            ),
+            visibility_vertex: true,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        // ── Lights block (was a separate bind group prior to 16.B,
+        // folded into `main` so slot 1 frees up for shadows; every
+        // binding here is global per frame, identical to the
+        // opaque pass's "lights" group. Bindings 9..=16.)
+        // IBL prefiltered env texture (cube)
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Texture(
+                TextureBindingLayout::new().with_view_dimension(TextureViewDimension::Cube),
+            ),
+            visibility_vertex: true,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Sampler(
+                SamplerBindingLayout::new().with_binding_type(SamplerBindingType::Filtering),
+            ),
+            visibility_vertex: true,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Texture(
+                TextureBindingLayout::new().with_view_dimension(TextureViewDimension::Cube),
+            ),
+            visibility_vertex: true,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Sampler(
+                SamplerBindingLayout::new().with_binding_type(SamplerBindingType::Filtering),
+            ),
+            visibility_vertex: true,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Texture(
+                TextureBindingLayout::new().with_view_dimension(TextureViewDimension::N2d),
+            ),
+            visibility_vertex: true,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Sampler(
+                SamplerBindingLayout::new().with_binding_type(SamplerBindingType::Filtering),
+            ),
+            visibility_vertex: true,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        // lights_info uniform
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Buffer(
+                BufferBindingLayout::new().with_binding_type(BufferBindingType::Uniform),
+            ),
+            visibility_vertex: true,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        // lights — uniform (matches opaque pass; same fixed-size
+        // allocation feeding both passes).
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Buffer(
+                BufferBindingLayout::new().with_binding_type(BufferBindingType::Uniform),
+            ),
+            visibility_vertex: true,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        // FrameGlobals uniform (renderer-wide per-frame state).
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Buffer(
+                BufferBindingLayout::new().with_binding_type(BufferBindingType::Uniform),
+            ),
+            visibility_vertex: true,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        // Extras pool — variable-length per-material data backing
+        // custom-material `BufferSlot` declarations on transparents.
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Buffer(
+                BufferBindingLayout::new().with_binding_type(BufferBindingType::ReadOnlyStorage),
+            ),
+            visibility_vertex: false,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        // GPU light-culling `cull_params` uniform — read by the
+        // shading-time froxel index calculation in the shared
+        // `apply_lighting_per_froxel*` helpers.
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Buffer(
+                BufferBindingLayout::new().with_binding_type(BufferBindingType::Uniform),
+            ),
+            visibility_vertex: false,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+        // GPU light-culling `lights_storage` (the merged per-mesh +
+        // per-froxel buffer; transparent reads the per-froxel tail).
+        // Bound read-only here; the cull pass binds the same buffer
+        // RW with an atomic-array WGSL view.
+        BindGroupLayoutCacheKeyEntry {
+            resource: BindGroupLayoutResource::Buffer(
+                BufferBindingLayout::new().with_binding_type(BufferBindingType::ReadOnlyStorage),
+            ),
+            visibility_vertex: false,
+            visibility_fragment: true,
+            visibility_compute: false,
+        },
+    ]
+}
+
+/// Group 3: the geometry and material metas, one dynamic-offset uniform each.
+pub(crate) fn mesh_material_layout_entries() -> Vec<BindGroupLayoutCacheKeyEntry> {
+    let meta = || BindGroupLayoutCacheKeyEntry {
+        resource: BindGroupLayoutResource::Buffer(
+            BufferBindingLayout::new()
+                .with_binding_type(BufferBindingType::Uniform)
+                .with_dynamic_offset(true),
+        ),
+        visibility_vertex: true,
+        visibility_fragment: true,
+        visibility_compute: false,
+    };
+    vec![meta(), meta()]
 }

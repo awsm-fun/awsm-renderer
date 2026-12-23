@@ -163,8 +163,8 @@ URL params: `scenes=a,b`, `aa=msaa,smaa,none,taa`, `size=WxH`,
 `store=<origin>` (default `http://localhost:9095`).
 With `taa-fb-overlay`: `&fallback-storage=N` (with `&fallback`) replaces the
 device's storage-buffer limit behind the fallback overlay's tiers
-(`set_taa_fallback_storage_limit_override`: 10+ everything, 7-9 vertex hooks
-stay reactive, < 7 no overlay); `&fallback-early` applies the fallback before
+(`set_taa_fallback_storage_limit_override`: 10+ everything, 6-9 vertex hooks
+stay reactive, < 6 no overlay); `&fallback-early` applies the fallback before
 the scene loads, so its materials (vertex hooks included) register after the
 overlay exists.
 

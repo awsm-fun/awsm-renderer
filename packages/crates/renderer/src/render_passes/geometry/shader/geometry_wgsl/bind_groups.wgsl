@@ -39,9 +39,9 @@ var<private> geometry_mesh_meta: GeometryMeshMeta;
 @group(2) @binding(0) var<uniform> geometry_mesh_meta: GeometryMeshMeta;
 {% endif %}
 @group(3) @binding(0) var<storage, read> geometry_morph_weights: array<f32>;
-@group(3) @binding(1) var<storage, read> geometry_morph_values: array<f32>;
+// Morph target deltas and skin joint indices/weights, one buffer (indexed per
+// original vertex, at the byte offsets in `geometry_mesh_meta`). A skin entry
+// interleaves indices with weights: vertex 0: [joints_0, joints_1, ...],
+// vertex 1: ...; the index comes back losslessly via bitcast.
+@group(3) @binding(1) var<storage, read> deform_data: array<f32>;
 @group(3) @binding(2) var<storage, read> skin_joint_matrices: array<mat4x4<f32>>;
-// Joint buffer - indexed per original vertex (matches morph pattern)
-// We interleave indices with weights and get our index back losslessly via bitcast
-// Layout: vertex 0: [joints_0, joints_1, ...], vertex 1: [joints_0, joints_1, ...], etc.
-@group(3) @binding(3) var<storage, read> skin_joint_index_weights: array<f32>;

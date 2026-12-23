@@ -1,6 +1,7 @@
 //! Mesh storage and GPU buffer management.
 
 pub mod buffer_info;
+pub(crate) mod deform_data;
 pub mod error;
 pub mod geometry;
 pub mod mesh;
@@ -99,9 +100,9 @@ impl AwsmRenderer {
         Ok(new_mesh_key)
     }
 
-    /// Per-instance skin-weight edit. If `skin_key` is a weight-SHARING
-    /// instance (a prefab/duplicate clone), copy-on-write it onto its own
-    /// stream first — so the edit diverges only this instance, not every
+    /// Per-instance skin-weight edit. If `skin_key` SHARES its weights (it is a
+    /// prefab/duplicate clone, or has some), copy-on-write it onto its own
+    /// stream first — so the edit diverges only this skin, not every
     /// sharer — then apply `f` in place (layout per
     /// [`skins::Skins::read_joint_index_weights`]). When the CoW moves the
     /// skin's buffer offset, the geometry meta of every mesh reading this
@@ -811,6 +812,9 @@ pub struct Meshes {
     // morphs and skins
     pub morphs: Morphs,
     pub skins: Skins,
+    /// Geometry-morph targets and skin joint indices/weights, in one buffer
+    /// (the vertex stage's `deform_data`). `skins` and `morphs` fill it.
+    pub(crate) deform_data: deform_data::DeformData,
     /// Last-frame effective `MaterialKey` per mesh — the value
     /// `Mesh::effective_material_key` resolved to. Used by
     /// `refresh_cheap_material_routing` to detect coverage-cross-threshold
@@ -900,6 +904,8 @@ impl Meshes {
 
     /// Creates mesh storage and GPU buffers.
     pub fn new(gpu: &AwsmRendererWebGpu) -> Result<Self> {
+        let deform_data = deform_data::DeformData::new(gpu, "Mesh Deform Data")?;
+
         Ok(Self {
             list: DenseSlotMap::with_key(),
             resources: DenseSlotMap::with_key(),
@@ -967,8 +973,9 @@ impl Meshes {
                 crate::buffer::mapped_uploader::MappedUploader::new("MeshTransparencyData"),
             meta: MeshMeta::new(gpu)?,
             // attribute morphs and skins
-            morphs: Morphs::new(gpu)?,
-            skins: Skins::new(gpu)?,
+            morphs: Morphs::new(gpu, deform_data.clone())?,
+            skins: Skins::new(gpu, deform_data.clone())?,
+            deform_data,
             last_effective_material: SecondaryMap::new(),
             skin_zero_coverage_grace: SecondaryMap::new(),
             skin_consumers_scratch: HashMap::new(),
@@ -979,6 +986,21 @@ impl Meshes {
             has_seen_hud: false,
             hud_revision: 0,
         })
+    }
+
+    /// Uploads the geometry-morph targets and skin joint indices/weights.
+    pub(crate) fn write_deform_data_gpu(
+        &mut self,
+        logging: &AwsmRendererLogging,
+        gpu: &AwsmRendererWebGpu,
+        bind_groups: &mut BindGroups,
+    ) -> Result<()> {
+        Ok(self.deform_data.write_gpu(
+            logging,
+            gpu,
+            bind_groups,
+            BindGroupCreate::DeformDataResize,
+        )?)
     }
 
     /// Has any mesh ever been routed through the HUD render group?

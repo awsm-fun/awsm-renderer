@@ -24,17 +24,17 @@ fn apply_position_skin(input: ApplyVertexInput) -> ApplyVertexInput {
         if skin_sets_count >= {{ i + 1}}u {
             let buffer_offset = base_offset + ({{ i }}u * floats_per_set);
 
-            let joint_index_0 = bitcast<u32>(skin_joint_index_weights[buffer_offset]);
-            let joint_weight_0 = skin_joint_index_weights[buffer_offset + 1u];
+            let joint_index_0 = bitcast<u32>(deform_data[buffer_offset]);
+            let joint_weight_0 = deform_data[buffer_offset + 1u];
 
-            let joint_index_1 = bitcast<u32>(skin_joint_index_weights[buffer_offset + 2u]);
-            let joint_weight_1 = skin_joint_index_weights[buffer_offset + 3u];
+            let joint_index_1 = bitcast<u32>(deform_data[buffer_offset + 2u]);
+            let joint_weight_1 = deform_data[buffer_offset + 3u];
 
-            let joint_index_2 = bitcast<u32>(skin_joint_index_weights[buffer_offset + 4u]);
-            let joint_weight_2 = skin_joint_index_weights[buffer_offset + 5u];
+            let joint_index_2 = bitcast<u32>(deform_data[buffer_offset + 4u]);
+            let joint_weight_2 = deform_data[buffer_offset + 5u];
 
-            let joint_index_3 = bitcast<u32>(skin_joint_index_weights[buffer_offset + 6u]);
-            let joint_weight_3 = skin_joint_index_weights[buffer_offset + 7u];
+            let joint_index_3 = bitcast<u32>(deform_data[buffer_offset + 6u]);
+            let joint_weight_3 = deform_data[buffer_offset + 7u];
 
             let skin_mat_acc = joint_weight_0 * skin_joint_matrices[joint_index_0 + matrix_offset]
                             + joint_weight_1 * skin_joint_matrices[joint_index_1 + matrix_offset]
@@ -54,17 +54,17 @@ fn apply_position_skin(input: ApplyVertexInput) -> ApplyVertexInput {
         for (var skin_set_index = {{ max_skin_unroll }}u; skin_set_index < skin_sets_count; skin_set_index = skin_set_index + 1u) {
             let buffer_offset = base_offset + (skin_set_index * floats_per_set);
 
-            let joint_index_0 = bitcast<u32>(skin_joint_index_weights[buffer_offset]);
-            let joint_weight_0 = skin_joint_index_weights[buffer_offset + 1u];
+            let joint_index_0 = bitcast<u32>(deform_data[buffer_offset]);
+            let joint_weight_0 = deform_data[buffer_offset + 1u];
 
-            let joint_index_1 = bitcast<u32>(skin_joint_index_weights[buffer_offset + 2u]);
-            let joint_weight_1 = skin_joint_index_weights[buffer_offset + 3u];
+            let joint_index_1 = bitcast<u32>(deform_data[buffer_offset + 2u]);
+            let joint_weight_1 = deform_data[buffer_offset + 3u];
 
-            let joint_index_2 = bitcast<u32>(skin_joint_index_weights[buffer_offset + 4u]);
-            let joint_weight_2 = skin_joint_index_weights[buffer_offset + 5u];
+            let joint_index_2 = bitcast<u32>(deform_data[buffer_offset + 4u]);
+            let joint_weight_2 = deform_data[buffer_offset + 5u];
 
-            let joint_index_3 = bitcast<u32>(skin_joint_index_weights[buffer_offset + 6u]);
-            let joint_weight_3 = skin_joint_index_weights[buffer_offset + 7u];
+            let joint_index_3 = bitcast<u32>(deform_data[buffer_offset + 6u]);
+            let joint_weight_3 = deform_data[buffer_offset + 7u];
 
             let skin_mat_acc = joint_weight_0 * skin_joint_matrices[joint_index_0 + matrix_offset]
                              + joint_weight_1 * skin_joint_matrices[joint_index_1 + matrix_offset]
@@ -95,17 +95,17 @@ fn apply_normal_skin(input: ApplyVertexInput, normal: vec3<f32>) -> vec3<f32> {
         if skin_sets_count >= {{ i + 1}}u {
             let buffer_offset = base_offset + ({{ i }}u * floats_per_set);
 
-            let joint_index_0 = bitcast<u32>(skin_joint_index_weights[buffer_offset]);
-            let joint_weight_0 = skin_joint_index_weights[buffer_offset + 1u];
+            let joint_index_0 = bitcast<u32>(deform_data[buffer_offset]);
+            let joint_weight_0 = deform_data[buffer_offset + 1u];
 
-            let joint_index_1 = bitcast<u32>(skin_joint_index_weights[buffer_offset + 2u]);
-            let joint_weight_1 = skin_joint_index_weights[buffer_offset + 3u];
+            let joint_index_1 = bitcast<u32>(deform_data[buffer_offset + 2u]);
+            let joint_weight_1 = deform_data[buffer_offset + 3u];
 
-            let joint_index_2 = bitcast<u32>(skin_joint_index_weights[buffer_offset + 4u]);
-            let joint_weight_2 = skin_joint_index_weights[buffer_offset + 5u];
+            let joint_index_2 = bitcast<u32>(deform_data[buffer_offset + 4u]);
+            let joint_weight_2 = deform_data[buffer_offset + 5u];
 
-            let joint_index_3 = bitcast<u32>(skin_joint_index_weights[buffer_offset + 6u]);
-            let joint_weight_3 = skin_joint_index_weights[buffer_offset + 7u];
+            let joint_index_3 = bitcast<u32>(deform_data[buffer_offset + 6u]);
+            let joint_weight_3 = deform_data[buffer_offset + 7u];
 
             let skin_mat_acc = joint_weight_0 * skin_joint_matrices[joint_index_0 + matrix_offset]
                             + joint_weight_1 * skin_joint_matrices[joint_index_1 + matrix_offset]
@@ -125,17 +125,17 @@ fn apply_normal_skin(input: ApplyVertexInput, normal: vec3<f32>) -> vec3<f32> {
         for (var skin_set_index = {{ max_skin_unroll }}u; skin_set_index < skin_sets_count; skin_set_index = skin_set_index + 1u) {
             let buffer_offset = base_offset + (skin_set_index * floats_per_set);
 
-            let joint_index_0 = bitcast<u32>(skin_joint_index_weights[buffer_offset]);
-            let joint_weight_0 = skin_joint_index_weights[buffer_offset + 1u];
+            let joint_index_0 = bitcast<u32>(deform_data[buffer_offset]);
+            let joint_weight_0 = deform_data[buffer_offset + 1u];
 
-            let joint_index_1 = bitcast<u32>(skin_joint_index_weights[buffer_offset + 2u]);
-            let joint_weight_1 = skin_joint_index_weights[buffer_offset + 3u];
+            let joint_index_1 = bitcast<u32>(deform_data[buffer_offset + 2u]);
+            let joint_weight_1 = deform_data[buffer_offset + 3u];
 
-            let joint_index_2 = bitcast<u32>(skin_joint_index_weights[buffer_offset + 4u]);
-            let joint_weight_2 = skin_joint_index_weights[buffer_offset + 5u];
+            let joint_index_2 = bitcast<u32>(deform_data[buffer_offset + 4u]);
+            let joint_weight_2 = deform_data[buffer_offset + 5u];
 
-            let joint_index_3 = bitcast<u32>(skin_joint_index_weights[buffer_offset + 6u]);
-            let joint_weight_3 = skin_joint_index_weights[buffer_offset + 7u];
+            let joint_index_3 = bitcast<u32>(deform_data[buffer_offset + 6u]);
+            let joint_weight_3 = deform_data[buffer_offset + 7u];
 
             let skin_mat_acc = joint_weight_0 * skin_joint_matrices[joint_index_0 + matrix_offset]
                              + joint_weight_1 * skin_joint_matrices[joint_index_1 + matrix_offset]

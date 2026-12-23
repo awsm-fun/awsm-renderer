@@ -15,7 +15,8 @@ use crate::render_passes::geometry::shader::{
     template::ShaderTemplateGeometry,
 };
 
-fn dynamic_vertex() -> DynamicVertexShaderInfo {
+/// A vertex hook as a registered material would supply it.
+pub(crate) fn dynamic_vertex() -> DynamicVertexShaderInfo {
     DynamicVertexShaderInfo {
         shader_includes: Default::default(),
         struct_decl: "struct MaterialData { amp: f32, }".to_string(),

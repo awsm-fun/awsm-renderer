@@ -1286,6 +1286,49 @@ fn transparent_first_party_key(
     }
 }
 
+/// Transparent modules for the layout check (`wgsl_layout_tests`): the
+/// built-in families, plain and instanced, and a custom material with a vertex
+/// hook. `(label, wgsl)`.
+pub(crate) fn transparent_layout_variants() -> Vec<(String, String)> {
+    let mut keys = Vec::new();
+    for base in [
+        ShadingBase::Pbr,
+        ShadingBase::Unlit,
+        ShadingBase::Toon,
+        ShadingBase::Flipbook,
+    ] {
+        for instancing in [false, true] {
+            let mut key = transparent_first_party_key(base, None);
+            key.instancing_transforms = instancing;
+            keys.push((format!("transparent {base:?} inst={instancing}"), key));
+        }
+    }
+    let hook = crate::render_passes::geometry::shader::variant_tests::dynamic_vertex();
+    let mut key = transparent_first_party_key(ShadingBase::Custom, None);
+    key.dispatch_hash = 1;
+    key.dynamic_shader_id = Some(MaterialShaderId::from_dynamic_raw(
+        MaterialShaderId::DYNAMIC_START,
+    ));
+    key.dynamic_shader = Some(DynamicShaderInfo {
+        shader_includes: awsm_renderer_materials::ShaderIncludes::all(),
+        struct_decl: hook.struct_decl.clone(),
+        loader_decl: hook.loader_decl.clone(),
+        wgsl_fragment: "return TransparentShadingOutput(vec4<f32>(input.material.amp));"
+            .to_string(),
+    });
+    key.dynamic_vertex_shader = Some(hook);
+    keys.push(("transparent hook".to_string(), key));
+    keys.into_iter()
+        .map(|(label, key)| {
+            let src = ShaderTemplateMaterialTransparent::try_from(&key)
+                .unwrap()
+                .into_source()
+                .unwrap();
+            (label, src)
+        })
+        .collect()
+}
+
 #[test]
 fn first_party_transparent_shaders_validate() {
     for (base, name) in [
@@ -3850,7 +3893,7 @@ fn taa_prev_functions_mirror_current() {
 /// Every TAA fallback velocity-overlay variant, rendered: the three plain
 /// draw shapes and a vertex-hook material, each in the shipping and the debug
 /// check variant. `(label, key, wgsl)`.
-fn taa_overlay_variants() -> Vec<(
+pub(crate) fn taa_overlay_variants() -> Vec<(
     String,
     crate::render_passes::taa_overlay::shader::cache_key::ShaderCacheKeyTaaOverlay,
     String,
@@ -3984,11 +4027,11 @@ fn taa_overlay_storage_buffers_fit_the_tiers() {
     assert_eq!(hook_max, TAA_OVERLAY_CUSTOM_VERTEX_STORAGE_BUFFERS);
     for (limit, tier) in [
         (4, TaaFallbackOverlay::Off),
-        (6, TaaFallbackOverlay::Off),
-        (7, TaaFallbackOverlay::NoVertexHooks),
+        (5, TaaFallbackOverlay::Off),
+        (6, TaaFallbackOverlay::NoVertexHooks),
         // The WebGPU default.
         (8, TaaFallbackOverlay::NoVertexHooks),
-        (9, TaaFallbackOverlay::NoVertexHooks),
+        (9, TaaFallbackOverlay::All),
         (10, TaaFallbackOverlay::All),
         (16, TaaFallbackOverlay::All),
     ] {

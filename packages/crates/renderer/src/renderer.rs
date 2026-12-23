@@ -1797,17 +1797,10 @@ impl AwsmRenderer {
                 "meshes.skins.matrices",
                 self.meshes.skins.matrices_upload_stats(),
             ),
-            (
-                "meshes.skins.joint_index_weights",
-                self.meshes.skins.joint_index_weights_upload_stats(),
-            ),
+            ("meshes.deform_data", self.meshes.deform_data.upload_stats()),
             (
                 "meshes.morphs.geometry.weights",
                 self.meshes.morphs.geometry.weights_upload_stats(),
-            ),
-            (
-                "meshes.morphs.geometry.values",
-                self.meshes.morphs.geometry.values_upload_stats(),
             ),
             (
                 "meshes.morphs.material.weights",
