@@ -4,7 +4,8 @@
 {% include "shared_wgsl/vertex/transform.wgsl" %}
 {% if has_custom_vertex %}
 {{ dynamic_vertex_struct_decl|safe }}
-{{ dynamic_vertex_loader_decl|safe }}
+{{ dynamic_vertex_loader_decl|safe }}{% if velocity %}
+{{ dynamic_vertex_prev_loader_decl|safe }}{% endif %}
 {% include "shared_wgsl/vertex/custom_vertex.wgsl" %}
 {% endif %}
 {% include "shared_wgsl/vertex/morph.wgsl" %}

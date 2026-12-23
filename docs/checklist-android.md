@@ -56,8 +56,9 @@ rejection.
 - [ ] Orbit and stop: edges converge within a few frames of stopping,
       no trails on static geometry, no GPU validation errors in the
       log.
-- [ ] Skinned and morphed meshes animate without smearing (on the
-      fallback path they are reactive while they deform).
+- [ ] Skinned and morphed meshes animate without smearing. On the fallback
+      path `taa_fallback_overlay()` says which deforming meshes have exact
+      motion vectors; the others are reactive while they deform.
 - [ ] Quality preset (0.67): the image is sharp after a still second;
       a governor step (`set_taa_render_scale`) does not flash or reset.
 

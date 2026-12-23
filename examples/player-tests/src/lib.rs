@@ -28,6 +28,7 @@
 //!   `RendererFeatures::cluster_streaming_budget` (the loader's budget hook).
 
 mod checks;
+mod gpu_buffers;
 mod harness;
 mod report;
 

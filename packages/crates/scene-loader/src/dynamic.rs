@@ -23,7 +23,9 @@ use awsm_renderer::dynamic_materials::MaterialRegistration;
 use awsm_renderer::materials::Material;
 use awsm_renderer::AwsmRenderer;
 use awsm_renderer_core::texture::mipmap::MipmapTextureKind;
-use awsm_renderer_materials::dynamic::{DynamicMaterial, DynamicTextureBinding};
+use awsm_renderer_materials::dynamic::{
+    DynamicBufferBinding, DynamicMaterial, DynamicTextureBinding,
+};
 use awsm_renderer_materials::dynamic_layout::{
     BufferSlotRuntime, FieldType, MaterialLayout, TextureSlotRuntime, UniformFieldRuntime,
     UniformValue,
@@ -269,17 +271,17 @@ pub async fn build_custom_material(
     // `assets/<asset>.bin` (little-endian u32 words), keyed by the override's
     // asset id — exactly like a texture's `assets/<asset>.png`. Read it back into
     // the slot; an override whose `.bin` is absent leaves the slot unbound.
-    let mut buffers: Vec<Option<Vec<u32>>> = vec![None; buffer_slots.len()];
+    let mut buffers: Vec<Option<DynamicBufferBinding>> = vec![None; buffer_slots.len()];
     for (i, name) in buffer_slots.iter().enumerate() {
         if let Some(bref) = inst.buffer_overrides.get(name) {
             let path = format!("{ASSETS_DIR}/{}.bin", bref.asset);
             if let Ok(bytes) = assets.fetch(&path).await {
-                buffers[i] = Some(
+                buffers[i] = Some(DynamicBufferBinding::Words(
                     bytes
                         .chunks_exact(4)
                         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                         .collect(),
-                );
+                ));
             } else {
                 tracing::warn!("scene-loader: bundle missing buffer `{path}` — slot left unbound");
             }

@@ -381,6 +381,7 @@ reactive.
 | `AwsmRenderer::reset_temporal_history()` | Camera cuts. Forgets all TAA history and restarts the jitter cycle. |
 | `AwsmRenderer::reset_motion_history(transform_key)` | An object teleported: its subtree, instances and skins get zero motion this frame. Call it in the frame of the jump, after setting the new transform. |
 | `Transforms::reset_history(transform_key)` | The same for one transform only (children not included). |
+| `AwsmRenderer::reset_gpu_written_buffer_history(key)` | A simulation the app writes to a GPU-written buffer was restarted or jumped: the surfaces vertex hooks move from it get zero motion for one frame. |
 | `Skins::reset_history`, morph `reset_history` | Lower-level, per skin and morph set (`reset_motion_history` calls these). |
 
 All are free when TAA is off. The renderer resets the TAA history itself on
@@ -571,6 +572,14 @@ separate buffers needed 12 in the largest variant. The region bases and
   range gets `prev = current` (G10): an object that appears has zero motion,
   never a stale vector from a recycled slot. A relocated instancer block gets
   one frame of zero motion.
+- A GPU-written buffer with history (`add_gpu_written_buffer(words, true)`)
+  keeps its previous contents in the buffer-slot pool, next to the current
+  ones, because a vertex hook's stage has no storage buffer left for them.
+  What the frame draws is copied aside before the geometry pass and becomes
+  the previous contents at the end of the frame, so a write in between cannot
+  pass for something that was drawn. A new or reset buffer gets
+  `prev = current`. It is copied every frame, because the renderer cannot see
+  whether the app wrote it.
 - The previous depth (a depth-format copy, bound as `texture_depth_2d`) and
   the previous velocity (a copy of the velocity target, same format) are
   copied right after the resolve, their only reader. On the fallback path
@@ -947,9 +956,9 @@ same triangles.
 - **Limits.** The overlay's vertex stage binds what the geometry pass's TAA
   vertex stage binds: 6 storage buffers (transforms, `prev_state`, mesh meta
   array, morph weights, deform data, joint matrices), 10 for a vertex hook
-  (plus materials, material meta, the geometry pool, texture transforms and
-  the buffer-slot pool on group 0; a hook can sample textures and read buffer
-  slots). `TaaFallbackOverlay` is a pure function of the device's limit: 10 or
+  (its mesh meta is a uniform; plus materials, material meta, the geometry
+  pool, texture transforms and the buffer-slot pool on group 0; a hook can
+  sample textures and read buffer slots). `TaaFallbackOverlay` is a pure function of the device's limit: 10 or
   more covers everything; 6-9 (the WebGPU default is 8) covers skins, morphs
   and instances and leaves vertex-hook meshes reactive; below 6 there is no
   overlay. `wgsl_validation` counts the bindings of each generated variant

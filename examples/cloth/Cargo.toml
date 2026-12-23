@@ -1,0 +1,30 @@
+[package]
+name = "awsm-renderer-cloth-example"
+publish = false # demo, not released to crates.io
+description = "cloth: a hanging cloth simulated in the app's own compute pass, drawn by a custom material whose vertex hook reads the result from a GPU-written buffer."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[package.metadata.docs.rs]
+default-target = "wasm32-unknown-unknown"
+rustc-args = ["--cfg=web_sys_unstable_apis"]
+rustdoc-args = ["--cfg=web_sys_unstable_apis"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+awsm-renderer = { workspace = true }
+awsm-renderer-core = { workspace = true }
+awsm-renderer-materials = { workspace = true }
+glam = { workspace = true }
+web-sys = { workspace = true }
+wasm-bindgen = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-web = "0.1.3"
+tracing-subscriber = { workspace = true }

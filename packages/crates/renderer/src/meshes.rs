@@ -173,6 +173,29 @@ impl AwsmRenderer {
         Ok((new_transform_key, new_mesh_keys))
     }
 
+    /// Sets the local-space bounds culling uses for this mesh (camera and
+    /// shadow frustums, occlusion, shadow cascade fitting) in place of its
+    /// geometry's own; `None` goes back to those.
+    ///
+    /// The renderer cannot see what a vertex hook does, so a mesh the hook
+    /// moves outside its authored shape is culled by the shape it no longer
+    /// has: it vanishes, or loses its shadow, while still in view. Give such a
+    /// mesh a box that contains every displaced vertex, in the space the hook
+    /// writes (before skinning and the node transform). Duplicates copy it.
+    pub fn set_mesh_local_bounds(
+        &mut self,
+        mesh_key: MeshKey,
+        bounds: Option<Aabb>,
+    ) -> crate::error::Result<()> {
+        self.meshes
+            .set_local_bounds(mesh_key, bounds, &self.transforms, &self.instances)?;
+        if self.meshes.resource_key(mesh_key).is_ok() {
+            self.sync_spatial_for_mesh(mesh_key);
+        }
+        self.shadows.note_shadow_caster_moved();
+        Ok(())
+    }
+
     /// Sets mesh visibility state. Under TAA, showing a hidden mesh again
     /// counts as a new object for its next frame
     /// (`TaaTuning::reactive_new_objects`): what its pixels held meanwhile
@@ -1162,7 +1185,7 @@ impl Meshes {
             .get(geometry_key)
             .ok_or(AwsmMeshError::GeometryNotFound(geometry_key))?;
         if mesh.world_aabb.is_none() {
-            mesh.world_aabb = source.aabb.clone();
+            mesh.world_aabb = mesh.local_bounds.clone().or_else(|| source.aabb.clone());
         }
         let mesh_key = self.list.insert(mesh);
         self.mesh_to_geometry.insert(mesh_key, geometry_key);
@@ -1630,7 +1653,7 @@ impl Meshes {
             mesh.has_visibility_geometry = visibility_geometry_data_offset.is_some();
             mesh.has_transparency_geometry = transparency_geometry_data_offset.is_some();
             if mesh.world_aabb.is_none() {
-                mesh.world_aabb = resource_aabb;
+                mesh.world_aabb = mesh.local_bounds.clone().or(resource_aabb);
             }
             // T2.6: catch the insert-with-`hud: true` path too — either route into
             // the HUD render group trips the sticky flag so the HUD depth attachment
@@ -1719,13 +1742,13 @@ impl Meshes {
                 None => None,
             }
         };
-        let resource_aabb = {
+        let local_aabb = {
             let resource = self
                 .resources
                 .get_mut(resource_key)
                 .ok_or(AwsmMeshError::ResourceNotFound(resource_key))?;
             resource.refcount += 1;
-            resource.aabb.clone()
+            mesh.local_bounds.clone().or_else(|| resource.aabb.clone())
         };
 
         // Pre-transform the AABB into the new transform's world space.
@@ -1736,7 +1759,7 @@ impl Meshes {
         // and consumers (frustum culling, selection bboxes, gizmo
         // centering) see an unrotated, unscaled box.
         let world_aabb = match (
-            resource_aabb.as_ref(),
+            local_aabb.as_ref(),
             transforms.get_world(new_transform_key).ok(),
         ) {
             (Some(aabb), Some(world_mat)) => Some(aabb.transformed(world_mat)),
@@ -1796,7 +1819,7 @@ impl Meshes {
                 .get_mut(source_resource_key)
                 .ok_or(AwsmMeshError::ResourceNotFound(source_resource_key))?;
             resource.refcount += 1;
-            resource.aabb.clone()
+            mesh.local_bounds.clone().or_else(|| resource.aabb.clone())
         };
 
         let world_aabb = match (aabb.as_ref(), transforms.get_world(new_transform_key).ok()) {
@@ -2038,39 +2061,10 @@ impl Meshes {
 
             if let Some(mesh_keys) = self.transform_to_meshes.get(transform_key) {
                 for mesh_key in mesh_keys {
-                    let resource_aabb = self
-                        .resource(*mesh_key)
-                        .ok()
-                        .and_then(|resource| resource.aabb.clone());
-
-                    let world_aabb = match resource_aabb {
-                        Some(aabb) => {
-                            let mesh = match self.list.get(*mesh_key) {
-                                Some(mesh) => mesh,
-                                None => continue,
-                            };
-
-                            if mesh.instanced {
-                                match instances.transform_list(mesh.transform_key) {
-                                    Some(transforms_list) if !transforms_list.is_empty() => {
-                                        let first = world_mat * transforms_list[0].to_matrix();
-                                        let mut combined = aabb.transformed(&first);
-                                        for transform in &transforms_list[1..] {
-                                            let world = world_mat * transform.to_matrix();
-                                            let transformed = aabb.transformed(&world);
-                                            combined.extend(&transformed);
-                                        }
-                                        Some(combined)
-                                    }
-                                    _ => None,
-                                }
-                            } else {
-                                Some(aabb.transformed(&world_mat))
-                            }
-                        }
-                        None => None,
-                    };
-
+                    if !self.list.contains_key(*mesh_key) {
+                        continue;
+                    }
+                    let world_aabb = self.rigid_world_aabb(*mesh_key, &world_mat, instances);
                     if let Some(mesh) = self.list.get_mut(*mesh_key) {
                         mesh.world_aabb = world_aabb;
                     }
@@ -2244,30 +2238,8 @@ impl Meshes {
         // against the wrong box: it vanishes when the camera looks at the
         // geometry and appears when it looks at empty space where the bind pose
         // used to be.
-        //
-        // The skin matrices are exactly `joint_world × inverse_bind`, so the
-        // union of the local box under each of them contains every deformed
-        // vertex: a vertex is a convex combination of those transformed points,
-        // and a convex combination lies inside the union's AABB.
         for mesh_key in self.skinned_mesh_keys() {
-            let Some(Some(skin_key)) = self.mesh_skin_key(mesh_key) else {
-                continue;
-            };
-            let Some(aabb) = self.resource(mesh_key).ok().and_then(|r| r.aabb.clone()) else {
-                continue;
-            };
-            let Ok(matrices) = self.skins.read_joint_matrices(skin_key) else {
-                continue;
-            };
-            let mut combined: Option<crate::bounds::Aabb> = None;
-            for m in &matrices {
-                let t = aabb.transformed(m);
-                match &mut combined {
-                    Some(c) => c.extend(&t),
-                    None => combined = Some(t),
-                }
-            }
-            if let Some(world_aabb) = combined {
+            if let Some(world_aabb) = self.skinned_world_aabb(mesh_key) {
                 if let Some(mesh) = self.list.get_mut(mesh_key) {
                     mesh.world_aabb = Some(world_aabb);
                     touched.push(mesh_key);
@@ -2276,6 +2248,91 @@ impl Meshes {
         }
 
         touched
+    }
+
+    /// The local-space bounds culling works from: the mesh's own override, else
+    /// its geometry's (the registered source's before the commit).
+    fn local_aabb(&self, mesh_key: MeshKey) -> Option<Aabb> {
+        let mesh = self.list.get(mesh_key)?;
+        mesh.local_bounds
+            .clone()
+            .or_else(|| match self.resource(mesh_key) {
+                Ok(resource) => resource.aabb.clone(),
+                Err(_) => {
+                    let geometry = self.mesh_to_geometry.get(mesh_key)?;
+                    self.geometry_source(*geometry)?.aabb.clone()
+                }
+            })
+    }
+
+    /// World bounds of a mesh placed by its node transform, over all of its
+    /// instances.
+    fn rigid_world_aabb(
+        &self,
+        mesh_key: MeshKey,
+        world_mat: &glam::Mat4,
+        instances: &Instances,
+    ) -> Option<Aabb> {
+        let aabb = self.local_aabb(mesh_key)?;
+        let mesh = self.list.get(mesh_key)?;
+        if !mesh.instanced {
+            return Some(aabb.transformed(world_mat));
+        }
+        let mut transforms = instances
+            .transform_list(mesh.transform_key)?
+            .iter()
+            .map(|transform| aabb.transformed(&(*world_mat * transform.to_matrix())));
+        let mut combined = transforms.next()?;
+        for transformed in transforms {
+            combined.extend(&transformed);
+        }
+        Some(combined)
+    }
+
+    /// World bounds of a skinned mesh, which its joints place. `None` for any
+    /// other mesh.
+    ///
+    /// The skin matrices are exactly `joint_world × inverse_bind`, so the
+    /// union of the local box under each of them contains every deformed
+    /// vertex: a vertex is a convex combination of those transformed points,
+    /// and a convex combination lies inside the union's AABB.
+    fn skinned_world_aabb(&self, mesh_key: MeshKey) -> Option<Aabb> {
+        let skin_key = self.mesh_skin_key(mesh_key)??;
+        let aabb = self.local_aabb(mesh_key)?;
+        let matrices = self.skins.read_joint_matrices(skin_key).ok()?;
+        let mut transforms = matrices.iter().map(|m| aabb.transformed(m));
+        let mut combined = transforms.next()?;
+        for transformed in transforms {
+            combined.extend(&transformed);
+        }
+        Some(combined)
+    }
+
+    /// Replaces the mesh's local bounds and brings its world bounds up to date.
+    pub(crate) fn set_local_bounds(
+        &mut self,
+        mesh_key: MeshKey,
+        bounds: Option<Aabb>,
+        transforms: &Transforms,
+        instances: &Instances,
+    ) -> Result<()> {
+        let mesh = self
+            .list
+            .get_mut(mesh_key)
+            .ok_or(AwsmMeshError::MeshNotFound(mesh_key))?;
+        mesh.local_bounds = bounds;
+        let transform_key = mesh.transform_key;
+        let mut world_aabb = self.skinned_world_aabb(mesh_key).or_else(|| {
+            let world_mat = transforms.get_world(transform_key).ok()?;
+            self.rigid_world_aabb(mesh_key, world_mat, instances)
+        });
+        // A mesh without world bounds is drawn unculled, which one without a
+        // GPU resource must not be: until the commit it keeps some box.
+        if world_aabb.is_none() && self.resource_key(mesh_key).is_err() {
+            world_aabb = self.local_aabb(mesh_key);
+        }
+        self.list[mesh_key].world_aabb = world_aabb;
+        Ok(())
     }
 
     /// Every mesh currently bound to a skin.
@@ -2303,14 +2360,14 @@ impl Meshes {
         materials: &Materials,
         transforms: &Transforms,
     ) -> Result<()> {
-        let resource_aabb = self.resource(mesh_key).ok().and_then(|r| r.aabb.clone());
+        let local_aabb = self.local_aabb(mesh_key);
 
         // Same reason as `duplicate_with_transform`: pre-transform into
         // world space rather than leave the AABB local — the new
         // transform key may not be dirty when the next `update_world`
         // runs.
         let world_aabb = match (
-            resource_aabb.as_ref(),
+            local_aabb.as_ref(),
             transforms.get_world(new_transform_key).ok(),
         ) {
             (Some(aabb), Some(world_mat)) => Some(aabb.transformed(world_mat)),

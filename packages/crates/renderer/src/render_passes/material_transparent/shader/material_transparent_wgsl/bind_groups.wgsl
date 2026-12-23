@@ -34,7 +34,8 @@ struct TransformPacked {
 // `shared_wgsl/frame_globals.wgsl`.
 @group(0) @binding(17) var<uniform> frame_globals_raw: FrameGlobalsRaw;
 // Renderer-wide variable-length per-material data pool — backs
-// custom-material `BufferSlot` declarations on transparents.
+// custom-material `BufferSlot` declarations on transparents, in the vertex
+// hook and the fragment.
 @group(0) @binding(18) var<storage, read> extras_pool: array<u32>;
 // ─── Light-culling readback ───────────────────────────────────────
 // `cull_params` + `lights_storage` are the merged consumer-side

@@ -53,6 +53,10 @@ Every scene gets a **fresh renderer + device** (cold, isolated loads).
 | `gpu-written-textures` | `add_gpu_written`: a written texture keeps its pixels when another of its size is added (the array is reallocated), a new one starts zeroed, and a layer recycled from a removed one is zeroed without moving its neighbours' texture. |
 | `shadows-after-commit`, `…:live-light` | A casting light declared before the commit draws its shadow with no other call. One switched to casting live shows no shadow and no false darkening until `ensure_shadow_pipelines_compiled`, then its shadow. |
 | `app-gpu-timing` | A compute pass in the app's own encoder, submitted before `render()`, gets a row in `gpu_timing_stats()` and counts toward `Frame`. Passes as "skipped" without `timestamp-query`. |
+| `gpu-written-buffers` | `add_gpu_written_buffer`: zeroed at first, then what compute wrote survives the pool growing and the CPU slot beside it being edited (one word at an offset, 33 disjoint words, every word, a longer array); a write to the replaced buffer is a validation error, a removed key is refused, a recycled slice is zeroed. |
+| `gpu-written-buffers:moves-<opaque\|mask\|blend>` | Two materials of one shader, each with its own buffer: compute moves their quads apart, and both the pictures and the shadows leave the old place for the new one (blended surfaces cast none). One quad also grows by a different offset per corner. |
+| `gpu-written-buffers:bounds` | A quad authored far out of view that the hook moves into it: culled by its authored shape, drawn with `set_mesh_local_bounds`, and back outside once its buffer is removed. |
+| `gpu-written-buffers:velocity-<path>` | TAA motion vectors of an opaque and a masked quad under a still camera, on each velocity path: zero in the first frame, `A → B`, zero while the simulation is skipped, `B → C` (the pool grows in between), zero for an announced jump and for a surface at rest. |
 
 A failed load fails its dependent checks with a "skipped" detail, so the
 total line count is deterministic for a headless driver.

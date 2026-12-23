@@ -32,6 +32,7 @@ vars:
   PORT_MULTITHREADED_DEV: 9090 # threaded reference app (COOP/COEP, shared memory)
   PORT_PLAYER_TESTS_DEV: 9091 # `task player-tests` — the plan-007 player-runtime harness (loads the :9084 bundles)
   PORT_BUNDLE_PLAYER_DEV: 9092 # `task bundle-player` — the player visual-regression page (renders a :9084 bundle through an authored scene camera)
+  PORT_CLOTH_DEV: 9094 # `task cloth` — the compute-simulated cloth demo
 
   # URLs — dev (served by the per-frontend dev recipes + media servers)
   URL_DEV_MODEL_TESTS: "http://localhost:{{.PORT_MODEL_TESTS_DEV}}"

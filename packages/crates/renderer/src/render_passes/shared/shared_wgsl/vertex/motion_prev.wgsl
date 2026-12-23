@@ -303,7 +303,9 @@ fn apply_vertex_prev(vertex_orig: ApplyVertexInput, camera: Camera {% if has_cus
         let _disp = custom_displace_vertex(VertexDisplaceInput(
             vertex.position, normal, tangent, custom_uv, custom_uv_count,
             vertex.vertex_index, custom_instance_id,
-            material_data_load(custom_material_offset),
+            // The same values, but buffer slots with history point at what the
+            // last frame drew.
+            material_data_load_prev(custom_material_offset),
             custom_globals,
         ));
         vertex.position = _disp.position;

@@ -28,9 +28,9 @@ use crate::render_passes::{
     shared::material::bind_group::shadow_bind_group_layout_entries,
 };
 
-/// The most storage buffers any stage of a render pipeline may bind. Chrome
-/// on Apple GPUs allows 10.
-const MAX_STORAGE_BUFFERS: u32 = 9;
+/// The most storage buffers any shader stage may bind. Chrome on Apple GPUs
+/// allows 10.
+pub(crate) const MAX_STORAGE_BUFFERS: u32 = 10;
 
 type Entries = Vec<BindGroupLayoutCacheKeyEntry>;
 
@@ -261,8 +261,7 @@ fn render_pipeline_layouts_match_their_shaders_and_fit_the_storage_limit() {
             }
         }
 
-        let module =
-            naga::front::wgsl::parse_str(&wgsl).unwrap_or_else(|e| panic!("{label}: {e}"));
+        let module = naga::front::wgsl::parse_str(&wgsl).unwrap_or_else(|e| panic!("{label}: {e}"));
         let info = naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::all(),

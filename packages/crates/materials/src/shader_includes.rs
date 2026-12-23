@@ -358,14 +358,17 @@ impl ShaderIncludes {
     }
 
     /// Mask `self` to the subset of modules a custom **vertex** hook may use:
-    /// `math` / `camera` / `textures` / `vertex_color`. The vertex stage has no
+    /// `math` / `camera` / `textures` / `vertex_color` / `extras`. The vertex stage has no
     /// lighting / IBL / shadows / color-space / BRDF concerns — those are
     /// fragment-only — so force every other module off, then resolve the
     /// transitive closure of what remains (e.g. `textures` pulls in `math`).
     /// Sibling of the fragment side's `ShaderIncludeFlags::for_custom`.
     pub fn for_vertex(self) -> Self {
-        let allowed =
-            Self::BIT_MATH | Self::BIT_CAMERA | Self::BIT_TEXTURES | Self::BIT_VERTEX_COLOR;
+        let allowed = Self::BIT_MATH
+            | Self::BIT_CAMERA
+            | Self::BIT_TEXTURES
+            | Self::BIT_VERTEX_COLOR
+            | Self::BIT_EXTRAS;
         Self(self.0 & allowed).resolve()
     }
 }
@@ -484,6 +487,8 @@ mod tests {
         // math/camera survive (camera resolves to include math via deps).
         assert!(v.contains(ShaderIncludes::MATH));
         assert!(v.contains(ShaderIncludes::CAMERA));
+        // Buffer slots are readable in the hook.
+        assert!(v.contains(ShaderIncludes::EXTRAS));
         // textures requested → kept (and pulls in math through resolve()).
         let tex = ShaderIncludes::TEXTURES.for_vertex();
         assert!(tex.contains(ShaderIncludes::TEXTURES));

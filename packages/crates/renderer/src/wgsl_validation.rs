@@ -34,6 +34,8 @@ use crate::render_passes::material_transparent::shader::template::ShaderTemplate
 use crate::render_passes::shared::material::cache_key::ShaderMaterialVertexAttributes;
 
 /// Parse + validate `src` with naga; panic with a readable error on failure.
+/// A compute shader must also fit the storage-buffer limit (render pipelines
+/// are held to it stage by stage in `wgsl_layout_tests`).
 fn naga_validate(src: &str, label: &str) {
     let module = match naga::front::wgsl::parse_str(src) {
         Ok(m) => m,
@@ -50,6 +52,19 @@ fn naga_validate(src: &str, label: &str) {
         panic!(
             "{label}: naga WGSL VALIDATION failed:\n{}",
             e.emit_to_string(src)
+        );
+    }
+    let compute = |e: &naga::EntryPoint| e.stage == naga::ShaderStage::Compute;
+    if module.entry_points.iter().any(compute) {
+        let count = module
+            .global_variables
+            .iter()
+            .filter(|(_, v)| matches!(v.space, naga::AddressSpace::Storage { .. }))
+            .count() as u32;
+        let max = crate::wgsl_layout_tests::MAX_STORAGE_BUFFERS;
+        assert!(
+            count <= max,
+            "{label}: {count} storage buffers, limit {max}"
         );
     }
 }
@@ -3898,24 +3913,13 @@ pub(crate) fn taa_overlay_variants() -> Vec<(
     crate::render_passes::taa_overlay::shader::cache_key::ShaderCacheKeyTaaOverlay,
     String,
 )> {
-    use crate::render_passes::geometry::shader::cache_key::DynamicVertexShaderInfo;
     use crate::render_passes::taa_overlay::shader::{
         cache_key::{ShaderCacheKeyTaaOverlay, TaaOverlayCustomVertex},
         template::ShaderTemplateTaaOverlay,
     };
     let hook = TaaOverlayCustomVertex {
         shader_id: MaterialShaderId::PBR,
-        dynamic_vertex: DynamicVertexShaderInfo {
-            shader_includes: Default::default(),
-            struct_decl: "struct MaterialData { amp: f32, }".to_string(),
-            loader_decl: "fn material_data_load(byte_offset: u32) -> MaterialData { \
-                          return MaterialData(bitcast<f32>(materials[byte_offset / 4u])); }"
-                .to_string(),
-            wgsl_vertex: "var out: VertexDisplaceOutput; \
-                          out.position = input.position + input.normal * input.material.amp * sin(input.globals.time); \
-                          out.normal = input.normal; out.tangent = input.tangent; return out;"
-                .to_string(),
-        },
+        dynamic_vertex: crate::render_passes::geometry::shader::variant_tests::dynamic_vertex(),
         texture_pool_arrays_len: 2,
         texture_pool_samplers_len: 2,
     };
@@ -4031,7 +4035,7 @@ fn taa_overlay_storage_buffers_fit_the_tiers() {
         (6, TaaFallbackOverlay::NoVertexHooks),
         // The WebGPU default.
         (8, TaaFallbackOverlay::NoVertexHooks),
-        (9, TaaFallbackOverlay::All),
+        (9, TaaFallbackOverlay::NoVertexHooks),
         (10, TaaFallbackOverlay::All),
         (16, TaaFallbackOverlay::All),
     ] {

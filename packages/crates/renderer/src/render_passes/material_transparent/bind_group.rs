@@ -591,12 +591,13 @@ pub(crate) fn main_layout_entries() -> Vec<BindGroupLayoutCacheKeyEntry> {
             visibility_compute: false,
         },
         // Extras pool — variable-length per-material data backing
-        // custom-material `BufferSlot` declarations on transparents.
+        // custom-material `BufferSlot` declarations on transparents,
+        // in the vertex hook and the fragment.
         BindGroupLayoutCacheKeyEntry {
             resource: BindGroupLayoutResource::Buffer(
                 BufferBindingLayout::new().with_binding_type(BufferBindingType::ReadOnlyStorage),
             ),
-            visibility_vertex: false,
+            visibility_vertex: true,
             visibility_fragment: true,
             visibility_compute: false,
         },

@@ -698,9 +698,9 @@ impl AwsmRenderer {
                 }),
             )?;
         }
-        // Extras pool — flush any dirty bytes from BufferSlot
-        // updates this frame. No-op when nothing's changed.
-        self.extras_pool.write_gpu(&self.gpu)?;
+        let hooks_have_previous = self.vertex_hooks_have_previous();
+        self.extras_pool
+            .sync_history(&self.gpu, hooks_have_previous)?;
         laps.lap("Prep: Frame Globals Upload");
         // §B static-shadow cache: a frame is "static" (periodic shadow re-renders
         // may be suppressed) when the camera didn't move AND no time-driven shadow
@@ -1215,6 +1215,7 @@ impl AwsmRenderer {
             meshes: &self.meshes,
             materials: &self.materials,
             dynamic_materials: &self.dynamic_materials,
+            extras_pool: &self.extras_pool,
             pipelines: &self.pipelines,
             instances: &self.instances,
             bind_groups: &self.bind_groups,
@@ -1384,6 +1385,10 @@ impl AwsmRenderer {
                 hook(&ctx)?;
             }
         }
+        // GPU-written buffers with history: every write of the application's
+        // is recorded by now, and nothing has drawn yet.
+        self.extras_pool
+            .record_history_drawn(&ctx.command_encoder)?;
 
         // Cluster-LOD per-cluster cut (Phase B GPU; B.2) — MUST run before the
         // geometry pass: the cut compute writes `selected`, the compaction packs
@@ -2346,6 +2351,7 @@ impl AwsmRenderer {
         self.instances.history_frame_submitted();
         self.meshes.skins.history_frame_submitted();
         self.meshes.morphs.geometry.history_frame_submitted();
+        self.extras_pool.history_frame_submitted();
         if let Some(check) = self.motion_check.as_mut() {
             check.frame_submitted();
         }
@@ -2951,6 +2957,7 @@ impl AwsmRenderer {
                 .geometry
                 .record_history_frame_start(encoder)?;
         } else {
+            ctx.extras_pool.record_history_frame_end(encoder)?;
             ctx.transforms.record_history_frame_end(encoder)?;
             ctx.instances.record_history_frame_end(encoder)?;
             ctx.meshes.skins.record_history_frame_end(encoder)?;
@@ -2979,6 +2986,7 @@ pub struct RenderContext<'a> {
     /// (first-party + dynamic) the classify shader was compiled
     /// against. See [`crate::dynamic_materials`].
     pub dynamic_materials: &'a crate::dynamic_materials::DynamicMaterials,
+    pub(crate) extras_pool: &'a crate::dynamic_materials::extras_pool::ExtrasPool,
     pub instances: &'a Instances,
     pub bind_groups: &'a BindGroups,
     pub render_passes: &'a RenderPasses,
@@ -3087,6 +3095,16 @@ pub struct RenderContext<'a> {
 }
 
 impl<'a> RenderContext<'a> {
+    /// Where to write a GPU-written buffer from the `first_pass` hook: see
+    /// [`AwsmRenderer::gpu_written_buffer`]. Later hooks are too late, part of
+    /// the frame has read it already.
+    pub fn gpu_written_buffer(
+        &self,
+        key: awsm_renderer_core::keys::GpuWrittenBufferKey,
+    ) -> Option<crate::dynamic_materials::extras_pool::GpuWrittenBuffer<'a>> {
+        self.extras_pool.gpu_written(key)
+    }
+
     /// Live punctual-light count this frame. The cull pass + shading
     /// shaders both read this via `lights_info.data.x`; the cull pass's
     /// `render()` consults this CPU mirror to skip the dispatch when

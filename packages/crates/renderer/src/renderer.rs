@@ -508,32 +508,21 @@ pub struct AwsmRenderer {
 
 /// Compatibility requirements for this renderer.
 ///
-/// `storage_buffers` is the worst-case `maxStorageBuffersPerShaderStage`
-/// the opaque-material pass needs. Opaque currently binds:
-///   * 8 storage buffers in `@group(0)`: visibility_data,
-///     material_mesh_metas, materials, attribute_indices,
-///     attribute_data, transforms (packed model + normal — Option E),
-///     texture_transforms, instance_attrs.
-///   * 1 storage buffer in `@group(1)`: lights_storage (the GPU cull
-///     pass's per-froxel light slices).
+/// `storage_buffers` is the most storage buffers any pipeline binds to one
+/// shader stage (`maxStorageBuffersPerShaderStage`), and ten is also all that
+/// Chrome grants on Apple GPUs, so no stage has a spare one. Two reach it:
+///   * the opaque compute pass: visibility data, mesh metas, materials,
+///     attribute indices and data, transforms, texture transforms, instance
+///     attributes, `extras_pool` (the buffer slots of custom materials) and
+///     `lights_storage` (the per-froxel light lists);
+///   * the vertex stage of a custom vertex hook with TAA: transforms, their
+///     previous-frame state, morph weights, `deform_data`, joint matrices,
+///     materials, material metas, the geometry pool, texture transforms and
+///     `extras_pool`.
 ///
-/// Total = 9, leaving 1 spare under a 10-buffer limit. lights +
-/// lights_info are uniforms in group(1) (Option F); shading reads the
-/// per-pixel froxel light list from `lights_storage`, so no separate
-/// per-mesh slices storage buffer is needed. The transparent pass
-/// peaks at 9. Bumping this lower than
-/// the binding count will pass adapter compatibility on a device that
-/// exactly meets the declared limit, then fail pipeline validation
-/// when the shader is compiled.
-///
-/// ## Dynamic-materials `extras_pool` slot
-///
-/// The 10th storage-buffer slot is reserved for the `extras_pool`
-/// buffer that backs `BufferSlot` declarations on registered custom
-/// materials. The pool itself is documented at
-/// `crates/renderer/src/dynamic_materials/extras_pool.rs`; the
-/// per-binding wiring lives in the opaque + transparent passes'
-/// `bind_groups.wgsl` (binding 23 / 19 respectively).
+/// `wgsl_layout_tests` holds every render pipeline's layout to the limit. A
+/// device below what a pipeline binds passes the adapter check and fails when
+/// that pipeline is created.
 pub static COMPATIBITLIY_REQUIREMENTS: LazyLock<CompatibilityRequirements> =
     LazyLock::new(|| CompatibilityRequirements {
         storage_buffers: Some(10),

@@ -1,0 +1,3 @@
+# Trunk config for the cloth demo: a single-threaded page on the stable
+# toolchain, with nothing to fetch.
+[serve]

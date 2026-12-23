@@ -20,6 +20,7 @@ crate-type = ["cdylib", "rlib"]
 awsm-renderer = { workspace = true }
 awsm-renderer-codec-basis = { workspace = true }
 awsm-renderer-core = { workspace = true }
+awsm-renderer-materials = { workspace = true }
 awsm-renderer-scene = { workspace = true }
 # `http` pulls in `HttpAssets` — the ready-made bundle-over-HTTP asset source a
 # shipped web player uses; this harness consumes the bundles exactly that way.

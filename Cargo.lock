@@ -250,6 +250,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "awsm-renderer-cloth-example"
+version = "0.48.0"
+dependencies = [
+ "anyhow",
+ "awsm-renderer",
+ "awsm-renderer-core",
+ "awsm-renderer-materials",
+ "glam 0.32.1",
+ "tracing",
+ "tracing-subscriber",
+ "tracing-web",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "awsm-renderer-codec-basis"
 version = "0.48.0"
 dependencies = [
@@ -643,6 +660,7 @@ dependencies = [
  "awsm-renderer",
  "awsm-renderer-codec-basis",
  "awsm-renderer-core",
+ "awsm-renderer-materials",
  "awsm-renderer-scene",
  "awsm-renderer-scene-loader",
  "futures",

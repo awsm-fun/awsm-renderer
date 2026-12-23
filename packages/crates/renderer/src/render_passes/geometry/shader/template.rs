@@ -64,6 +64,8 @@ pub struct ShaderTemplateGeometryVertex {
     /// Auto-generated `material_data_load` accessor for the hook.
     /// Empty unless `has_custom_vertex`.
     dynamic_vertex_loader_decl: String,
+    /// The accessor of the previous-frame evaluation. Emitted with `velocity`.
+    dynamic_vertex_prev_loader_decl: String,
     /// TAA variant: second (previous-frame) vertex evaluation + the
     /// `clip_now` / `clip_prev` varyings. See [`ShaderCacheKeyGeometry::velocity`].
     velocity: bool,
@@ -82,6 +84,9 @@ impl ShaderTemplateGeometryVertex {
             dynamic_wgsl_vertex: dv.map(|d| d.wgsl_vertex.clone()).unwrap_or_default(),
             dynamic_vertex_struct_decl: dv.map(|d| d.struct_decl.clone()).unwrap_or_default(),
             dynamic_vertex_loader_decl: dv.map(|d| d.loader_decl.clone()).unwrap_or_default(),
+            dynamic_vertex_prev_loader_decl: dv
+                .map(|d| d.prev_loader_decl.clone())
+                .unwrap_or_default(),
             velocity: cache_key.velocity,
         }
     }

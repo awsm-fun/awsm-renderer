@@ -545,6 +545,37 @@ pub fn generate_wgsl_loader(struct_name: &str, fn_name: &str, layout: &MaterialL
     out
 }
 
+/// Generate `fn <fn_name>(byte_offset: u32) -> <struct_name>`: the struct
+/// `load_fn` loads, with every `<buf>_offset` moved to the buffer's previous
+/// contents. The renderer evaluates a vertex hook a second time with it, for
+/// the vertex's position last frame (TAA motion vectors); the hook itself
+/// cannot tell the difference.
+///
+/// The offsets are the words behind the struct that
+/// [`crate::dynamic::DynamicMaterial::write_uniform_buffer_with_layout`]
+/// appends, one per buffer slot.
+pub fn generate_wgsl_previous_loader(
+    struct_name: &str,
+    fn_name: &str,
+    load_fn: &str,
+    layout: &MaterialLayout,
+) -> String {
+    let tail = (align_up(4, struct_alignment(layout)) + layout_size(layout)) / 4;
+    let mut out = format!(
+        "fn {fn_name}(byte_offset: u32) -> {struct_name} {{\n    \
+         var data = {load_fn}(byte_offset);\n"
+    );
+    for (i, buf) in layout.buffers.iter().enumerate() {
+        out.push_str(&format!(
+            "    data.{}_offset = material_load_u32(byte_offset / 4u + {}u);\n",
+            buf.name,
+            tail + i
+        ));
+    }
+    out.push_str("    return data;\n}\n");
+    out
+}
+
 /// Generate the per-texture-slot author helpers for a dynamic material.
 ///
 /// For each declared texture `<name>`, emits two module-scope functions:

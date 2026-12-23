@@ -59,7 +59,7 @@ struct SceneSpec {
     extra: Extra,
 }
 
-fn base_features() -> RendererFeatures {
+pub(crate) fn base_features() -> RendererFeatures {
     RendererFeatures {
         gpu_culling: true,
         // Examples stay forward-Z (the features default; docs/plans/003).
@@ -406,6 +406,32 @@ pub async fn run_all() {
     // ── 27. the app's own compute pass is timed with the frame's. ──────────
     set_hud("player-tests: app-gpu-timing");
     report.emit_result("app-gpu-timing", app_gpu_timing().await);
+
+    // ── 28. buffers the app writes in compute: their contents, the surfaces
+    //        vertex hooks move from them, and those surfaces' motion vectors.
+    //        Needs no bundle. ────────────────────────────────────────────────
+    set_hud("player-tests: gpu-written-buffers");
+    report.emit_result("gpu-written-buffers", crate::gpu_buffers::contents().await);
+    for alpha in crate::gpu_buffers::Alpha::ALL {
+        let name = format!("gpu-written-buffers:moves-{}", alpha.name());
+        set_hud(&format!("player-tests: {name}"));
+        report.emit_result(&name, crate::gpu_buffers::moves_surface(alpha).await);
+    }
+    set_hud("player-tests: gpu-written-buffers:bounds");
+    report.emit_result(
+        "gpu-written-buffers:bounds",
+        crate::gpu_buffers::bounds().await,
+    );
+    for fallback in [false, true] {
+        let path = if fallback {
+            "prep-fallback"
+        } else {
+            "geometry-target"
+        };
+        let name = format!("gpu-written-buffers:velocity-{path}");
+        set_hud(&format!("player-tests: {name}"));
+        report.emit_result(&name, crate::gpu_buffers::velocity(fallback).await);
+    }
 
     // ── 19. a rejected SSR composite is not forgotten by a commit that
     //        failed for another reason. ───────────────────────────────────────
@@ -2457,7 +2483,7 @@ async fn aa_switch_during_load() -> Result<String> {
 
 /// Runs `body` on a fresh renderer inside a WebGPU validation error scope: an
 /// error the browser would only log fails the check.
-async fn with_validated_renderer(
+pub(crate) async fn with_validated_renderer(
     body: impl AsyncFnOnce(&mut AwsmRenderer, &web_sys::HtmlCanvasElement) -> Result<String>,
 ) -> Result<String> {
     let (mut renderer, canvas) = create_renderer(base_features()).await?;
@@ -2484,13 +2510,13 @@ fn call_device(
     js_sys::Reflect::apply(&f, &device, args).map_err(|e| anyhow!("device.{name}(): {e:?}"))
 }
 
-fn push_validation_scope(renderer: &AwsmRenderer) -> Result<()> {
+pub(crate) fn push_validation_scope(renderer: &AwsmRenderer) -> Result<()> {
     let args = js_sys::Array::of1(&"validation".into());
     call_device(renderer, "pushErrorScope", &args).map(|_| ())
 }
 
 /// The first validation error since the matching push, if there was one.
-async fn pop_validation_scope(renderer: &AwsmRenderer) -> Result<Option<String>> {
+pub(crate) async fn pop_validation_scope(renderer: &AwsmRenderer) -> Result<Option<String>> {
     let popped = call_device(renderer, "popErrorScope", &js_sys::Array::new())?;
     let error = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(popped))
         .await
@@ -3016,7 +3042,11 @@ async fn opaque_pbr_pick_target(
 /// The canvas pixel at `(x, y)` as 8-bit RGBA. Must be called in the same
 /// task as the `render()` that drew it — a WebGPU canvas only holds the frame
 /// until it is presented.
-fn read_canvas_pixel(canvas: &web_sys::HtmlCanvasElement, x: i32, y: i32) -> Result<[u8; 4]> {
+pub(crate) fn read_canvas_pixel(
+    canvas: &web_sys::HtmlCanvasElement,
+    x: i32,
+    y: i32,
+) -> Result<[u8; 4]> {
     let read = js_sys::Function::new_with_args(
         "canvas, x, y",
         "const c = document.createElement('canvas');

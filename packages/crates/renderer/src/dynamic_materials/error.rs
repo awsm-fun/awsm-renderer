@@ -50,6 +50,19 @@ pub enum AwsmDynamicMaterialError {
     #[error("[dynamic-material] {0}")]
     Core(#[from] AwsmCoreError),
 
+    /// The extras pool, which backs buffer slots, could not hold a buffer.
+    #[error("[dynamic-material] {0}")]
+    ExtrasPool(#[from] super::extras_pool::ExtrasPoolError),
+
+    /// The material is not a custom one, or its layout has no buffer slot of
+    /// this name.
+    #[error("[dynamic-material] the material has no buffer slot `{0}`")]
+    UnknownBufferSlot(String),
+
+    /// The GPU-written buffer was removed.
+    #[error("[dynamic-material] unknown GPU-written buffer {0:?}")]
+    UnknownGpuWrittenBuffer(awsm_renderer_core::keys::GpuWrittenBufferKey),
+
     /// Registration would push `bucket_entries.len()` past the configured
     /// registration ceiling (the default 32, or the value set via
     /// `AwsmRendererBuilder::with_bucket_config`). Raise it with a

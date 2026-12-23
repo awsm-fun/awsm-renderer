@@ -108,7 +108,7 @@ impl<K: Key, const ZERO: u8> DynamicStorageBuffer<K, ZERO> {
     /// what would need more fails with
     /// [`DynamicStorageBufferError::CapacityOverflow`].
     pub fn with_max_capacity(mut self, bytes: usize) -> Self {
-        let bytes = bytes.min(Self::MAX_BUDDY_CAPACITY).max(MIN_BLOCK);
+        let bytes = bytes.clamp(MIN_BLOCK, Self::MAX_BUDDY_CAPACITY);
         self.max_capacity = 1usize << bytes.ilog2();
         self
     }

@@ -65,13 +65,33 @@ pub struct DynamicMaterial {
     /// is responsible for falling back to the registration default at
     /// upload time (here we write `u32::MAX` as the index).
     pub textures: Vec<Option<DynamicTextureBinding>>,
-    /// Per-instance buffer-slot data. Each entry is a `Vec<u32>` of raw
-    /// little-endian words — the same shape the renderer's extras-pool
-    /// allocator slices into. `None` falls back to the registration
-    /// default at upload time. The buffer-tail `(offset, length)` come
-    /// from the context's extras-pool slice lookup; a slot with no
-    /// assigned slice packs `(0, 0)`.
-    pub buffers: Vec<Option<Vec<u32>>>,
+    /// Per-instance buffer-slot bindings. `None` falls back to the
+    /// registration default at upload time. The buffer-tail `(offset,
+    /// length)` come from the context's extras-pool slice lookup; a slot
+    /// with no assigned slice packs `(0, 0)`.
+    pub buffers: Vec<Option<DynamicBufferBinding>>,
+}
+
+/// What a [`DynamicMaterial`]'s buffer slot reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DynamicBufferBinding {
+    /// Raw little-endian words from the CPU. The renderer keeps one copy per
+    /// *shader* and slot: of two instances of a shader with different words,
+    /// the last one written wins.
+    Words(Vec<u32>),
+    /// A slice the application writes on the GPU
+    /// (`AwsmRenderer::add_gpu_written_buffer`). Bound per *instance*.
+    GpuWritten(awsm_renderer_core::keys::GpuWrittenBufferKey),
+}
+
+/// Where a buffer slot's words are in the extras pool, in u32 words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BufferSlice {
+    pub offset: u32,
+    pub length: u32,
+    /// Where the vertex hook finds the last frame's contents: `offset` itself
+    /// for a slice without history.
+    pub previous_offset: u32,
 }
 
 /// A per-instance texture binding for a [`DynamicMaterial`]'s
@@ -167,14 +187,16 @@ pub trait DynamicMaterialContext {
     /// sentinel in the first word as "no texture".
     fn resolve_texture_index(&self, binding: Option<&DynamicTextureBinding>) -> [u32; 2];
 
-    /// Returns the extras-pool slice currently assigned to
-    /// `(shader_id, buffer_slot_index)`. `None` means no slice
-    /// assigned, in which case the packer writes `(0, 0)` for that slot.
+    /// Returns the extras-pool slice of an instance's `binding`, or the one
+    /// assigned to `(shader_id, buffer_slot_index)` when the binding has no
+    /// slice of its own. `None` means no slice assigned, in which case the
+    /// packer writes `(0, 0)` for that slot.
     fn buffer_slice(
         &self,
         shader_id: MaterialShaderId,
         buffer_slot_index: usize,
-    ) -> Option<(u32, u32)>;
+        binding: Option<&DynamicBufferBinding>,
+    ) -> Option<BufferSlice>;
 }
 
 impl MaterialShader for DynamicMaterial {
@@ -309,13 +331,24 @@ impl DynamicMaterial {
 
         // 5. Buffer (offset, length) pairs. The ctx returns the
         //    extras-pool slice per slot; unassigned slots write (0, 0).
-        let buffer_pairs: Vec<(u32, u32)> = (0..layout.buffers.len())
-            .map(|i| ctx.buffer_slice(self.shader_id, i).unwrap_or((0, 0)))
+        let slices: Vec<BufferSlice> = (0..layout.buffers.len())
+            .map(|i| {
+                let binding = self.buffers.get(i).and_then(Option::as_ref);
+                ctx.buffer_slice(self.shader_id, i, binding)
+                    .unwrap_or_default()
+            })
             .collect();
+        let buffer_pairs: Vec<(u32, u32)> = slices.iter().map(|s| (s.offset, s.length)).collect();
         pack_buffer_offsets(layout, &buffer_pairs, out);
 
         // 6. Trailing struct padding.
         crate::dynamic_layout::pad_tail_to_struct_size(layout, out, struct_start);
+
+        // 7. Behind the struct, unseen by the author: where each buffer's
+        //    previous contents are (`generate_wgsl_previous_loader`).
+        for slice in &slices {
+            out.extend_from_slice(&slice.previous_offset.to_le_bytes());
+        }
     }
 }
 
@@ -355,8 +388,17 @@ mod tests {
         fn resolve_texture_index(&self, _binding: Option<&DynamicTextureBinding>) -> [u32; 2] {
             [42, 43]
         }
-        fn buffer_slice(&self, _id: MaterialShaderId, _slot: usize) -> Option<(u32, u32)> {
-            None
+        fn buffer_slice(
+            &self,
+            _id: MaterialShaderId,
+            _slot: usize,
+            _binding: Option<&DynamicBufferBinding>,
+        ) -> Option<BufferSlice> {
+            Some(BufferSlice {
+                offset: 44,
+                length: 45,
+                previous_offset: 46,
+            })
         }
     }
 
@@ -388,15 +430,16 @@ mod tests {
         material.write_uniform_buffer_with_layout(&ctx, &mut out);
 
         // shader_id (4) + struct (20: f32 + u32 tex_index + u32 tex_uv_sampler
-        // + u32 buf_off + u32 buf_len)
-        assert_eq!(out.len(), 4 + 20);
+        // + u32 buf_off + u32 buf_len) + the buffer's previous offset (4)
+        assert_eq!(out.len(), 4 + 20 + 4);
         let id_bytes = MaterialShaderId::DYNAMIC_START.to_le_bytes();
         assert_eq!(&out[0..4], &id_bytes);
         assert_eq!(&out[4..8], &3.5_f32.to_le_bytes());
         assert_eq!(&out[8..12], &42u32.to_le_bytes()); // tex_index (array_and_layer)
         assert_eq!(&out[12..16], &43u32.to_le_bytes()); // tex_uv_sampler
-        assert_eq!(&out[16..20], &0u32.to_le_bytes()); // buf_offset stub
-        assert_eq!(&out[20..24], &0u32.to_le_bytes()); // buf_length stub
+        assert_eq!(&out[16..20], &44u32.to_le_bytes()); // buf_offset
+        assert_eq!(&out[20..24], &45u32.to_le_bytes()); // buf_length
+        assert_eq!(&out[24..28], &46u32.to_le_bytes()); // previous offset
     }
 
     #[test]
