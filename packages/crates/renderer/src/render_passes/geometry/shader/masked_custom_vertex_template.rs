@@ -64,18 +64,16 @@ impl TryFrom<&ShaderCacheKeyGeometryMaskedCustomVertex>
         };
 
         // FRAGMENT (alpha test): for a Custom base the struct/loader come from the
-        // vertex (above) — pass them EMPTY here so they aren't redefined. The
-        // texture helpers + author alpha body are still the fragment's. Built-in
-        // bases carry none of these.
-        let (struct_decl, loader_decl, texture_helpers, alpha_wgsl) = match &value.dynamic_alpha {
+        // vertex (above) — pass them EMPTY here so they aren't redefined. Only
+        // the author alpha body is the fragment's own.
+        let (struct_decl, loader_decl, alpha_wgsl) = match &value.dynamic_alpha {
             Some(info) => (
                 // Custom struct/loader emitted by the vertex hook — suppress here.
                 String::new(),
                 String::new(),
-                info.texture_helpers.clone(),
                 info.alpha_wgsl.clone(),
             ),
-            None => (String::new(), String::new(), String::new(), String::new()),
+            None => (String::new(), String::new(), String::new()),
         };
 
         Ok(Self {
@@ -91,7 +89,6 @@ impl TryFrom<&ShaderCacheKeyGeometryMaskedCustomVertex>
                 value.base,
                 struct_decl,
                 loader_decl,
-                texture_helpers,
                 alpha_wgsl,
                 if value.base == ShadingBase::Flipbook {
                     awsm_renderer_materials::flipbook::FLIPBOOK_CELL_WGSL.to_string()

@@ -68,16 +68,33 @@ material's `shader_id` (driven by the classify pass) and, per pixel,
 calls `custom_shade_dynamic(input)` then writes its output to
 `opaque_tex`.
 
-Your fragment **must end with `return OpaqueShadingOutput(...)`**. You may
-declare local helper functions inside the function body but cannot declare
-new top-level items (structs, globals) — the substitution wraps the
-fragment in a function and naga only permits item declarations at module
-scope.
+Your fragment **must end with `return OpaqueShadingOutput(...)`**. It is a
+function body, so it cannot declare functions, structs or module-scope
+constants: WGSL has no nested functions.
 
-If you need extra structs or helpers, declare them above the function
-body — at the top of `shader.wgsl`, *outside* the implicit
-`custom_shade_dynamic` wrapper. The renderer emits all author-declared items
-at module scope before the wrapper.
+### Helper functions — `wgsl_helpers`
+
+Put those in `MaterialRegistration::wgsl_helpers`. It is module-scope WGSL,
+shared by all of the material's windows (fragment, alpha, vertex):
+
+```wgsl
+const RIPPLE_SCALE: f32 = 4.0;
+fn ripple(m: MaterialData, uv: vec2<f32>) -> f32 {
+    return material_sample_height(m, uv).r * sin(uv.x * RIPPLE_SCALE);
+}
+```
+
+- **It is compiled into every module the material has** (opaque kernels, or
+  the transparent shader; plus geometry and shadow for a vertex hook or a
+  cutout). So name only what all of those have: `MaterialData`,
+  `material_sample_<name>`, and WGSL's own functions. Pass the rest in as
+  arguments: a helper that names `OpaqueShadingInput` or `apply_lighting`
+  works only while the material has no vertex or alpha window.
+- **Names** are private to the material. A name the renderer already declares
+  in one of the modules is a compile error, so prefix generic ones.
+- Fold the text into `wgsl_hash`, as for the other windows.
+- The editor and the scene format do not carry this window yet: it is for
+  materials registered from code.
 
 ### Dual-context invariant — primary opaque AND edge_resolve
 

@@ -32,6 +32,15 @@ bottom for where to look.
 * **Screen-space contact shadows (SSCS)** refine the dominant
   directional light's term in the opaque pass.
 
+## When the pipelines compile
+
+`build()` compiles no shadow pipeline. `commit_load` does, once a light casts,
+so a casting light added before a commit needs nothing more. If the FIRST
+caster appears without a commit after it (a light added live, `cast` switched
+on, a hidden light shown), await
+`renderer.ensure_shadow_pipelines_compiled()`; until then the light shines
+without a shadow and a warning says why.
+
 ## Configuration surface
 
 ### Per-light

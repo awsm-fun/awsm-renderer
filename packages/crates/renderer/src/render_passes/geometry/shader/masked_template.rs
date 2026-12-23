@@ -61,8 +61,6 @@ pub struct ShaderTemplateGeometryMaskedFragment {
     dynamic_struct_decl: String,
     /// Auto-generated `material_data_load` accessor (custom only).
     dynamic_loader_decl: String,
-    /// Auto-generated per-texture `material_sample_<name>` helpers (custom only).
-    dynamic_texture_helpers: String,
     /// The author's alpha-only WGSL fragment body (custom only).
     dynamic_alpha_wgsl: String,
     /// The shared sprite-sheet cell math (Flipbook only; empty otherwise) —
@@ -88,7 +86,6 @@ impl ShaderTemplateGeometryMaskedFragment {
         base: ShadingBase,
         dynamic_struct_decl: String,
         dynamic_loader_decl: String,
-        dynamic_texture_helpers: String,
         dynamic_alpha_wgsl: String,
         flipbook_cell_wgsl: String,
         velocity: bool,
@@ -101,7 +98,6 @@ impl ShaderTemplateGeometryMaskedFragment {
             base,
             dynamic_struct_decl,
             dynamic_loader_decl,
-            dynamic_texture_helpers,
             dynamic_alpha_wgsl,
             flipbook_cell_wgsl,
             velocity,
@@ -128,14 +124,13 @@ impl TryFrom<&ShaderCacheKeyGeometryMasked> for ShaderTemplateGeometryMasked {
             dynamic_vertex_shader: None,
         };
 
-        let (struct_decl, loader_decl, texture_helpers, alpha_wgsl) = match &value.dynamic_alpha {
+        let (struct_decl, loader_decl, alpha_wgsl) = match &value.dynamic_alpha {
             Some(info) => (
                 info.struct_decl.clone(),
                 info.loader_decl.clone(),
-                info.texture_helpers.clone(),
                 info.alpha_wgsl.clone(),
             ),
-            None => (String::new(), String::new(), String::new(), String::new()),
+            None => (String::new(), String::new(), String::new()),
         };
 
         Ok(Self {
@@ -151,7 +146,6 @@ impl TryFrom<&ShaderCacheKeyGeometryMasked> for ShaderTemplateGeometryMasked {
                 value.base,
                 struct_decl,
                 loader_decl,
-                texture_helpers,
                 alpha_wgsl,
                 if value.base == ShadingBase::Flipbook {
                     awsm_renderer_materials::flipbook::FLIPBOOK_CELL_WGSL.to_string()

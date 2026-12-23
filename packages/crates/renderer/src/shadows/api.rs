@@ -17,22 +17,16 @@ use crate::{
 };
 
 impl AwsmRenderer {
-    /// Compiles the shadow caster + EVSM pipelines if at least one
-    /// shadow-casting light is registered AND the pipelines aren't
-    /// already compiled. Idempotent and cheap when nothing to do.
+    /// Compiles the shadow caster + EVSM pipelines if a light casts shadows
+    /// and they aren't compiled yet. Idempotent and cheap when there is
+    /// nothing to do.
     ///
-    /// Block B.1 + B.2 lazy-compile entry point. Cold-boot leaves
-    /// shadow pipelines uncompiled even when `features.shadows == true`.
-    /// The first shadow-caster (added via [`Self::insert_light`] with a
-    /// casting `LightShadowParams`, [`Self::set_light_shadow_params`],
-    /// or [`Self::update_light_shadow`] that flips `cast` on) makes
-    /// the pipelines necessary — call this then `.await` before the
-    /// next `render()` to guarantee shadows draw that frame. If the
-    /// caller forgets, the dispatch sites in
-    /// `shadows::render_pass::record` and `dispatch_evsm` issue a
-    /// one-shot `warn_pipeline_not_compiled` and silently skip the
-    /// pass that frame; subsequent frames also skip until pipelines
-    /// land.
+    /// `build()` leaves them out, so an app without shadows never pays for
+    /// them. [`Self::commit_load`] calls this, so a light added (or switched
+    /// to casting) before a commit just works. Call it yourself only when the
+    /// FIRST caster appears without a commit after it: a light added live, a
+    /// `cast` flag flipped, a hidden casting light shown. Until then such a
+    /// light shines without a shadow, and one warning says so.
     pub async fn ensure_shadow_pipelines_compiled(&mut self) -> crate::error::Result<()> {
         if !self.shadows.any_active() || self.shadows.pipelines_compiled() {
             return Ok(());
@@ -50,6 +44,9 @@ impl AwsmRenderer {
                 compute_pipelines,
             )
             .await?;
+        // The packed lights still say "no shadow"
+        // (`Shadows::descriptor_index_for_light`).
+        self.lights.mark_punctual_dirty();
         Ok(())
     }
 

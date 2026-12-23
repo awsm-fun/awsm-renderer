@@ -48,10 +48,10 @@ instancing, and the model→world transform — so you author entirely in the
 mesh's LOCAL frame.
 
 Your body **must end with `return VertexDisplaceOutput(...)`** (or `return o;`
-for a `var o: VertexDisplaceOutput;` you fill in). You may declare local helper
-functions inside the body but cannot declare new top-level items (structs,
-globals) — the substitution wraps the body in a function and naga only permits
-item declarations at module scope.
+for a `var o: VertexDisplaceOutput;` you fill in). It is a function body, so
+functions, structs and constants go in
+[`wgsl_helpers`](contract-opaque.md#helper-functions--wgsl_helpers), which the
+fragment and alpha windows share.
 
 ---
 
@@ -180,6 +180,30 @@ Same as the fragment contract — your layout cannot use kernel-provided symbol
 names (`material`, `texture_pool`, `extras_pool`, `frame_globals`, `camera`,
 `frag`, `vert`). The loader rejects violations with
 `MaterialFolderError::ReservedName`.
+
+---
+
+## Heights the app computes on the GPU
+
+Buffer slots are not readable in the vertex hook; textures are. For a height
+field the app writes every frame (a compute simulation: sand, water, snow),
+create the texture with `renderer.textures.add_gpu_written(&renderer.gpu,
+format, width, height, sampler)`, bind its key to a texture slot like any other, and after
+`commit_load` write into `renderer.textures.gpu_written_texture(key)` from your
+own compute pass (in an encoder submitted before `render()`, or in the
+`first_pass` render hook, which records before the geometry and shadow passes;
+[time it](../PROFILING.md#timing-the-apps-own-passes) either way). `material_sample_<name>` then reads it
+in the hook and in the fragment. What to know:
+
+- **Format:** filterable and storage-capable, so `Rgba16float`,
+  `Rgba8unorm` or `Rgba8snorm`; anything else is an error.
+  A 16-bit float has 11 significant bits (about 8 mm steps at 8–16 m); split a
+  tall height into a coarse part and a remainder in two channels and add them.
+- **One mip level**, starting at zero; nothing is uploaded or generated.
+- **Each new size + format costs one pool texture binding**, as for any
+  texture. Same-size textures share one array.
+- **Adding another of the same size reallocates the array.** The contents are
+  copied across, but fetch the handle again after that commit.
 
 ---
 

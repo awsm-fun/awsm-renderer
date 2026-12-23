@@ -1167,6 +1167,23 @@ impl AwsmRenderer {
     }
 }
 
+/// Where to write a texture from [`Textures::add_gpu_written`]: one layer of
+/// a pool texture array (2D views and copies must select `layer`). Usable as a
+/// storage texture and as a copy source or destination.
+#[derive(Clone, Copy, Debug)]
+pub struct GpuWrittenTexture<'a> {
+    pub texture: &'a web_sys::GpuTexture,
+    pub layer: u32,
+}
+
+fn gpu_written_supported(format: TextureFormat, width: u32, height: u32, max_size: u32) -> bool {
+    matches!(
+        format,
+        TextureFormat::Rgba16float | TextureFormat::Rgba8unorm | TextureFormat::Rgba8snorm
+    ) && (1..=max_size).contains(&width)
+        && (1..=max_size).contains(&height)
+}
+
 /// Texture pool, samplers, and texture transforms.
 pub struct Textures {
     pub pool: TexturePool<TextureKey>,
@@ -1564,6 +1581,70 @@ impl Textures {
         Ok(key)
     }
 
+    /// Adds a texture the APP writes on the GPU (a compute pass or a texture
+    /// copy) and materials sample like any other: same `TextureKey`, same
+    /// material texture slots, in the fragment AND the vertex-displacement
+    /// hook. Use it for data a simulation produces every frame, such as a
+    /// height field.
+    ///
+    /// It has one mip level and starts zeroed. The format must be both
+    /// filterable (materials bind every pool texture as a filterable float)
+    /// and storage-capable: `Rgba16float`, `Rgba8unorm` or `Rgba8snorm`. Any
+    /// other, or a size the device can't make, is an error here: in the pool
+    /// it would break the drawing of every material.
+    ///
+    /// Allocated by the next `commit_load`; after that,
+    /// [`Self::gpu_written_texture`] gives the texture to write into.
+    pub fn add_gpu_written(
+        &mut self,
+        gpu: &AwsmRendererWebGpu,
+        format: TextureFormat,
+        width: u32,
+        height: u32,
+        sampler_key: SamplerKey,
+    ) -> Result<TextureKey> {
+        let max_size = gpu.device.limits().max_texture_dimension_2d();
+        if !gpu_written_supported(format, width, height, max_size) {
+            return Err(AwsmTextureError::GpuWrittenUnsupported {
+                format,
+                width,
+                height,
+                max_size,
+            });
+        }
+        self.add_image(
+            ImageData::GpuWritten {
+                format,
+                width,
+                height,
+            },
+            format,
+            sampler_key,
+            TextureColorInfo {
+                mipmap_kind: awsm_renderer_core::texture::mipmap::MipmapTextureKind::Albedo,
+                srgb_to_linear: false,
+                premultiplied_alpha: None,
+            },
+        )
+    }
+
+    /// The GPU texture and array layer behind a key from
+    /// [`Self::add_gpu_written`]. `None` until the commit after the add has
+    /// allocated it, or for a texture the renderer uploaded itself.
+    ///
+    /// Textures of one size and format share a texture array. Adding another
+    /// one reallocates that array (contents are kept), so fetch this again
+    /// after any commit that added a GPU-written texture.
+    pub fn gpu_written_texture(&self, key: TextureKey) -> Option<GpuWrittenTexture<'_>> {
+        let entry = self.pool_textures.get(key)?;
+        let array = self.pool.array_by_index(entry.array_index)?;
+        let layer = entry.layer_index as u32;
+        Some(GpuWrittenTexture {
+            texture: array.gpu_written_layer(layer)?,
+            layer,
+        })
+    }
+
     /// Starts, in the background, the helper pipelines the pool's next upload
     /// will need for the image just added (sRGB conversion, mipmap generation
     /// — uncompressed images only). Each is started once.
@@ -1583,7 +1664,7 @@ impl Textures {
         let Some(array) = self.pool.array_by_index(entry.array_index) else {
             return;
         };
-        if array.compressed {
+        if array.compressed || array.gpu_written {
             return;
         }
         let format = array.format;
@@ -2203,6 +2284,14 @@ pub enum AwsmTextureError {
 
     #[error("[texture] pool failure")]
     Pool,
+
+    #[error("[texture] a GPU-written texture must be rgba16float, rgba8unorm or rgba8snorm, 1 to {max_size} pixels a side; got {format:?}, {width}x{height}")]
+    GpuWrittenUnsupported {
+        format: TextureFormat,
+        width: u32,
+        height: u32,
+        max_size: u32,
+    },
 
     #[error("[texture] sampler not found: {0:?}")]
     SamplerNotFound(SamplerKey),

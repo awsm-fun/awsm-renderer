@@ -101,7 +101,8 @@ first, so a small compute pass hidden behind a long one reads near zero.
 
 **Whole-frame GPU time** — the `"Frame"` row
 (`awsm_renderer::profiling::GPU_FRAME_SCOPE`): per frame, the latest pass end
-minus the earliest pass begin across every timed pass. Apps read it with
+minus the earliest pass begin across the passes of `render()`, plus the
+[app's own](#timing-the-apps-own-passes). Apps read it with
 `awsm_renderer::profiling::gpu_frame_timing()` (`TimingStat` carries a cumulative
 `total_ms` + `count`, so a stats panel can take exact per-window means). This is
 the number to show next to a CPU frame time: once the CPU side is cheap, it is
@@ -116,6 +117,28 @@ add up to more than the frame).
 > tonemap into the **swapchain** texture. Its raw interval used to read a few ms
 > (it is scheduled early and waits for the frame); its share is now its own
 > work, under 0.1 ms in Dreidel Derby at 1.3 MP.
+
+#### Timing the app's own passes
+
+A simulation in the app's own encoder, submitted before `render()`, is timed
+with the same query set:
+
+```rust
+let timing = renderer.app_gpu_timing(); // None while GPU timing is off
+let pass = encoder.begin_compute_pass(Some(
+    &ComputePassDescriptor::new(Some("Sand"))
+        .with_timestamp_writes_opt(timing.and_then(|t| t.writes_for_compute("Sand")))
+        .into(),
+));
+```
+
+(`writes_for` for a render pass; inside a render hook, the same calls on
+`RenderContext::gpu_timestamps`.) The pass gets its own row in
+`gpu_timing_stats()`, and `"Frame"` counts the time it kept the GPU busy, but
+not the gap until `render()`'s first pass: the GPU is waiting for the CPU
+there. Ask for the writes only for a pass you submit before the next
+`render()`; its slots belong to that frame. All passes of a frame share 256
+slots, two each.
 
 ### Per-pass call counts (0.46.9)
 
@@ -251,7 +274,7 @@ ComputePassDescriptor::new(Some("My Pass"))
     .with_timestamp_writes_opt(ctx.gpu_timestamps.and_then(|t| t.writes_for_compute("My Pass")))
 ```
 
-The slot allocator (64 timestamp slots = 32 pass-pairs) hands out a begin/end
+The slot allocator (256 timestamp slots = 128 pass-pairs) hands out a begin/end
 pair per call and folds the resolved duration under that name; extras beyond the
 budget are silently untimed. Still uninstrumented: per-light **Shadow Generation**
 passes and the **Bloom** downsample/upsample chain (only the build dispatch is

@@ -888,11 +888,7 @@ impl DynamicMaterials {
                     "MaterialData",
                     &reg.layout,
                 ),
-                loader_decl: awsm_renderer_materials::dynamic_layout::generate_wgsl_loader(
-                    "MaterialData",
-                    "material_data_load",
-                    &reg.layout,
-                ),
+                loader_decl: reg.module_decls(),
                 wgsl_fragment: reg.wgsl_fragment.clone(),
             },
         )
@@ -935,11 +931,7 @@ impl DynamicMaterials {
                     "MaterialData",
                     &reg.layout,
                 ),
-                loader_decl: awsm_renderer_materials::dynamic_layout::generate_wgsl_loader(
-                    "MaterialData",
-                    "material_data_load",
-                    &reg.layout,
-                ),
+                loader_decl: reg.module_decls(),
                 wgsl_vertex,
             },
         )
@@ -970,16 +962,7 @@ impl DynamicMaterials {
                     "MaterialData",
                     &reg.layout,
                 ),
-                loader_decl: awsm_renderer_materials::dynamic_layout::generate_wgsl_loader(
-                    "MaterialData",
-                    "material_data_load",
-                    &reg.layout,
-                ),
-                texture_helpers:
-                    awsm_renderer_materials::dynamic_layout::generate_wgsl_texture_helpers(
-                        "MaterialData",
-                        &reg.layout,
-                    ),
+                loader_decl: reg.module_decls(),
                 alpha_wgsl,
             },
         )
@@ -1432,6 +1415,7 @@ impl DynamicMaterials {
 pub(crate) fn reads_frame_clock(registration: &MaterialRegistration) -> bool {
     let reads = |wgsl: &str| wgsl.contains("frame_globals") || wgsl.contains("globals.");
     reads(&registration.wgsl_fragment)
+        || registration.wgsl_helpers.as_deref().is_some_and(reads)
         || registration.wgsl_vertex.as_deref().is_some_and(reads)
         || registration.alpha_wgsl.as_deref().is_some_and(reads)
 }
@@ -1518,6 +1502,37 @@ pub struct MaterialRegistration {
     /// shared fast vertex pipeline (zero cost). Folded into [`Self::wgsl_hash`]
     /// by the consumer so an edit recompiles. See `DynamicVertexShaderInfo`.
     pub wgsl_vertex: Option<String>,
+    /// Module-scope WGSL the other windows share: helper functions, structs
+    /// and constants. The windows are function bodies, where WGSL allows no
+    /// declarations of that kind.
+    ///
+    /// Emitted once into every module compiled for this material, so it may
+    /// only name what all of them have: `MaterialData`,
+    /// `material_sample_<name>` for a declared texture, and WGSL itself. A
+    /// module belongs to one material, so two materials may use the same
+    /// helper names; a name the renderer already declares is an error. Fold
+    /// it into [`Self::wgsl_hash`] like the other windows. See
+    /// `docs/dynamic-materials/contract-opaque.md`.
+    pub wgsl_helpers: Option<String>,
+}
+
+impl MaterialRegistration {
+    /// The generated `material_data_load` accessor, followed by the author's
+    /// [`Self::wgsl_helpers`]. They travel together because every module a
+    /// window is compiled into declares this accessor exactly once.
+    pub(crate) fn module_decls(&self) -> String {
+        let mut decls = awsm_renderer_materials::dynamic_layout::generate_wgsl_loader(
+            "MaterialData",
+            "material_data_load",
+            &self.layout,
+        );
+        if let Some(helpers) = &self.wgsl_helpers {
+            decls.push('\n');
+            decls.push_str(helpers);
+            decls.push('\n');
+        }
+        decls
+    }
 }
 
 impl crate::AwsmRenderer {
@@ -2167,6 +2182,7 @@ mod tests {
             fragment_inputs: awsm_renderer_materials::FragmentInputs::all(),
             alpha_wgsl: None,
             wgsl_vertex: None,
+            wgsl_helpers: None,
         }
     }
 
@@ -2424,6 +2440,197 @@ mod tests {
             "combined masked + custom-vertex shadow shader failed naga validation:\n{}",
             errors.join("\n")
         );
+    }
+
+    /// `wgsl_helpers` reaches every module exactly once (twice would be a
+    /// redefinition, never an unresolved name), including the ones that hold
+    /// two windows at a time.
+    #[cfg(feature = "dynamic-material-validation")]
+    #[test]
+    fn helpers_are_declared_once_in_every_module() {
+        use awsm_renderer_materials::dynamic_layout::{
+            FieldType, TextureSlotRuntime, UniformFieldRuntime,
+        };
+
+        let mut dm = DynamicMaterials::new();
+        let base = |name: &str, alpha_mode| {
+            let mut r = reg(name, 1, 1);
+            r.alpha_mode = alpha_mode;
+            r.layout.uniforms.push(UniformFieldRuntime {
+                name: "amplitude".to_string(),
+                ty: FieldType::F32,
+            });
+            r.layout.textures.push(TextureSlotRuntime {
+                name: "height".to_string(),
+                srgb: false,
+                mipmap_kind: awsm_renderer_core::texture::mipmap::MipmapTextureKind::Albedo,
+            });
+            r.wgsl_helpers = Some(
+                "const WAVE_SCALE: f32 = 4.0;\n\
+                 struct Wave { height: f32, slope: f32 }\n\
+                 fn wave(material: MaterialData, uv: vec2<f32>) -> Wave {\n\
+                     let x = uv.x * WAVE_SCALE;\n\
+                     return Wave(material.amplitude * sin(x), cos(x));\n\
+                 }"
+                .to_string(),
+            );
+            r.wgsl_vertex = Some(
+                "let w = wave(input.material, input.uv[0]); \
+                 return VertexDisplaceOutput(input.position + input.normal * w.height, \
+                 input.normal, input.tangent);"
+                    .to_string(),
+            );
+            r
+        };
+        let assert_valid = |what: &str, errors: Vec<String>| {
+            assert!(errors.is_empty(), "{what}:\n{}", errors.join("\n"));
+        };
+
+        let opaque = dm
+            .insert(base("opaque", MaterialAlphaMode::Opaque))
+            .unwrap();
+        assert_valid("geometry", dm.validate_dynamic_vertex_wgsl(opaque));
+        assert_valid("shadow", dm.validate_dynamic_vertex_shadow_wgsl(opaque));
+
+        let mut blend = base("blend", MaterialAlphaMode::Blend);
+        blend.wgsl_fragment = "let w = wave(input.material, vec2<f32>(input.world_position.xy)); \
+             return TransparentShadingOutput(vec4<f32>(w.height, w.slope, 0.0, 0.5));"
+            .to_string();
+        let blend = dm.insert(blend).unwrap();
+        assert_valid(
+            "transparent",
+            dm.validate_dynamic_vertex_transparent_wgsl(blend),
+        );
+
+        let mut mask = base("mask", MaterialAlphaMode::Mask { cutoff: 0.5 });
+        mask.alpha_wgsl = Some("return wave(input.material, input.uv).height;".to_string());
+        let mask = dm.insert(mask).unwrap();
+        assert_valid(
+            "masked geometry",
+            dm.validate_dynamic_masked_vertex_wgsl(mask),
+        );
+        assert_valid(
+            "masked shadow",
+            dm.validate_dynamic_masked_vertex_shadow_wgsl(mask),
+        );
+        let (geometry, shadow) = masked_sources(&dm, mask);
+        assert_valid(
+            "masked geometry, no vertex hook",
+            naga_validate_module(&geometry),
+        );
+        assert_valid(
+            "masked shadow, no vertex hook",
+            naga_validate_module(&shadow),
+        );
+
+        let mut shaded = base("shaded", MaterialAlphaMode::Opaque);
+        shaded.wgsl_fragment = "let w = wave(input.material, material_uv(input, 0u)); \
+             return OpaqueShadingOutput(vec3<f32>(w.height, w.slope, 0.0), 1.0);"
+            .to_string();
+        let shaded = dm.insert(shaded).unwrap();
+        assert_valid("opaque", naga_validate_module(&opaque_source(&dm, shaded)));
+    }
+
+    /// The masked modules of a material WITHOUT its vertex hook.
+    #[cfg(feature = "dynamic-material-validation")]
+    fn masked_sources(dm: &DynamicMaterials, id: MaterialShaderId) -> (String, String) {
+        use crate::render_passes::geometry::shader::{
+            masked_cache_key::ShaderCacheKeyGeometryMasked,
+            masked_template::ShaderTemplateGeometryMasked,
+        };
+        use crate::shadows::shader::{
+            masked_cache_key::ShaderCacheKeyShadowMasked,
+            masked_template::ShaderTemplateShadowMasked,
+        };
+        let geometry = ShaderCacheKeyGeometryMasked {
+            shader_id: id,
+            base: ShadingBase::Custom,
+            texture_pool_arrays_len: 1,
+            texture_pool_samplers_len: 1,
+            msaa_samples: None,
+            velocity: false,
+            mip_bias: false,
+            dynamic_alpha: dm.alpha_info_for(id),
+        };
+        let shadow = ShaderCacheKeyShadowMasked {
+            shader_id: id,
+            base: ShadingBase::Custom,
+            instancing_transforms: false,
+            texture_pool_arrays_len: 1,
+            texture_pool_samplers_len: 1,
+            dynamic_alpha: dm.alpha_info_for(id),
+        };
+        (
+            ShaderTemplateGeometryMasked::try_from(&geometry)
+                .unwrap()
+                .into_source()
+                .unwrap(),
+            ShaderTemplateShadowMasked::try_from(&shadow)
+                .unwrap()
+                .into_source()
+                .unwrap(),
+        )
+    }
+
+    /// The opaque kernel of a custom material.
+    #[cfg(feature = "dynamic-material-validation")]
+    fn opaque_source(dm: &DynamicMaterials, id: MaterialShaderId) -> String {
+        use crate::render_passes::material_opaque::shader::{
+            cache_key::ShaderCacheKeyMaterialOpaque, template::ShaderTemplateMaterialOpaque,
+        };
+        let key = ShaderCacheKeyMaterialOpaque {
+            texture_pool_arrays_len: 1,
+            texture_pool_samplers_len: 1,
+            write_ssr_descriptor: true,
+            reverse_z: true,
+            msaa_sample_count: None,
+            mipmaps: false,
+            max_shadow_casters: 4,
+            sscs_enabled: false,
+            sscs_step_count: 8,
+            shader_id: id,
+            base: ShadingBase::Custom,
+            owns_skybox: false,
+            pbr_features: awsm_renderer_materials::pbr::PbrFeatures::default().bits(),
+            dispatch_hash: 0,
+            dynamic_shader: dm.shader_info_for(id),
+            bucket_entries: dm.bucket_entries_cached().to_vec(),
+        };
+        ShaderTemplateMaterialOpaque::try_from(&key)
+            .unwrap()
+            .into_source()
+            .unwrap()
+    }
+
+    /// A cutout that samples a declared texture, as the contract shows it.
+    #[cfg(feature = "dynamic-material-validation")]
+    #[test]
+    fn a_textured_cutout_validates() {
+        use awsm_renderer_materials::dynamic_layout::TextureSlotRuntime;
+        let mut dm = DynamicMaterials::new();
+        let mut r = reg("textured_cutout", 1, 1);
+        r.alpha_mode = MaterialAlphaMode::Mask { cutoff: 0.5 };
+        r.layout.textures.push(TextureSlotRuntime {
+            name: "albedo".to_string(),
+            srgb: true,
+            mipmap_kind: awsm_renderer_core::texture::mipmap::MipmapTextureKind::Albedo,
+        });
+        r.alpha_wgsl =
+            Some("return material_sample_albedo(input.material, input.uv).a;".to_string());
+        let id = dm.insert(r).unwrap();
+        let (geometry, shadow) = masked_sources(&dm, id);
+        for src in [geometry, shadow] {
+            let errors = naga_validate_module(&src);
+            assert!(errors.is_empty(), "{}", errors.join("\n"));
+        }
+    }
+
+    #[test]
+    fn a_clock_read_in_the_helpers_counts() {
+        let mut r = reg("clock", 1, 1);
+        assert!(!reads_frame_clock(&r));
+        r.wgsl_helpers = Some("fn now() -> f32 { return frame_globals.time; }".to_string());
+        assert!(reads_frame_clock(&r));
     }
 
     #[test]

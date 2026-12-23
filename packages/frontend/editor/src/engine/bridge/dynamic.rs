@@ -560,6 +560,7 @@ pub fn build_registration(mat: &CustomMaterial) -> MaterialRegistration {
         // The 3rd ("vertex") WGSL window — driven by the editor's vertex window
         // + MCP. The body is folded into `wgsl_hash` above so an edit recompiles.
         wgsl_vertex: vertex_wgsl,
+        wgsl_helpers: None,
     }
 }
 

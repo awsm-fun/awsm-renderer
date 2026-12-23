@@ -180,6 +180,21 @@ impl AwsmRenderer {
         self.set_mesh_hidden_inner(mesh_key, hidden, true)
     }
 
+    /// Shows `shown` in place of `hidden`: two versions of the same surface
+    /// (an app's own level of detail, a terrain ring with its hole moved).
+    /// Unlike [`Self::set_mesh_hidden`], TAA keeps the history of the pixels,
+    /// because what they show has not changed.
+    pub fn swap_visible_mesh(
+        &mut self,
+        hidden: MeshKey,
+        shown: MeshKey,
+    ) -> crate::error::Result<()> {
+        // An unknown key must not leave neither of them on screen.
+        self.meshes.get(shown)?;
+        self.set_mesh_hidden_inner(hidden, true, false)?;
+        self.set_mesh_hidden_inner(shown, false, false)
+    }
+
     /// `set_mesh_hidden`; `new_object: false` for a discrete-LOD swap (the
     /// level shown replaces the same object, whose history is still right).
     pub(crate) fn set_mesh_hidden_inner(

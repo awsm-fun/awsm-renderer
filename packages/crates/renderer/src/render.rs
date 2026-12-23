@@ -123,11 +123,17 @@ impl AwsmRenderer {
         // drains already-resolved compiles (the `poll_pipeline_scheduler` above
         // — which lets a non-awaited live `commit_load` land over frames) and
         // draws what is already compiled.
-        if self.scene_committed {
+        let result = if self.scene_committed {
             self.render_all(hooks)
         } else {
             self.render_loading()
+        };
+        // However the frame went, its timestamp slots are free again, the
+        // app's own (`app_gpu_timing`) included.
+        if let Some(ts) = &self.gpu_timestamps {
+            ts.end_frame();
         }
+        result
     }
 
     /// Capture the just-rendered frame as PNG bytes.
@@ -195,6 +201,34 @@ impl AwsmRenderer {
         render_pass.end();
         self.gpu.submit_commands(&command_encoder.finish());
         Ok(())
+    }
+
+    /// Times the app's own GPU passes, next to the renderer's: `None` while
+    /// GPU timing is off (`logging.gpu`), unsupported, or not started yet (the
+    /// first `render()` with it on starts it).
+    ///
+    /// For passes in the app's own encoder, submitted BEFORE the
+    /// [`Self::render`] call they belong to:
+    ///
+    /// ```ignore
+    /// let timing = renderer.app_gpu_timing();
+    /// let pass = encoder.begin_compute_pass(Some(
+    ///     &ComputePassDescriptor::new(Some("Sand"))
+    ///         .with_timestamp_writes_opt(timing.and_then(|t| t.writes_for_compute("Sand")))
+    ///         .into(),
+    /// ));
+    /// ```
+    ///
+    /// The name then shows up in `profiling::gpu_timing_stats()`, and the time
+    /// counts toward `profiling::gpu_frame_timing()`. Passes with one name are
+    /// summed. Inside a render hook use `RenderContext::gpu_timestamps`, which
+    /// works the same way.
+    pub fn app_gpu_timing(&self) -> Option<&crate::profiling::GpuTimestamps> {
+        self.logging
+            .gpu
+            .enabled()
+            .then_some(self.gpu_timestamps.as_ref())
+            .flatten()
     }
 
     /// Draws a committed scene — the full per-frame pass chain. Reached from
@@ -1221,7 +1255,6 @@ impl AwsmRenderer {
             },
         };
 
-        // Reset the per-frame timestamp slot allocator (no-op when disabled).
         if let Some(ts) = ctx.gpu_timestamps {
             ts.begin_frame();
         }
