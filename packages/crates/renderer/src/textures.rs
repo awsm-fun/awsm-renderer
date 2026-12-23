@@ -288,6 +288,7 @@ impl AwsmRenderer {
         }
 
         self.bind_groups.mark_create(BindGroupCreate::TexturePool);
+        self.textures.pool.destroy_replaced();
 
         // -----------------------------------------------------------
         // Phase A — sync bind-group + pipeline-layout rebuild
@@ -1633,8 +1634,10 @@ impl Textures {
     /// allocated it, or for a texture the renderer uploaded itself.
     ///
     /// Textures of one size and format share a texture array. Adding another
-    /// one reallocates that array (contents are kept), so fetch this again
-    /// after any commit that added a GPU-written texture.
+    /// one reallocates that array: the contents are kept, but the old texture
+    /// is destroyed. Fetch this again after any commit that added a GPU-written
+    /// texture, and rebuild views and bind groups made from it; using the old
+    /// one is a WebGPU validation error.
     pub fn gpu_written_texture(&self, key: TextureKey) -> Option<GpuWrittenTexture<'_>> {
         let entry = self.pool_textures.get(key)?;
         let array = self.pool.array_by_index(entry.array_index)?;

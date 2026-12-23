@@ -8,7 +8,9 @@ version, because it changes source compatibility (see Breaking).
 - **Textures the app writes on the GPU.** `Textures::add_gpu_written` adds a
   pool texture that a compute pass or a copy fills, and that materials sample
   like any other, in the vertex hook too: simulated sand, water, snow.
-  `Textures::gpu_written_texture` gives the texture and layer to write. See
+  `Textures::gpu_written_texture` gives the texture and layer to write. Adding
+  another of the same size and format destroys and replaces that texture (the
+  contents are kept), so fetch it again after such a commit. See
   `docs/dynamic-materials/contract-vertex.md`.
 - **Helper functions in custom materials.** `MaterialRegistration::wgsl_helpers`
   is module-scope WGSL that the fragment, alpha and vertex windows share. The

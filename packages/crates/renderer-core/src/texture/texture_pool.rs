@@ -60,6 +60,9 @@ pub struct TexturePoolArray<ID> {
     /// the last GPU write: they still hold the old contents, and the next
     /// write zeroes them.
     layers_to_clear: Vec<u32>,
+    /// GPU-written textures a reallocation replaced, waiting for
+    /// [`TexturePool::destroy_replaced`].
+    replaced: Vec<web_sys::GpuTexture>,
     pub images: Vec<(ID, ImageData, TextureColorInfo)>,
     pub gpu_dirty: bool,
     pub gpu_texture: Option<web_sys::GpuTexture>,
@@ -298,6 +301,20 @@ impl<ID: Eq + Hash + Clone> TexturePool<ID> {
         Ok(any_dirty | std::mem::take(&mut self.layout_dirty))
     }
 
+    /// Destroys the GPU-written textures that reallocations replaced. Call it
+    /// once every bind group over the pool is due to be rebuilt.
+    ///
+    /// Destroyed rather than left to the garbage collector because the app may
+    /// still hold one: writing to it would silently change nothing on screen,
+    /// while using a destroyed texture is a validation error.
+    pub fn destroy_replaced(&mut self) {
+        for array in self.arrays.values_mut() {
+            for texture in array.replaced.drain(..) {
+                texture.destroy();
+            }
+        }
+    }
+
     /// Compile, TOGETHER, every sRGB-conversion and mipmap pipeline the dirty
     /// arrays are about to use. Each is otherwise created lazily at its first
     /// use inside the per-array upload — the sRGB one while recording the
@@ -389,6 +406,7 @@ impl<ID> TexturePoolArray<ID> {
             compressed,
             gpu_written: false,
             layers_to_clear: Vec::new(),
+            replaced: Vec::new(),
             images: Vec::new(),
             gpu_dirty: true,
             gpu_texture: None,
@@ -640,7 +658,7 @@ impl<ID> TexturePoolArray<ID> {
                         .into(),
                 )
                 .map_err(AwsmCoreError::create_texture_view)?;
-            self.gpu_texture = Some(texture);
+            self.replaced.extend(self.gpu_texture.replace(texture));
             self.gpu_texture_view = Some(view);
         }
 

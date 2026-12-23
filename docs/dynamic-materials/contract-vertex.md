@@ -203,7 +203,9 @@ in the hook and in the fragment. What to know:
 - **Each new size + format costs one pool texture binding**, as for any
   texture. Same-size textures share one array.
 - **Adding another of the same size reallocates the array.** The contents are
-  copied across, but fetch the handle again after that commit.
+  copied across, but the old texture is destroyed: fetch the handle again after
+  that commit, and rebuild your views and bind groups. Writing to the old one
+  is a WebGPU validation error, not a silent no-op.
 
 ---
 

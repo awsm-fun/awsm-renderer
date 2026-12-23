@@ -2461,37 +2461,57 @@ async fn with_validated_renderer(
     body: impl AsyncFnOnce(&mut AwsmRenderer, &web_sys::HtmlCanvasElement) -> Result<String>,
 ) -> Result<String> {
     let (mut renderer, canvas) = create_renderer(base_features()).await?;
-    let device: wasm_bindgen::JsValue = renderer.gpu.device.clone().into();
-    let call = |name: &str, args: &js_sys::Array| -> Result<wasm_bindgen::JsValue> {
-        let f: js_sys::Function = js_sys::Reflect::get(&device, &name.into())
-            .map_err(|e| anyhow!("device.{name}: {e:?}"))?
-            .into();
-        js_sys::Reflect::apply(&f, &device, args).map_err(|e| anyhow!("device.{name}(): {e:?}"))
-    };
-    call("pushErrorScope", &js_sys::Array::of1(&"validation".into()))?;
+    push_validation_scope(&renderer)?;
     let out = body(&mut renderer, &canvas).await;
-    let error = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(call(
-        "popErrorScope",
-        &js_sys::Array::new(),
-    )?))
-    .await
-    .map_err(|e| anyhow!("popErrorScope: {e:?}"))?;
+    let error = pop_validation_scope(&renderer).await;
     destroy_renderer(renderer);
     let out = out?;
-    if !(error.is_null() || error.is_undefined()) {
-        let message = js_sys::Reflect::get(&error, &"message".into())
-            .ok()
-            .and_then(|m| m.as_string())
-            .unwrap_or_else(|| format!("{error:?}"));
+    if let Some(message) = error? {
         return Err(anyhow!("GPU validation error: {message}"));
     }
     Ok(out)
 }
 
+fn call_device(
+    renderer: &AwsmRenderer,
+    name: &str,
+    args: &js_sys::Array,
+) -> Result<wasm_bindgen::JsValue> {
+    let device: wasm_bindgen::JsValue = renderer.gpu.device.clone().into();
+    let f: js_sys::Function = js_sys::Reflect::get(&device, &name.into())
+        .map_err(|e| anyhow!("device.{name}: {e:?}"))?
+        .into();
+    js_sys::Reflect::apply(&f, &device, args).map_err(|e| anyhow!("device.{name}(): {e:?}"))
+}
+
+fn push_validation_scope(renderer: &AwsmRenderer) -> Result<()> {
+    let args = js_sys::Array::of1(&"validation".into());
+    call_device(renderer, "pushErrorScope", &args).map(|_| ())
+}
+
+/// The first validation error since the matching push, if there was one.
+async fn pop_validation_scope(renderer: &AwsmRenderer) -> Result<Option<String>> {
+    let popped = call_device(renderer, "popErrorScope", &js_sys::Array::new())?;
+    let error = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(popped))
+        .await
+        .map_err(|e| anyhow!("popErrorScope: {e:?}"))?;
+    if error.is_null() || error.is_undefined() {
+        return Ok(None);
+    }
+    Ok(Some(
+        js_sys::Reflect::get(&error, &"message".into())
+            .ok()
+            .and_then(|m| m.as_string())
+            .unwrap_or_else(|| format!("{error:?}")),
+    ))
+}
+
 /// Check 25 — `gpu-written-textures`. The pool keeps same-size textures in one
 /// array, so adding one reallocates it: what the app wrote must be copied
-/// across. A layer recycled from a removed texture must read zero, and must
-/// not move its neighbours.
+/// across, and writing through the old handle must be an error, not a silent
+/// no-op. Frames drawn after a growth must not use the old texture. A layer
+/// recycled from a removed texture must read zero, and must not move its
+/// neighbours.
 async fn gpu_written_textures() -> Result<String> {
     use awsm_renderer::textures::{SamplerCacheKey, TextureKey};
     use awsm_renderer_core::buffers::{extract_buffer_vec, BufferDescriptor, BufferUsage};
@@ -2531,11 +2551,19 @@ async fn gpu_written_textures() -> Result<String> {
             .textures
             .gpu_written_texture(key)
             .ok_or_else(|| anyhow!("no texture behind the key after a commit"))?;
+        write(renderer, target.texture, target.layer, value)
+    }
+    fn write(
+        renderer: &AwsmRenderer,
+        texture: &web_sys::GpuTexture,
+        layer: u32,
+        value: u8,
+    ) -> Result<()> {
         renderer
             .gpu
             .write_texture(
-                &TexelCopyTextureInfo::new(target.texture)
-                    .with_origin(Origin3d::new().with_z(target.layer))
+                &TexelCopyTextureInfo::new(texture)
+                    .with_origin(Origin3d::new().with_z(layer))
                     .into(),
                 vec![value; (SIZE * SIZE * 4) as usize].as_slice(),
                 &TexelCopyBufferLayout::new()
@@ -2593,10 +2621,69 @@ async fn gpu_written_textures() -> Result<String> {
     }
 
     with_validated_renderer(async |renderer, _| {
+        let texture = |renderer: &AwsmRenderer, key| {
+            renderer
+                .textures
+                .gpu_written_texture(key)
+                .map(|t| t.texture.clone())
+        };
         let a = add(renderer).await?;
         fill(renderer, a, 200)?;
+        // Something that draws with the texture, so that bind groups hold it.
+        let mut pbr = awsm_renderer::materials::pbr::PbrMaterial::new(
+            awsm_renderer::materials::MaterialAlphaMode::Opaque,
+            true,
+        );
+        pbr.base_color_tex = Some(awsm_renderer::materials::MaterialTexture {
+            key: a,
+            sampler_key: None,
+            uv_index: Some(0),
+            transform_key: None,
+        });
+        let material = renderer.materials.insert(
+            awsm_renderer::materials::Material::Pbr(Box::new(pbr)),
+            &renderer.textures,
+            &renderer.dynamic_materials,
+            &renderer.extras_pool,
+        );
+        let transform = renderer
+            .transforms
+            .insert(awsm_renderer::transforms::Transform::IDENTITY, None);
+        let quad = awsm_renderer::raw_mesh::RawMeshData {
+            positions: vec![
+                [-1.0, 0.0, 1.0],
+                [1.0, 0.0, 1.0],
+                [1.0, 0.0, -1.0],
+                [-1.0, 0.0, -1.0],
+            ],
+            normals: Some(vec![[0.0, 1.0, 0.0]; 4]),
+            uv_sets: vec![vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        renderer
+            .add_raw_mesh(quad, transform, material)
+            .map_err(|e| anyhow!("add_raw_mesh: {e}"))?;
+        renderer
+            .commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+        let draw = async |renderer: &mut AwsmRenderer| {
+            let eye = glam::Vec3::new(0.0, 3.0, 2.0);
+            run_frames(renderer, glam::Vec3::ZERO, 1.0, 3, |_| eye).await
+        };
+        draw(renderer).await?;
         // The array grows from one layer to two, then three.
+        let stale = texture(renderer, a).ok_or_else(|| anyhow!("no texture"))?;
         let b = add(renderer).await?;
+        draw(renderer).await?;
+        push_validation_scope(renderer)?;
+        let written = write(renderer, &stale, 0, 1);
+        let refused = pop_validation_scope(renderer).await?;
+        written?;
+        if refused.is_none() {
+            return Err(anyhow!("a write to the replaced texture went unnoticed"));
+        }
         let grown = (read(renderer, a).await?, read(renderer, b).await?);
         fill(renderer, b, 90)?;
         let c = add(renderer).await?;
@@ -2606,12 +2693,6 @@ async fn gpu_written_textures() -> Result<String> {
             read(renderer, c).await?,
         );
         // `b`'s layer goes to `d`; the array keeps its size.
-        let texture = |renderer: &AwsmRenderer, key| {
-            renderer
-                .textures
-                .gpu_written_texture(key)
-                .map(|t| t.texture.clone())
-        };
         let before = texture(renderer, a);
         // What can't be sampled or allocated is refused, not left to break
         // the pool's bind group.
