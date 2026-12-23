@@ -1,7 +1,9 @@
-# Release notes 0.48 (unreleased)
+# Release notes 0.48
 
-Not released yet: the workspace version is still 0.47.0. It has to be a minor
-version, because it changes source compatibility (see Breaking).
+## 0.48.0
+
+0.48 is a minor version because it changes source compatibility (see
+Breaking).
 
 ## New
 
