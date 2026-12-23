@@ -52,6 +52,17 @@ pub struct TexturePoolArray<ID> {
     /// textures, no `srgb_to_linear` compute, no compute mip-gen (all
     /// invalid on compressed formats).
     pub compressed: bool,
+    /// Every layer is written by the app on the GPU
+    /// ([`ImageData::GpuWritten`]): one mip, nothing uploaded, and the
+    /// contents are carried over when the array has to be reallocated.
+    pub gpu_written: bool,
+    /// GPU-written layers that were removed and handed to a new texture since
+    /// the last GPU write: they still hold the old contents, and the next
+    /// write zeroes them.
+    layers_to_clear: Vec<u32>,
+    /// GPU-written textures a reallocation replaced, waiting for
+    /// [`TexturePool::destroy_replaced`].
+    replaced: Vec<web_sys::GpuTexture>,
     pub images: Vec<(ID, ImageData, TextureColorInfo)>,
     pub gpu_dirty: bool,
     pub gpu_texture: Option<web_sys::GpuTexture>,
@@ -118,6 +129,9 @@ struct TexturePoolArrayKey {
     /// whole chain and can't share an array with a different-length chain);
     /// 0 for uncompressed images, whose mips are computed per-array.
     pub compressed_mip_levels: u32,
+    /// GPU-written layers never share an array with uploaded ones: they have
+    /// no mips, and re-uploading the array would lose what the app wrote.
+    pub gpu_written: bool,
 }
 
 impl<ID: Eq + Hash + Clone> Default for TexturePool<ID> {
@@ -160,12 +174,16 @@ impl<ID: Eq + Hash + Clone> TexturePool<ID> {
             height,
             format: format.into(),
             compressed_mip_levels,
+            gpu_written: image.is_gpu_written(),
         };
 
-        let array = self
-            .arrays
-            .entry(array_key)
-            .or_insert_with(|| TexturePoolArray::new(format, width, height));
+        let array = self.arrays.entry(array_key).or_insert_with(|| {
+            if array_key.gpu_written {
+                TexturePoolArray::new_gpu_written(format, width, height)
+            } else {
+                TexturePoolArray::new(format, width, height)
+            }
+        });
 
         // Prefer a recycled slot from an earlier `remove` over pushing a
         // fresh layer onto the GPU array — keeps `images.len()` (and
@@ -173,6 +191,9 @@ impl<ID: Eq + Hash + Clone> TexturePool<ID> {
         // high-water mark across re-upload churn.
         if let Some(free_idx) = self.free_layers.get_mut(&array_key).and_then(|v| v.pop()) {
             array.images[free_idx] = (id.clone(), image, color);
+            if array.gpu_written {
+                array.layers_to_clear.push(free_idx as u32);
+            }
             array.gpu_dirty = true;
         } else {
             array.insert(id.clone(), image, color);
@@ -269,10 +290,29 @@ impl<ID: Eq + Hash + Clone> TexturePool<ID> {
         let mut any_dirty = false;
         for array in self.arrays.values_mut() {
             any_dirty |= array.gpu_dirty;
-            array.write_gpu(gpu).await?;
+            if let Err(err) = array.write_gpu(gpu).await {
+                // The arrays before it may be new textures already: have the
+                // next successful write report them.
+                self.layout_dirty |= any_dirty;
+                return Err(err);
+            }
         }
 
         Ok(any_dirty | std::mem::take(&mut self.layout_dirty))
+    }
+
+    /// Destroys the GPU-written textures that reallocations replaced. Call it
+    /// once every bind group over the pool is due to be rebuilt.
+    ///
+    /// Destroyed rather than left to the garbage collector because the app may
+    /// still hold one: writing to it would silently change nothing on screen,
+    /// while using a destroyed texture is a validation error.
+    pub fn destroy_replaced(&mut self) {
+        for array in self.arrays.values_mut() {
+            for texture in array.replaced.drain(..) {
+                texture.destroy();
+            }
+        }
     }
 
     /// Compile, TOGETHER, every sRGB-conversion and mipmap pipeline the dirty
@@ -315,7 +355,7 @@ impl<ID: Eq + Hash + Clone> TexturePool<ID> {
     pub fn upload_pipeline_needs(&self) -> UploadPipelineNeeds {
         let mut needs = UploadPipelineNeeds::default();
         for array in self.arrays.values() {
-            if !array.gpu_dirty || array.compressed {
+            if !array.gpu_dirty || array.compressed || array.gpu_written {
                 continue;
             }
             if array
@@ -364,10 +404,22 @@ impl<ID> TexturePoolArray<ID> {
             // no compute mip-gen for block formats.
             mipmap: !compressed,
             compressed,
+            gpu_written: false,
+            layers_to_clear: Vec::new(),
+            replaced: Vec::new(),
             images: Vec::new(),
             gpu_dirty: true,
             gpu_texture: None,
             gpu_texture_view: None,
+        }
+    }
+
+    /// Creates a new array whose layers the app writes on the GPU: no mips.
+    pub fn new_gpu_written(format: TextureFormat, width: u32, height: u32) -> Self {
+        Self {
+            mipmap: false,
+            gpu_written: true,
+            ..Self::new(format, width, height)
         }
     }
 
@@ -403,6 +455,10 @@ impl<ID> TexturePoolArray<ID> {
 
         if self.compressed {
             return self.write_gpu_compressed(gpu);
+        }
+
+        if self.gpu_written {
+            return self.write_gpu_app_written(gpu);
         }
 
         let mipmap_levels = self.mipmap_levels();
@@ -557,6 +613,96 @@ impl<ID> TexturePoolArray<ID> {
         Ok(())
     }
 
+    /// The texture of a GPU-written array, if `layer` is ready for the app to
+    /// write: allocated, and not waiting to be zeroed. Adding another texture
+    /// doesn't take the existing layers away; what is written to them before
+    /// the array is reallocated is copied across.
+    pub fn gpu_written_layer(&self, layer: u32) -> Option<&web_sys::GpuTexture> {
+        let texture = self.gpu_texture.as_ref()?;
+        (self.gpu_written
+            && layer < texture.depth_or_array_layers()
+            && !self.layers_to_clear.contains(&layer))
+        .then_some(texture)
+    }
+
+    /// Makes a GPU-written array match its layer list. New and recycled layers
+    /// start zeroed. The layers the app may already have written are kept:
+    /// with the same layer count the texture stays (and with it every handle
+    /// the app holds), otherwise they are copied into the new one.
+    fn write_gpu_app_written(&mut self, gpu: &AwsmRendererWebGpu) -> Result<()> {
+        let layers = self.images.len() as u32;
+        let old_layers = self
+            .gpu_texture
+            .as_ref()
+            .map_or(0, |old| old.depth_or_array_layers());
+
+        if old_layers != layers {
+            let texture = self.create_gpu_written_texture(gpu, layers)?;
+            if let Some(old) = &self.gpu_texture {
+                let encoder = gpu.create_command_encoder(Some("Texture Pool GPU-written Grow"));
+                encoder.copy_texture_to_texture(
+                    &TexelCopyTextureInfo::new(old).into(),
+                    &TexelCopyTextureInfo::new(&texture).into(),
+                    &Extent3d::new(self.width, Some(self.height), Some(old_layers.min(layers)))
+                        .into(),
+                )?;
+                gpu.submit_commands(&encoder.finish());
+            }
+
+            let view = texture
+                .create_view_with_descriptor(
+                    &TextureViewDescriptor::new(Some("Texture Pool Array View (GPU-written)"))
+                        .with_dimension(TextureViewDimension::N2dArray)
+                        .with_array_layer_count(layers)
+                        .with_mip_level_count(1)
+                        .into(),
+                )
+                .map_err(AwsmCoreError::create_texture_view)?;
+            self.replaced.extend(self.gpu_texture.replace(texture));
+            self.gpu_texture_view = Some(view);
+        }
+
+        // Zero the recycled layers by copying a fresh texture over them:
+        // WebGPU zeroes new textures, whatever their format.
+        if let (false, Some(texture)) = (self.layers_to_clear.is_empty(), &self.gpu_texture) {
+            let zeros = self.create_gpu_written_texture(gpu, 1)?;
+            let encoder = gpu.create_command_encoder(Some("Texture Pool GPU-written Clear"));
+            for &layer in &self.layers_to_clear {
+                encoder.copy_texture_to_texture(
+                    &TexelCopyTextureInfo::new(&zeros).into(),
+                    &TexelCopyTextureInfo::new(texture)
+                        .with_origin(Origin3d::new().with_z(layer))
+                        .into(),
+                    &Extent3d::new(self.width, Some(self.height), Some(1)).into(),
+                )?;
+            }
+            gpu.submit_commands(&encoder.finish());
+            zeros.destroy();
+        }
+        self.layers_to_clear.clear();
+        self.gpu_dirty = false;
+
+        Ok(())
+    }
+
+    fn create_gpu_written_texture(
+        &self,
+        gpu: &AwsmRendererWebGpu,
+        layers: u32,
+    ) -> Result<web_sys::GpuTexture> {
+        gpu.create_texture(
+            &TextureDescriptor::new(
+                self.format,
+                Extent3d::new(self.width, Some(self.height), Some(layers)),
+                TEXTURE_USAGE_GPU_WRITTEN.clone(),
+            )
+            .with_label("Texture Pool Array (GPU-written)")
+            .with_mip_level_count(1)
+            .with_dimension(TextureDimension::N2d)
+            .into(),
+        )
+    }
+
     /// Compressed-array upload: every layer's pre-supplied mip chain goes in
     /// verbatim via `writeTexture` (a queue op — no encoder, no staging
     /// textures, no external-image copy). The sRGB decode rides in the
@@ -644,6 +790,16 @@ static TEXTURE_USAGE_NO_MIPMAP: LazyLock<TextureUsage> = LazyLock::new(|| {
 static TEXTURE_USAGE_NO_MIPMAP: LazyLock<TextureUsage> =
     LazyLock::new(|| TextureUsage::new().with_storage_binding().with_copy_dst());
 
+// Written by the app's compute passes (or copies), sampled by materials, and
+// copied out of for readback and when the array grows.
+static TEXTURE_USAGE_GPU_WRITTEN: LazyLock<TextureUsage> = LazyLock::new(|| {
+    TextureUsage::new()
+        .with_storage_binding()
+        .with_texture_binding()
+        .with_copy_src()
+        .with_copy_dst()
+});
+
 // Block-compressed formats support neither STORAGE_BINDING nor
 // RENDER_ATTACHMENT — sampling + upload only (plus COPY_SRC so the
 // texture-export/readback tooling can verify what actually landed on-GPU).
@@ -658,3 +814,65 @@ static TEXTURE_USAGE_COMPRESSED: LazyLock<TextureUsage> = LazyLock::new(|| {
 #[cfg(not(feature = "texture-export"))]
 static TEXTURE_USAGE_COMPRESSED: LazyLock<TextureUsage> =
     LazyLock::new(|| TextureUsage::new().with_texture_binding().with_copy_dst());
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FORMAT: TextureFormat = TextureFormat::Rgba16float;
+
+    fn add(pool: &mut TexturePool<u32>, id: u32, size: u32) {
+        pool.add_image(
+            id,
+            ImageData::GpuWritten {
+                format: FORMAT,
+                width: size,
+                height: size,
+            },
+            FORMAT,
+            TextureColorInfo {
+                mipmap_kind: MipmapTextureKind::Albedo,
+                srgb_to_linear: false,
+                premultiplied_alpha: None,
+            },
+        );
+    }
+
+    #[test]
+    fn gpu_written_arrays_have_one_mip_and_need_no_upload_pipelines() {
+        let mut pool = TexturePool::new();
+        add(&mut pool, 0, 256);
+        add(&mut pool, 1, 256);
+        assert_eq!(pool.arrays_len(), 1);
+        let array = pool.array_by_index(0).unwrap();
+        assert!(array.gpu_written && array.gpu_dirty);
+        assert_eq!(array.mipmap_levels(), 1);
+        assert_eq!(pool.upload_pipeline_needs(), UploadPipelineNeeds::default());
+        assert_eq!(pool.entry(1).unwrap().layer_index, 1);
+    }
+
+    #[test]
+    fn gpu_written_textures_never_share_an_uploaded_array() {
+        let key = |gpu_written| TexturePoolArrayKey {
+            width: 256,
+            height: 256,
+            format: FORMAT.into(),
+            compressed_mip_levels: 0,
+            gpu_written,
+        };
+        assert_ne!(key(true), key(false));
+    }
+
+    #[test]
+    fn a_removed_gpu_written_layer_is_reused() {
+        let mut pool = TexturePool::new();
+        add(&mut pool, 0, 64);
+        add(&mut pool, 1, 64);
+        pool.remove(0);
+        add(&mut pool, 2, 64);
+        assert_eq!(pool.entry(2).unwrap().layer_index, 0);
+        let array = pool.array_by_index(0).unwrap();
+        assert_eq!(array.images.len(), 2);
+        assert_eq!(array.layers_to_clear, vec![0]);
+    }
+}

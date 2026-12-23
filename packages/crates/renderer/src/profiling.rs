@@ -172,8 +172,9 @@ pub fn gpu_timing_stats() -> Vec<(&'static str, TimingStat)> {
 }
 
 /// Name of the whole-frame GPU entry in [`gpu_timing_stats`]: per frame, the
-/// latest end minus the earliest begin over every timed pass (see
-/// [`GpuTimestamps::kick_readback`]).
+/// latest end minus the earliest begin over the passes of `render()`, plus the
+/// time the app's own passes ahead of it (`AwsmRenderer::app_gpu_timing`) kept
+/// the GPU busy.
 pub const GPU_FRAME_SCOPE: &str = "Frame";
 
 /// Whole-frame GPU time — the [`GPU_FRAME_SCOPE`] entry — or `None` until GPU
@@ -402,9 +403,52 @@ pub fn exclusive_pass_ms(intervals: &[(&'static str, u64, u64)]) -> Vec<(&'stati
 const GPU_MAX_SLOTS: u32 = 256;
 const GPU_TS_BYTES: u32 = GPU_MAX_SLOTS * 8; // 64-bit nanosecond timestamps
 
+#[derive(Default)]
 struct GpuFrameScratch {
     next_slot: u32,
     records: Vec<(&'static str, u32)>,
+    /// How many of `records` the app allocated before `render()` began.
+    /// `None` outside `render()`.
+    app_records: Option<usize>,
+}
+
+impl GpuFrameScratch {
+    fn begin(&mut self) {
+        self.app_records = Some(self.records.len());
+    }
+
+    fn end(&mut self) {
+        self.next_slot = 0;
+        self.records.clear();
+        self.app_records = None;
+    }
+
+    fn alloc_pair(&mut self, name: &'static str) -> Option<u32> {
+        if self.next_slot + 2 > GPU_MAX_SLOTS {
+            return None;
+        }
+        let base = self.next_slot;
+        self.next_slot += 2;
+        self.records.push((name, base));
+        Some(base)
+    }
+}
+
+/// The frame's GPU time (ns): the span of `render()`'s own passes, plus the
+/// time the `app` passes submitted ahead of it kept the GPU busy before that
+/// span. The gap between the two is the CPU recording the frame, not GPU
+/// work, so it doesn't count. Intervals are (begin, end), in submission order.
+fn frame_gpu_ns(app: &[(u64, u64)], own: &[(u64, u64)]) -> u64 {
+    let own_begin = own.iter().map(|i| i.0).min().unwrap_or(u64::MAX);
+    let own_end = own.iter().map(|i| i.1).max().unwrap_or(0);
+    let mut covered = 0;
+    let mut busy = 0;
+    for &(begin, end) in app {
+        let end = end.min(own_begin);
+        busy += end.saturating_sub(begin.max(covered));
+        covered = covered.max(end);
+    }
+    busy + own_end.saturating_sub(own_begin)
 }
 
 struct GpuReadState {
@@ -415,6 +459,8 @@ struct GpuReadState {
     /// Records (name, begin-slot) captured for the resolve currently pending
     /// readback.
     pending: Vec<(&'static str, u32)>,
+    /// How many of `pending` are the app's own passes, ahead of the frame.
+    pending_app: usize,
     pending_used: u32,
 }
 
@@ -471,36 +517,34 @@ impl GpuTimestamps {
             resolve_buffer,
             readback_buffer,
             frame: RefCell::new(GpuFrameScratch {
-                next_slot: 0,
                 records: Vec::with_capacity(GPU_MAX_SLOTS as usize / 2),
+                ..Default::default()
             }),
             state: Arc::new(Mutex::new(GpuReadState {
                 inflight: false,
                 pending: Vec::new(),
+                pending_app: 0,
                 pending_used: 0,
             })),
         })
     }
 
-    /// Reset the per-frame slot allocator. Call once at the top of a frame
-    /// (before any pass) when GPU timing is enabled.
-    pub fn begin_frame(&self) {
-        let mut f = self.frame.borrow_mut();
-        f.next_slot = 0;
-        f.records.clear();
+    /// `render()` is about to record its passes. Slots allocated since the
+    /// last frame are the app's own passes, and stay.
+    pub(crate) fn begin_frame(&self) {
+        self.frame.borrow_mut().begin();
+    }
+
+    /// `render()` is over, submitted or failed: the slots are free for the
+    /// next frame.
+    pub(crate) fn end_frame(&self) {
+        self.frame.borrow_mut().end();
     }
 
     /// Allocate a begin/end slot pair for `name`, or `None` when the query set
     /// is full for this frame.
     fn alloc_pair(&self, name: &'static str) -> Option<u32> {
-        let mut f = self.frame.borrow_mut();
-        if f.next_slot + 2 > GPU_MAX_SLOTS {
-            return None;
-        }
-        let base = f.next_slot;
-        f.next_slot += 2;
-        f.records.push((name, base));
-        Some(base)
+        self.frame.borrow_mut().alloc_pair(name)
     }
 
     /// Allocate a timestamp pair for a **render** pass and return the
@@ -546,7 +590,11 @@ impl GpuTimestamps {
         }
         st.inflight = true;
         st.pending.clear();
-        st.pending.extend_from_slice(&self.frame.borrow().records);
+        {
+            let frame = self.frame.borrow();
+            st.pending.extend_from_slice(&frame.records);
+            st.pending_app = frame.app_records.unwrap_or(0);
+        }
         st.pending_used = used;
         true
     }
@@ -565,18 +613,18 @@ impl GpuTimestamps {
                 awsm_renderer_core::buffers::extract_buffer_vec(&readback, Some(bytes)).await;
             match result {
                 Ok(buf) if buf.len() as u32 >= bytes => {
-                    let records = {
+                    let (records, app_records) = {
                         let st = state.lock().unwrap();
-                        st.pending.clone()
+                        (st.pending.clone(), st.pending_app)
                     };
                     // Raw intervals in submission order; each pass is then
                     // charged only the time it adds (`exclusive_pass_ms`), and
                     // a name timed several times a frame folds ONE per-frame
                     // sample.
                     let mut intervals: Vec<(&'static str, u64, u64)> = Vec::new();
-                    let mut frame_begin = u64::MAX;
-                    let mut frame_end = 0u64;
-                    for (name, base) in records {
+                    let mut app = Vec::new();
+                    let mut own = Vec::new();
+                    for (index, (name, base)) in records.into_iter().enumerate() {
                         let b = base as usize * 8;
                         let e = b + 8;
                         if e + 8 > buf.len() {
@@ -589,19 +637,19 @@ impl GpuTimestamps {
                         if begin == 0 || end <= begin {
                             continue;
                         }
-                        frame_begin = frame_begin.min(begin);
-                        frame_end = frame_end.max(end);
+                        if index < app_records {
+                            app.push((begin, end));
+                        } else {
+                            own.push((begin, end));
+                        }
                         intervals.push((name, begin, end));
                     }
                     for (name, ms) in exclusive_pass_ms(&intervals) {
                         record(&GPU_TIMINGS, name, ms);
                     }
-                    if frame_end > frame_begin {
-                        record(
-                            &GPU_TIMINGS,
-                            GPU_FRAME_SCOPE,
-                            (frame_end - frame_begin) as f64 / 1_000_000.0,
-                        );
+                    let frame_ns = frame_gpu_ns(&app, &own);
+                    if frame_ns > 0 {
+                        record(&GPU_TIMINGS, GPU_FRAME_SCOPE, frame_ns as f64 / 1_000_000.0);
                     }
                 }
                 Ok(_) => {}
@@ -678,6 +726,31 @@ mod tests {
         let total: f64 = got.iter().map(|(_, v)| v).sum();
         // The busy time (0..6 and 7..9), never more than the 9 ms span.
         assert_eq!(total, 8.0);
+    }
+
+    #[test]
+    fn app_passes_ahead_of_the_frame_are_kept_once() {
+        let mut frame = GpuFrameScratch::default();
+        assert_eq!(frame.alloc_pair("Sand"), Some(0));
+        frame.begin();
+        assert_eq!(frame.alloc_pair("Geometry"), Some(2));
+        assert_eq!(frame.records, vec![("Sand", 0), ("Geometry", 2)]);
+        assert_eq!(frame.app_records, Some(1));
+        frame.end();
+        assert!(frame.records.is_empty());
+        assert_eq!(frame.alloc_pair("Sand"), Some(0));
+    }
+
+    #[test]
+    fn frame_time_counts_app_work_but_not_the_gap() {
+        // No app passes: the span, gaps between its passes included.
+        assert_eq!(frame_gpu_ns(&[], &[(10, 12), (15, 20)]), 10);
+        // Two app passes (overlapping), a gap, then the frame.
+        assert_eq!(frame_gpu_ns(&[(1, 4), (3, 5)], &[(10, 20)]), 14);
+        // An app pass still running when the frame begins counts once.
+        assert_eq!(frame_gpu_ns(&[(8, 13)], &[(10, 20)]), 12);
+        assert_eq!(frame_gpu_ns(&[(1, 4)], &[]), 3);
+        assert_eq!(frame_gpu_ns(&[], &[]), 0);
     }
 
     #[test]

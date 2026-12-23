@@ -84,12 +84,10 @@ pub struct DynamicAlphaShaderInfo {
     /// (`dynamic_layout::generate_wgsl_struct`).
     pub struct_decl: String,
     /// The auto-generated `fn material_data_load(byte_offset) -> MaterialData`
-    /// accessor (`dynamic_layout::generate_wgsl_loader`).
+    /// accessor, the per-texture `material_sample_<name>` helpers a
+    /// texture-based cutout samples with, then the material's `wgsl_helpers`
+    /// (`MaterialRegistration::module_decls`).
     pub loader_decl: String,
-    /// The auto-generated per-texture `material_sample_<name>` helpers
-    /// (`dynamic_layout::generate_wgsl_texture_helpers`) so a texture-based
-    /// cutout can sample its bound textures.
-    pub texture_helpers: String,
     /// The author's alpha-only WGSL fragment, verbatim. Wrapped at
     /// template-render time into
     /// `fn custom_alpha_dynamic(input: MaskAlphaInput) -> f32 { <fragment> }`.

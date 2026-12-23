@@ -390,6 +390,7 @@ fn registration_from_definition(
         // sidecar; the caller sets it after fetching (see
         // `register_custom_materials`). `None` → the shared fast pipeline.
         wgsl_vertex: None,
+        wgsl_helpers: None,
     }
 }
 

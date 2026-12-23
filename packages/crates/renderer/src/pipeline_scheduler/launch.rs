@@ -537,11 +537,7 @@ impl crate::AwsmRenderer {
                 "MaterialData",
                 &reg.layout,
             ),
-            loader_decl: awsm_renderer_materials::dynamic_layout::generate_wgsl_loader(
-                "MaterialData",
-                "material_data_load",
-                &reg.layout,
-            ),
+            loader_decl: reg.module_decls(),
             wgsl_fragment: reg.wgsl_fragment.clone(),
         });
         let (base, pbr_features, owns_skybox) = opaque_variant_params(entries, shader_id);

@@ -129,7 +129,8 @@ pub struct DynamicShaderInfo {
     /// `dynamic_layout::generate_wgsl_loader`). Reads the per-instance
     /// uniform / texture-index / buffer-offset values back out of the
     /// `materials: array<u32>` storage buffer at exactly the byte
-    /// offsets `pack_uniform_values` wrote.
+    /// offsets `pack_uniform_values` wrote. The material's `wgsl_helpers`, if
+    /// any, follow it (`MaterialRegistration::module_decls`).
     pub loader_decl: String,
     /// The author's WGSL fragment, verbatim. Wrapped at template-
     /// render time into `fn custom_shade_dynamic(input: OpaqueShadingInput)

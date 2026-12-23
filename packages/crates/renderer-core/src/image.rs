@@ -34,6 +34,15 @@ pub enum ImageData {
     /// compressed formats — sRGB decode is carried by the `*UnormSrgb`
     /// format instead).
     Compressed(Arc<CompressedImage>),
+    /// No pixels at all: a single-mip texture the APP fills on the GPU (a
+    /// compute pass, or a texture copy), e.g. a simulated height field that a
+    /// vertex hook then samples. It starts zeroed, and nothing is ever
+    /// uploaded into it.
+    GpuWritten {
+        format: TextureFormat,
+        width: u32,
+        height: u32,
+    },
 }
 
 /// CPU-side block-compressed texture: one tight-layout byte buffer per mip
@@ -190,6 +199,7 @@ impl ImageData {
             // Compressed images carry their exact block format (the sRGB-ness
             // rides in the format itself, e.g. Bc7RgbaUnormSrgb).
             Self::Compressed(compressed) => compressed.format,
+            Self::GpuWritten { format, .. } => *format,
         }
     }
 
@@ -216,6 +226,9 @@ impl ImageData {
             // only consumed by `copy_external_image_to_texture`, which
             // compressed uploads never touch.
             Self::Compressed(_) => false,
+
+            // Nothing is uploaded, so nothing reads the flag.
+            Self::GpuWritten { .. } => false,
         }
     }
 
@@ -226,6 +239,7 @@ impl ImageData {
             Self::Exr(exr) => (exr.width as u32, exr.height as u32),
             Self::Bitmap { image, .. } => (image.width(), image.height()),
             Self::Compressed(compressed) => (compressed.width, compressed.height),
+            Self::GpuWritten { width, height, .. } => (*width, *height),
         }
     }
 
@@ -250,6 +264,12 @@ impl ImageData {
                 height: Some(compressed.height),
                 depth_or_array_layers: None,
             },
+
+            Self::GpuWritten { width, height, .. } => Extent3d {
+                width: *width,
+                height: Some(*height),
+                depth_or_array_layers: None,
+            },
         }
     }
 
@@ -272,6 +292,8 @@ impl ImageData {
                 "compressed images have no external-image source; upload via writeTexture"
                     .to_string(),
             )),
+
+            Self::GpuWritten { .. } => Err(AwsmCoreError::GpuWrittenImage),
         }
     }
 
@@ -279,6 +301,12 @@ impl ImageData {
     /// no external-image copy / sRGB pass / compute mip-gen).
     pub fn is_compressed(&self) -> bool {
         matches!(self, Self::Compressed(_))
+    }
+
+    /// Whether the app fills this texture on the GPU (see
+    /// [`Self::GpuWritten`]): no upload, no sRGB pass, no mip-gen.
+    pub fn is_gpu_written(&self) -> bool {
+        matches!(self, Self::GpuWritten { .. })
     }
 
     /// The compressed payload, when [`Self::is_compressed`].

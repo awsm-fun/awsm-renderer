@@ -1417,8 +1417,13 @@ impl Shadows {
     }
 
     /// Returns the shadow descriptor index registered for a light, or
-    /// `SHADOW_INDEX_NONE` if the light has no active shadow.
+    /// `SHADOW_INDEX_NONE` if the light has no active shadow, or if the
+    /// caster pipelines aren't compiled: no shadow map is drawn then, and
+    /// sampling the empty ones darkens parts of the scene.
     pub fn descriptor_index_for_light(&self, key: LightKey) -> u32 {
+        if !self.pipelines_compiled() {
+            return SHADOW_INDEX_NONE;
+        }
         self.records
             .get(key)
             .map(|r| r.descriptor_base)
@@ -1469,9 +1474,9 @@ impl Shadows {
     /// Block B.1 + B.2: this is the lazy-pool trigger point. Cold-boot
     /// constructs the `Shadows` struct with `None` pipeline keys plus
     /// 8 pending caster + 3 pending EVSM cache keys held on `self`.
-    /// The first shadow-casting light (`shadows/api.rs::insert_light`,
-    /// `set_light_shadow_params`, `update_light_shadow`) calls this to
-    /// resolve the pipelines through batched `ensure_keys`.
+    /// `commit_load` (or an explicit `ensure_shadow_pipelines_compiled`)
+    /// calls this once a light casts, to resolve the pipelines through
+    /// batched `ensure_keys`.
     ///
     /// Caster pipelines don't depend on MSAA (they write depth only)
     /// so `set_anti_aliasing` does not need to recompile them; EVSM
@@ -1547,6 +1552,9 @@ impl Shadows {
         // next call's "already compiled" fast path takes over.
         self.pending_caster_cache_keys.clear();
         self.pending_evsm_cache_keys.clear();
+        // Frames rendered meanwhile counted their views as drawn, and a view
+        // of a static scene is not drawn twice: forget them.
+        self.throttle.clear();
         Ok(())
     }
 

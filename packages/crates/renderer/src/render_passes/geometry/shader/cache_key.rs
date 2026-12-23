@@ -25,7 +25,8 @@ pub struct DynamicVertexShaderInfo {
     /// `dynamic_layout::generate_wgsl_struct`) — identical to the fragment hook's.
     pub struct_decl: String,
     /// Auto-generated `fn material_data_load(byte_offset: u32) -> MaterialData`
-    /// accessor (output of `dynamic_layout::generate_wgsl_loader`).
+    /// accessor, then the material's `wgsl_helpers`
+    /// (`MaterialRegistration::module_decls`).
     pub loader_decl: String,
     /// The author's WGSL displacement body, verbatim. Wrapped at template-render
     /// time into `fn custom_displace_vertex(input: VertexDisplaceInput) ->

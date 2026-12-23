@@ -9,7 +9,7 @@
 // The including template MUST define these context fields:
 //   texture_pool_arrays_len, texture_pool_samplers_len: u32
 //   base: ShadingBase
-//   dynamic_struct_decl, dynamic_loader_decl, dynamic_texture_helpers,
+//   dynamic_struct_decl, dynamic_loader_decl,
 //   dynamic_alpha_wgsl: String   (empty unless base == Custom)
 //   flipbook_cell_wgsl: String   (empty unless base == Flipbook)
 //
@@ -47,7 +47,6 @@ fn mask_texture_uv(attribute_data_offset: u32, triangle_indices: vec3<u32>, bary
 // call `texture_pool_sample` (from material_load_helpers.wgsl above).
 {{ dynamic_struct_decl|safe }}
 {{ dynamic_loader_decl|safe }}
-{{ dynamic_texture_helpers|safe }}
 
 // Input handed to the author's alpha-only fragment. `uv` is the interpolated
 // TEXCOORD_0 (convenience for procedural + the common single-UV case); the raw

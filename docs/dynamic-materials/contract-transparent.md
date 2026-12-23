@@ -28,8 +28,9 @@ back-to-front sorted by the existing transparent pass) dispatches
 `custom_shade_<ID>(input)` from its `@fragment` entrypoint and writes
 the result as the fragment color.
 
-Same module-scope rules as opaque (see opaque contract): top-level
-items must be declared above the function body; the function ends with
+Same rules as opaque: it is a function body, so functions, structs and
+constants go in
+[`wgsl_helpers`](contract-opaque.md#helper-functions--wgsl_helpers). It ends with
 `return TransparentShadingOutput(...)`.
 
 ---

@@ -108,6 +108,8 @@ return OpaqueShadingOutput(overlay + vec3<f32>(0.5), 1.0);
         alpha_wgsl: None,
         // No custom vertex displacement — uses the shared fast pipeline.
         wgsl_vertex: None,
+        // Functions / structs the WGSL windows share, at module scope.
+        wgsl_helpers: None,
     }
 }
 

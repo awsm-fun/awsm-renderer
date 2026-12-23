@@ -388,6 +388,25 @@ pub async fn run_all() {
     set_hud("player-tests: aa-switch-during-load");
     report.emit_result("aa-switch-during-load", aa_switch_during_load().await);
 
+    // ── 25. textures the app writes on the GPU keep their contents when
+    //        another one is added, and start zeroed. Needs no bundle. ────────
+    set_hud("player-tests: gpu-written-textures");
+    report.emit_result("gpu-written-textures", gpu_written_textures().await);
+
+    // ── 26. a casting light declared before the commit has its shadow; one
+    //        switched on live gets it with the pipelines. Needs no bundle. ───
+    for (name, live) in [
+        ("shadows-after-commit", false),
+        ("shadows-after-commit:live-light", true),
+    ] {
+        set_hud(&format!("player-tests: {name}"));
+        report.emit_result(name, shadows_after_commit(live).await);
+    }
+
+    // ── 27. the app's own compute pass is timed with the frame's. ──────────
+    set_hud("player-tests: app-gpu-timing");
+    report.emit_result("app-gpu-timing", app_gpu_timing().await);
+
     // ── 19. a rejected SSR composite is not forgotten by a commit that
     //        failed for another reason. ───────────────────────────────────────
     let composite_retry_enabled = filter
@@ -2434,6 +2453,524 @@ async fn aa_switch_during_load() -> Result<String> {
         transparent.len(),
         detail.join(", ")
     ))
+}
+
+/// Runs `body` on a fresh renderer inside a WebGPU validation error scope: an
+/// error the browser would only log fails the check.
+async fn with_validated_renderer(
+    body: impl AsyncFnOnce(&mut AwsmRenderer, &web_sys::HtmlCanvasElement) -> Result<String>,
+) -> Result<String> {
+    let (mut renderer, canvas) = create_renderer(base_features()).await?;
+    push_validation_scope(&renderer)?;
+    let out = body(&mut renderer, &canvas).await;
+    let error = pop_validation_scope(&renderer).await;
+    destroy_renderer(renderer);
+    let out = out?;
+    if let Some(message) = error? {
+        return Err(anyhow!("GPU validation error: {message}"));
+    }
+    Ok(out)
+}
+
+fn call_device(
+    renderer: &AwsmRenderer,
+    name: &str,
+    args: &js_sys::Array,
+) -> Result<wasm_bindgen::JsValue> {
+    let device: wasm_bindgen::JsValue = renderer.gpu.device.clone().into();
+    let f: js_sys::Function = js_sys::Reflect::get(&device, &name.into())
+        .map_err(|e| anyhow!("device.{name}: {e:?}"))?
+        .into();
+    js_sys::Reflect::apply(&f, &device, args).map_err(|e| anyhow!("device.{name}(): {e:?}"))
+}
+
+fn push_validation_scope(renderer: &AwsmRenderer) -> Result<()> {
+    let args = js_sys::Array::of1(&"validation".into());
+    call_device(renderer, "pushErrorScope", &args).map(|_| ())
+}
+
+/// The first validation error since the matching push, if there was one.
+async fn pop_validation_scope(renderer: &AwsmRenderer) -> Result<Option<String>> {
+    let popped = call_device(renderer, "popErrorScope", &js_sys::Array::new())?;
+    let error = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(popped))
+        .await
+        .map_err(|e| anyhow!("popErrorScope: {e:?}"))?;
+    if error.is_null() || error.is_undefined() {
+        return Ok(None);
+    }
+    Ok(Some(
+        js_sys::Reflect::get(&error, &"message".into())
+            .ok()
+            .and_then(|m| m.as_string())
+            .unwrap_or_else(|| format!("{error:?}")),
+    ))
+}
+
+/// Check 25 — `gpu-written-textures`. The pool keeps same-size textures in one
+/// array, so adding one reallocates it: what the app wrote must be copied
+/// across, and writing through the old handle must be an error, not a silent
+/// no-op. Frames drawn after a growth must not use the old texture. A layer
+/// recycled from a removed texture must read zero, and must not move its
+/// neighbours.
+async fn gpu_written_textures() -> Result<String> {
+    use awsm_renderer::textures::{SamplerCacheKey, TextureKey};
+    use awsm_renderer_core::buffers::{extract_buffer_vec, BufferDescriptor, BufferUsage};
+    use awsm_renderer_core::command::copy_texture::{
+        Origin3d, TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo,
+    };
+    use awsm_renderer_core::texture::{Extent3d, TextureFormat};
+
+    const SIZE: u32 = 16;
+    // Rows of a buffer copy are 256-byte aligned.
+    const ROW: u32 = 256;
+    const BYTES: u32 = ROW * SIZE;
+
+    async fn add(renderer: &mut AwsmRenderer) -> Result<TextureKey> {
+        let sampler = renderer
+            .textures
+            .get_sampler_key(&renderer.gpu, SamplerCacheKey::default())
+            .map_err(|e| anyhow!("sampler: {e}"))?;
+        let key = renderer
+            .textures
+            .add_gpu_written(
+                &renderer.gpu,
+                TextureFormat::Rgba8unorm,
+                SIZE,
+                SIZE,
+                sampler,
+            )
+            .map_err(|e| anyhow!("add_gpu_written: {e}"))?;
+        renderer
+            .commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+        Ok(key)
+    }
+    fn fill(renderer: &AwsmRenderer, key: TextureKey, value: u8) -> Result<()> {
+        let target = renderer
+            .textures
+            .gpu_written_texture(key)
+            .ok_or_else(|| anyhow!("no texture behind the key after a commit"))?;
+        write(renderer, target.texture, target.layer, value)
+    }
+    fn write(
+        renderer: &AwsmRenderer,
+        texture: &web_sys::GpuTexture,
+        layer: u32,
+        value: u8,
+    ) -> Result<()> {
+        renderer
+            .gpu
+            .write_texture(
+                &TexelCopyTextureInfo::new(texture)
+                    .with_origin(Origin3d::new().with_z(layer))
+                    .into(),
+                vec![value; (SIZE * SIZE * 4) as usize].as_slice(),
+                &TexelCopyBufferLayout::new()
+                    .with_bytes_per_row(SIZE * 4)
+                    .with_rows_per_image(SIZE)
+                    .into(),
+                &Extent3d::new(SIZE, Some(SIZE), Some(1)).into(),
+            )
+            .map_err(|e| anyhow!("write_texture: {e}"))
+    }
+    /// The value every byte of the texture has.
+    async fn read(renderer: &AwsmRenderer, key: TextureKey) -> Result<u8> {
+        let source = renderer
+            .textures
+            .gpu_written_texture(key)
+            .ok_or_else(|| anyhow!("no texture behind the key after a commit"))?;
+        let buffer = renderer
+            .gpu
+            .create_buffer(
+                &BufferDescriptor::new(
+                    Some("gpu-written readback"),
+                    BYTES as usize,
+                    BufferUsage::new().with_copy_dst().with_map_read(),
+                )
+                .into(),
+            )
+            .map_err(|e| anyhow!("create_buffer: {e}"))?;
+        let encoder = renderer.gpu.create_command_encoder(None);
+        encoder
+            .copy_texture_to_buffer(
+                &TexelCopyTextureInfo::new(source.texture)
+                    .with_origin(Origin3d::new().with_z(source.layer))
+                    .into(),
+                &TexelCopyBufferInfo::new(&buffer)
+                    .with_bytes_per_row(ROW)
+                    .with_rows_per_image(SIZE)
+                    .into(),
+                &Extent3d::new(SIZE, Some(SIZE), Some(1)).into(),
+            )
+            .map_err(|e| anyhow!("copy_texture_to_buffer: {e}"))?;
+        renderer.gpu.submit_commands(&encoder.finish());
+        let bytes = extract_buffer_vec(&buffer, Some(BYTES))
+            .await
+            .map_err(|e| anyhow!("readback: {e}"))?;
+        let texels = || {
+            bytes
+                .chunks(ROW as usize)
+                .flat_map(|row| &row[..SIZE as usize * 4])
+        };
+        let first = bytes[0];
+        if texels().any(|b| *b != first) {
+            return Err(anyhow!("texture is not one value: starts with {first}"));
+        }
+        Ok(first)
+    }
+
+    with_validated_renderer(async |renderer, _| {
+        let texture = |renderer: &AwsmRenderer, key| {
+            renderer
+                .textures
+                .gpu_written_texture(key)
+                .map(|t| t.texture.clone())
+        };
+        let a = add(renderer).await?;
+        fill(renderer, a, 200)?;
+        // Something that draws with the texture, so that bind groups hold it.
+        let mut pbr = awsm_renderer::materials::pbr::PbrMaterial::new(
+            awsm_renderer::materials::MaterialAlphaMode::Opaque,
+            true,
+        );
+        pbr.base_color_tex = Some(awsm_renderer::materials::MaterialTexture {
+            key: a,
+            sampler_key: None,
+            uv_index: Some(0),
+            transform_key: None,
+        });
+        let material = renderer.materials.insert(
+            awsm_renderer::materials::Material::Pbr(Box::new(pbr)),
+            &renderer.textures,
+            &renderer.dynamic_materials,
+            &renderer.extras_pool,
+        );
+        let transform = renderer
+            .transforms
+            .insert(awsm_renderer::transforms::Transform::IDENTITY, None);
+        let quad = awsm_renderer::raw_mesh::RawMeshData {
+            positions: vec![
+                [-1.0, 0.0, 1.0],
+                [1.0, 0.0, 1.0],
+                [1.0, 0.0, -1.0],
+                [-1.0, 0.0, -1.0],
+            ],
+            normals: Some(vec![[0.0, 1.0, 0.0]; 4]),
+            uv_sets: vec![vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        renderer
+            .add_raw_mesh(quad, transform, material)
+            .map_err(|e| anyhow!("add_raw_mesh: {e}"))?;
+        renderer
+            .commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+        let draw = async |renderer: &mut AwsmRenderer| {
+            let eye = glam::Vec3::new(0.0, 3.0, 2.0);
+            run_frames(renderer, glam::Vec3::ZERO, 1.0, 3, |_| eye).await
+        };
+        draw(renderer).await?;
+        // The array grows from one layer to two, then three.
+        let stale = texture(renderer, a).ok_or_else(|| anyhow!("no texture"))?;
+        let b = add(renderer).await?;
+        draw(renderer).await?;
+        push_validation_scope(renderer)?;
+        let written = write(renderer, &stale, 0, 1);
+        let refused = pop_validation_scope(renderer).await?;
+        written?;
+        if refused.is_none() {
+            return Err(anyhow!("a write to the replaced texture went unnoticed"));
+        }
+        let grown = (read(renderer, a).await?, read(renderer, b).await?);
+        fill(renderer, b, 90)?;
+        let c = add(renderer).await?;
+        let again = (
+            read(renderer, a).await?,
+            read(renderer, b).await?,
+            read(renderer, c).await?,
+        );
+        // `b`'s layer goes to `d`; the array keeps its size.
+        let before = texture(renderer, a);
+        // What can't be sampled or allocated is refused, not left to break
+        // the pool's bind group.
+        let sampler = renderer
+            .textures
+            .get_sampler_key(&renderer.gpu, SamplerCacheKey::default())
+            .map_err(|e| anyhow!("sampler: {e}"))?;
+        for (format, size) in [
+            (TextureFormat::R32float, SIZE),
+            (TextureFormat::Rgba8unorm, 0),
+            (TextureFormat::Rgba8unorm, u32::MAX),
+        ] {
+            let added =
+                renderer
+                    .textures
+                    .add_gpu_written(&renderer.gpu, format, size, size, sampler);
+            if added.is_ok() {
+                return Err(anyhow!("{format:?} at {size} was accepted"));
+            }
+        }
+        renderer.textures.remove(b);
+        let d = add(renderer).await?;
+        let recycled = (read(renderer, a).await?, read(renderer, d).await?);
+        // An add that isn't committed yet takes nothing away.
+        renderer
+            .textures
+            .add_gpu_written(
+                &renderer.gpu,
+                TextureFormat::Rgba8unorm,
+                SIZE,
+                SIZE,
+                sampler,
+            )
+            .map_err(|e| anyhow!("add_gpu_written: {e}"))?;
+        let stayed = before.is_some() && before == texture(renderer, a);
+        let detail = format!(
+            "grown to 2: {grown:?}, to 3: {again:?}, recycled: {recycled:?}, handle kept: {stayed}"
+        );
+        if grown != (200, 0) || again != (200, 90, 0) || recycled != (200, 0) || !stayed {
+            return Err(anyhow!("{detail}"));
+        }
+        Ok(detail)
+    })
+    .await
+}
+
+/// Check 26 — `shadows-after-commit`. A quad floats over a ground quad under
+/// a slanted light. With the light casting from the start, one commit is all
+/// it takes. With `live`, casting is switched on afterwards: no shadow and no
+/// false darkening until the pipelines are compiled, then the shadow.
+async fn shadows_after_commit(live: bool) -> Result<String> {
+    use awsm_renderer::lights::Light;
+    use awsm_renderer::materials::pbr::PbrMaterial;
+    use awsm_renderer::materials::{Material, MaterialAlphaMode};
+    use awsm_renderer::raw_mesh::{AddMeshOpts, RawMeshData};
+    use awsm_renderer::shadows::LightShadowParams;
+    use awsm_renderer::transforms::Transform;
+    use awsm_renderer_core::pipeline::primitive::FrontFace;
+    use glam::{Mat4, Vec3};
+
+    const EYE: Vec3 = Vec3::new(0.0, 5.0, 4.0);
+    // The light slants 45 degrees along +X, so the quad 1 m up at the origin
+    // shades the ground around x = 1.
+    const SHADED: Vec3 = Vec3::new(1.0, 0.0, 0.0);
+    const LIT: Vec3 = Vec3::new(-1.5, 0.0, 0.0);
+
+    with_validated_renderer(async |renderer, canvas| {
+        renderer.begin_load();
+        let casting = LightShadowParams {
+            cast: true,
+            ..Default::default()
+        };
+        let light = renderer
+            .insert_light(
+                Light::Directional {
+                    color: [1.0, 1.0, 1.0],
+                    intensity: 3.0,
+                    direction: [1.0, -1.0, 0.0],
+                    volumetric_intensity: 0.0,
+                },
+                Some(LightShadowParams {
+                    cast: !live,
+                    ..casting.clone()
+                }),
+            )
+            .map_err(|e| anyhow!("insert_light: {e}"))?;
+        for (height, half) in [(0.0_f32, 6.0_f32), (1.0, 0.5)] {
+            let mut pbr = PbrMaterial::new(MaterialAlphaMode::Opaque, true);
+            pbr.base_color_factor = [0.5, 0.5, 0.5, 1.0];
+            pbr.metallic_factor = 0.0;
+            pbr.roughness_factor = 1.0;
+            let material = renderer.materials.insert(
+                Material::Pbr(Box::new(pbr)),
+                &renderer.textures,
+                &renderer.dynamic_materials,
+                &renderer.extras_pool,
+            );
+            let transform = renderer.transforms.insert(
+                Transform {
+                    translation: Vec3::new(0.0, height, 0.0),
+                    ..Transform::IDENTITY
+                },
+                None,
+            );
+            let quad = RawMeshData {
+                positions: vec![
+                    [-half, 0.0, half],
+                    [half, 0.0, half],
+                    [half, 0.0, -half],
+                    [-half, 0.0, -half],
+                ],
+                normals: Some(vec![[0.0, 1.0, 0.0]; 4]),
+                uv_sets: vec![vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                ..Default::default()
+            };
+            let geometry = renderer.register_geometry(quad.into_geometry_source(FrontFace::Ccw));
+            renderer
+                .add_mesh(geometry, material, transform, AddMeshOpts::default())
+                .map_err(|e| anyhow!("add_mesh: {e}"))?;
+        }
+        renderer
+            .commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+
+        let (width, height) = (canvas.width() as f32, canvas.height() as f32);
+        let view_projection =
+            Mat4::perspective_rh(45.0_f32.to_radians(), width / height, 0.1, 100.0)
+                * Mat4::look_at_rh(EYE, Vec3::ZERO, Vec3::Y);
+        let pixel = |at: Vec3| {
+            let ndc = view_projection.project_point3(at);
+            (
+                ((ndc.x * 0.5 + 0.5) * width) as i32,
+                ((0.5 - ndc.y * 0.5) * height) as i32,
+            )
+        };
+        // The brightness of the two points after a few still frames. Pixels
+        // are read in the task of the render that drew them.
+        let measure = async |renderer: &mut AwsmRenderer| -> Result<(i32, i32)> {
+            run_frames(renderer, Vec3::ZERO, 1.0, 8, |_| EYE).await?;
+            crate::harness::set_camera(renderer, EYE, Vec3::ZERO, 1.0)?;
+            renderer.update_transforms();
+            renderer.render(None).map_err(|e| anyhow!("render: {e}"))?;
+            let read = |at| -> Result<i32> {
+                let (x, y) = pixel(at);
+                Ok(read_canvas_pixel(canvas, x, y)?[1] as i32)
+            };
+            Ok((read(SHADED)?, read(LIT)?))
+        };
+        // The ambient light is bright and the display curve flattens the rest.
+        let has_shadow = |(shaded, lit): (i32, i32)| lit > 40 && shaded + 25 < lit;
+
+        let first = measure(renderer).await?;
+        if !live {
+            return if has_shadow(first) {
+                Ok(format!("shaded {} against lit {}", first.0, first.1))
+            } else {
+                Err(anyhow!("no shadow: shaded {}, lit {}", first.0, first.1))
+            };
+        }
+
+        renderer
+            .set_light_shadow_params(light, casting)
+            .map_err(|e| anyhow!("set_light_shadow_params: {e}"))?;
+        let waiting = measure(renderer).await?;
+        renderer
+            .ensure_shadow_pipelines_compiled()
+            .await
+            .map_err(|e| anyhow!("ensure_shadow_pipelines_compiled: {e}"))?;
+        let ready = measure(renderer).await?;
+        let detail = format!(
+            "(shaded, lit): not casting {first:?}, casting before the pipelines {waiting:?}, after {ready:?}"
+        );
+        let unchanged =
+            (waiting.0 - first.0).abs() <= 2 && (waiting.1 - first.1).abs() <= 2 && first.1 > 40;
+        if !unchanged || has_shadow(first) || !has_shadow(ready) {
+            return Err(anyhow!("{detail}"));
+        }
+        Ok(detail)
+    })
+    .await
+}
+
+/// Check 27 — `app-gpu-timing`. A compute pass in the app's own encoder,
+/// submitted ahead of `render()`, is timed and counts toward the frame.
+async fn app_gpu_timing() -> Result<String> {
+    use awsm_renderer::debug::TimingTier;
+    use awsm_renderer::profiling::{clear_timing_stats, gpu_frame_timing, gpu_timing_stats};
+    use awsm_renderer_core::command::compute_pass::ComputePassDescriptor;
+    use glam::Vec3;
+
+    const NAME: &str = "Player-test app pass";
+    // Browsers round timestamps to 0.1 ms: enough work to be well above it.
+    const WGSL: &str = "
+        @group(0) @binding(0) var<storage, read_write> out: array<f32>;
+        @compute @workgroup_size(64)
+        fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+            var x = f32(id.x);
+            for (var i = 0u; i < 4000u; i++) { x = sin(x) + 1.0; }
+            out[id.x] = x;
+        }";
+    const INVOCATIONS: u32 = 64 * 1024;
+
+    with_validated_renderer(async |renderer, _| {
+        renderer.logging.gpu = TimingTier::SubFrame;
+        if !renderer.gpu.has_timestamp_query() {
+            return Ok("skipped: the device has no timestamp-query".to_string());
+        }
+        renderer
+            .commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+
+        let device = renderer.gpu.device.clone();
+        let module = device.create_shader_module(&web_sys::GpuShaderModuleDescriptor::new(WGSL));
+        let pipeline = device.create_compute_pipeline(&web_sys::GpuComputePipelineDescriptor::new(
+            &wasm_bindgen::JsValue::from_str("auto").into(),
+            &web_sys::GpuProgrammableStage::new(&module),
+        ));
+        let buffer = renderer
+            .gpu
+            .create_buffer(
+                &awsm_renderer_core::buffers::BufferDescriptor::new(
+                    Some("app pass"),
+                    INVOCATIONS as usize * 4,
+                    awsm_renderer_core::buffers::BufferUsage::new().with_storage(),
+                )
+                .into(),
+            )
+            .map_err(|e| anyhow!("create_buffer: {e}"))?;
+        let entry = web_sys::GpuBindGroupEntry::new_with_gpu_buffer_binding(
+            0,
+            &web_sys::GpuBufferBinding::new(&buffer),
+        );
+        let bind_group = device.create_bind_group(&web_sys::GpuBindGroupDescriptor::new(
+            &[entry],
+            &pipeline.get_bind_group_layout(0),
+        ));
+
+        clear_timing_stats();
+        for _ in 0..60 {
+            let encoder = renderer.gpu.create_command_encoder(Some("app"));
+            let timing = renderer.app_gpu_timing();
+            let pass = encoder.begin_compute_pass(Some(
+                &ComputePassDescriptor::new(Some(NAME))
+                    .with_timestamp_writes_opt(timing.and_then(|t| t.writes_for_compute(NAME)))
+                    .into(),
+            ));
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind_group, None)
+                .map_err(|e| anyhow!("set_bind_group: {e}"))?;
+            pass.dispatch_workgroups(INVOCATIONS / 64, None, None);
+            pass.end();
+            renderer.gpu.submit_commands(&encoder.finish());
+            run_frames(renderer, Vec3::ZERO, 1.0, 1, |_| Vec3::new(0.0, 1.0, 3.0)).await?;
+        }
+        let stats = gpu_timing_stats();
+        let mean = |stat: awsm_renderer::profiling::TimingStat| stat.total_ms / stat.count as f64;
+        let app = stats.iter().find(|(name, _)| *name == NAME);
+        let app = app.ok_or_else(|| anyhow!("no row for the app's pass"))?.1;
+        let frame = gpu_frame_timing().ok_or_else(|| anyhow!("no whole-frame time"))?;
+        let own = stats
+            .iter()
+            .filter(|(name, _)| *name != NAME && *name != "Frame")
+            .count();
+        let detail = format!(
+            "app pass {:.2} ms over {} samples, frame {:.2} ms, {own} renderer passes",
+            mean(app),
+            app.count,
+            mean(frame)
+        );
+        if mean(app) <= 0.0 || mean(frame) < mean(app) || own == 0 {
+            return Err(anyhow!("{detail}"));
+        }
+        Ok(detail)
+    })
+    .await
 }
 
 /// A canvas pixel showing a plain opaque PBR mesh of [`PICK_SCENE`], found by

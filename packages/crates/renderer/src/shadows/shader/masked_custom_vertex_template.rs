@@ -47,12 +47,11 @@ impl TryFrom<&ShaderCacheKeyShadowMaskedCustomVertex> for ShaderTemplateShadowMa
 
     fn try_from(value: &ShaderCacheKeyShadowMaskedCustomVertex) -> Result<Self> {
         // FRAGMENT (alpha test): for a Custom base the struct/loader come from the
-        // vertex hook below — pass them EMPTY here so they aren't redefined. The
-        // texture helpers + author alpha body are still the fragment's. Built-in
-        // bases carry none of these.
-        let (texture_helpers, alpha_wgsl) = match &value.dynamic_alpha {
-            Some(info) => (info.texture_helpers.clone(), info.alpha_wgsl.clone()),
-            None => (String::new(), String::new()),
+        // vertex hook below — pass them EMPTY here so they aren't redefined. Only
+        // the author alpha body is the fragment's own.
+        let alpha_wgsl = match &value.dynamic_alpha {
+            Some(info) => info.alpha_wgsl.clone(),
+            None => String::new(),
         };
 
         Ok(Self {
@@ -77,7 +76,6 @@ impl TryFrom<&ShaderCacheKeyShadowMaskedCustomVertex> for ShaderTemplateShadowMa
                 // Custom struct/loader emitted by the vertex hook — suppress here.
                 String::new(),
                 String::new(),
-                texture_helpers,
                 alpha_wgsl,
                 if value.base == ShadingBase::Flipbook {
                     awsm_renderer_materials::flipbook::FLIPBOOK_CELL_WGSL.to_string()

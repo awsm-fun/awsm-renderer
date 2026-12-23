@@ -41,15 +41,18 @@ enum Group0Variant {
 /// Called between the geometry pass and light culling. Skipped
 /// entirely when [`Shadows::any_active`] returns `false`. Also skipped
 /// (with a one-shot `warn_pipeline_not_compiled` log) when the shadow
-/// caster pipelines haven't yet been compiled — Block B.1 + B.2 defers
-/// pipeline compile until the first shadow-casting light triggers
-/// [`Shadows::ensure_pipelines_compiled`]; if a render frame fires
-/// between "light added" and "pipelines resolved" the warn-skip keeps
-/// the frame alive instead of erroring.
+/// caster pipelines haven't yet been compiled: the first `commit_load` (or
+/// `ensure_shadow_pipelines_compiled`) with a shadow-casting light compiles
+/// them. A frame between "light added live" and that call shows the light
+/// without its shadow.
 pub fn record(ctx: &RenderContext, shadows: &Shadows) -> Result<()> {
     // Pipelines deferred until first shadow-caster (Block B.1 + B.2).
     if !shadows.pipelines_compiled() {
-        warn_pipeline_not_compiled("shadow_gen", "caster");
+        warn_pipeline_not_compiled(
+            "shadow_gen",
+            "caster; call commit_load or ensure_shadow_pipelines_compiled after adding a \
+             shadow-casting light",
+        );
         return Ok(());
     }
     // The 2D `shadow_atlas` is still shared across spot-light views,

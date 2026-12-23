@@ -119,6 +119,9 @@ pub enum AwsmCoreError {
     #[error("[gpu] compressed image error: {0}")]
     CompressedImage(String),
 
+    #[error("[gpu] a GPU-written texture has no image source to upload; the app writes it with its own GPU commands")]
+    GpuWrittenImage,
+
     #[cfg(feature = "mega-texture")]
     #[error("[gpu] Largest Image {largest_img_width}x{largest_img_height} (padding {padding}) was too large to fit in mega texture atlas {atlas_width}x{atlas_height}")]
     MegaTextureAtlasSize {

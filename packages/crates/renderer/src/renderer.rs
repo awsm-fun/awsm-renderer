@@ -680,9 +680,11 @@ impl AwsmRenderer {
         //    the transmission mipgen (only if a transmissive material is
         //    actually attached), the decal compute + classify + composite
         //    (only when a decal is actually live), and the cluster-LOD cut +
-        //    compaction (only when a cluster mesh is resident).
+        //    compaction (only when a cluster mesh is resident), and the
+        //    shadow casters + EVSM (only when a light casts).
         self.ensure_opaque_mipgen_compiled().await?;
         self.ensure_decal_pipelines_compiled().await?;
+        self.ensure_shadow_pipelines_compiled().await?;
         #[cfg(feature = "lod")]
         self.ensure_cluster_pipelines_compiled().await?;
 
