@@ -1272,7 +1272,7 @@ fn custom_froxel_lights_accessors_validate() {
     }
 }
 
-fn transparent_first_party_key(
+pub(crate) fn transparent_first_party_key(
     base: ShadingBase,
     msaa: Option<u32>,
 ) -> ShaderCacheKeyMaterialTransparent {

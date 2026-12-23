@@ -31,6 +31,7 @@ mod checks;
 mod gpu_buffers;
 mod harness;
 mod report;
+mod vertex_attributes;
 
 use awsm_renderer::features::RendererFeatures;
 use wasm_bindgen::prelude::*;

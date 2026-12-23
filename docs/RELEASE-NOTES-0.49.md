@@ -27,6 +27,10 @@ Breaking).
 
 ## Fixed
 
+- **The transparent pass swapped UVs and vertex colours** on meshes that list
+  their UVs first, which `add_raw_mesh` does (#226). `material_uv` returned part
+  of the colour and `material_vertex_color` the UVs; built-in transparent
+  materials were affected too.
 - **Editing a skinned mesh's weights no longer changes its clones.** The clones
   read the original's copy.
 - **A CPU buffer slot that changes length** left the other materials of its

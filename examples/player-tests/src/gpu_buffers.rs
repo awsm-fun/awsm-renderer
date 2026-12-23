@@ -250,7 +250,7 @@ fn custom(shader_id: MaterialShaderId, alpha: Alpha, tint: [f32; 3]) -> Material
     }))
 }
 
-fn insert_material(renderer: &mut AwsmRenderer, material: Material) -> MaterialKey {
+pub(crate) fn insert_material(renderer: &mut AwsmRenderer, material: Material) -> MaterialKey {
     renderer.upload_dynamic_material_buffers(&material);
     renderer.materials.insert(
         material,
@@ -317,7 +317,7 @@ fn wide_bounds() -> Option<Aabb> {
     Some(Aabb::new(Vec3::splat(-4.0), Vec3::splat(4.0)))
 }
 
-async fn commit(renderer: &mut AwsmRenderer) -> Result<()> {
+pub(crate) async fn commit(renderer: &mut AwsmRenderer) -> Result<()> {
     renderer
         .commit_load(|_| {})
         .await
@@ -347,7 +347,7 @@ fn draw(renderer: &mut AwsmRenderer, hooks: Option<&RenderHooks>) -> Result<()> 
 
 /// The colour of world points after a few still frames, read in the task of
 /// the render that drew them.
-async fn colors<const N: usize>(
+pub(crate) async fn colors<const N: usize>(
     renderer: &mut AwsmRenderer,
     canvas: &web_sys::HtmlCanvasElement,
     points: [Vec3; N],

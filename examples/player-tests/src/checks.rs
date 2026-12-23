@@ -433,6 +433,14 @@ pub async fn run_all() {
         report.emit_result(&name, crate::gpu_buffers::velocity(fallback).await);
     }
 
+    // ── 29. UVs and vertex colours of one raw mesh, in both passes. Needs no
+    //        bundle. ─────────────────────────────────────────────────────────
+    set_hud("player-tests: raw-mesh-uvs-and-colors");
+    report.emit_result(
+        "raw-mesh-uvs-and-colors",
+        crate::vertex_attributes::raw_mesh_uvs_and_colors().await,
+    );
+
     // ── 19. a rejected SSR composite is not forgotten by a commit that
     //        failed for another reason. ───────────────────────────────────────
     let composite_retry_enabled = filter

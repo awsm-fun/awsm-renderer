@@ -57,6 +57,7 @@ Every scene gets a **fresh renderer + device** (cold, isolated loads).
 | `gpu-written-buffers:moves-<opaque\|mask\|blend>` | Two materials of one shader, each with its own buffer: compute moves their quads apart, and both the pictures and the shadows leave the old place for the new one (blended surfaces cast none). One quad also grows by a different offset per corner. |
 | `gpu-written-buffers:bounds` | A quad authored far out of view that the hook moves into it: culled by its authored shape, drawn with `set_mesh_local_bounds`, and back outside once its buffer is removed. |
 | `gpu-written-buffers:velocity-<path>` | TAA motion vectors of an opaque and a masked quad under a still camera, on each velocity path: zero in the first frame, `A → B`, zero while the simulation is skipped, `B → C` (the pool grows in between), zero for an announced jump and for a surface at rest. |
+| `raw-mesh-uvs-and-colors` | A raw mesh with two UV sets and vertex colours, once in the opaque and once in the transparent pass: `material_uv` and `material_vertex_color` give each its own gradient, the same in both. |
 
 A failed load fails its dependent checks with a "skipped" detail, so the
 total line count is deterministic for a headless driver.
