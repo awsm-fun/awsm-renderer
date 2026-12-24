@@ -27,8 +27,9 @@ use awsm_renderer_scene_loader::{LoadedScene, ParticleDriver};
 use glam::Mat4;
 
 /// The project as serialized just before the preview replaced it:
-/// `project.toml` text plus its side files.
-pub type ProjectStash = (String, HashMap<String, Vec<u8>>);
+/// `project.toml` text plus its side files, and the camera the viewport was
+/// looking through (`EditorController::active_camera`, which is not saved).
+pub type ProjectStash = (String, HashMap<String, Vec<u8>>, Option<NodeId>);
 
 struct Preview {
     loaded: LoadedScene,

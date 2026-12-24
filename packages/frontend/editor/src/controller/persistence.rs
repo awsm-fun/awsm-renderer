@@ -162,7 +162,15 @@ pub fn to_editor_project(ctrl: &EditorController) -> EditorProject {
         editor_animations,
         anim_mixer: ctrl.anim_mixer.get_cloned(),
         bundle_options: ctrl.scene.bundle_options.get(),
-        active_camera: ctrl.active_camera.get(),
+        // The start camera, not whichever one the viewport is showing.
+        active_camera: ctrl.start_camera.get().filter(|id| {
+            crate::engine::scene::mutate::find_by_id(&ctrl.scene, *id).is_some_and(|n| {
+                matches!(
+                    n.kind.get_cloned(),
+                    awsm_renderer_editor_protocol::NodeKind::Camera(_)
+                )
+            })
+        }),
         nodes,
     }
 }
@@ -821,6 +829,7 @@ pub fn apply_project(ctrl: &EditorController, project: EditorProject) {
     // free camera, which starts far enough out that a stage-sized set reads as
     // a speck — so the first thing anyone did on opening a project was hunt for
     // the camera they had been working through.
+    ctrl.start_camera.set_neq(project.active_camera);
     ctrl.active_camera.set_neq(project.active_camera);
     *ctrl.scene.assets.lock().unwrap() = project.assets;
     if !project.name.is_empty() {

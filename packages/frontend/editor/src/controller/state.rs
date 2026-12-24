@@ -121,7 +121,16 @@ pub struct EditorController {
     /// view is locked to that camera's transform + config and orbit/pan/zoom do
     /// nothing. This is *per-window* view state (not a synced command), so two
     /// windows can look through different cameras at the same scene.
+    ///
+    /// Not what a save or export writes: that is [`Self::start_camera`].
     pub active_camera: Mutable<Option<NodeId>>,
+    /// The camera the project opens with, and the one an exported bundle names
+    /// for its player. This is what `project.toml`'s `active_camera` holds.
+    /// Kept apart from [`Self::active_camera`] so that looking through a camera
+    /// (a screenshot, say) does not change what ships: only a choice in the
+    /// viewport's camera menu, or `SetActiveCamera { save_with_project: true }`,
+    /// sets it. May name a node that has since been deleted; saving skips it.
+    pub start_camera: Mutable<Option<NodeId>>,
     /// The asset selected in the Content Browser, if any. When `Some`, the right
     /// rail shows the Asset Inspector instead of the node inspector. Set via the
     /// transient `SetAssetSelection` command.
@@ -309,6 +318,7 @@ impl EditorController {
             external_rev: Mutable::new(0),
             content_browser_open: Mutable::new(false),
             active_camera: Mutable::new(None),
+            start_camera: Mutable::new(None),
             asset_selection: Mutable::new(None),
             custom_materials: MutableVec::new(),
             current_material: Mutable::new(None),
@@ -330,6 +340,16 @@ impl EditorController {
             undo: Rc::new(RefCell::new(BoundedHistory::with_default_budget())),
             redo: Rc::new(RefCell::new(BoundedHistory::with_default_budget())),
             compile_pending: Rc::new(Cell::new(0)),
+        }
+    }
+
+    /// A choice in the viewport's camera menu: look through `camera` and make
+    /// it the project's start camera. During a player preview it only changes
+    /// the view, because the project is stashed away until the preview ends.
+    pub fn choose_camera(&self, camera: Option<NodeId>) {
+        self.active_camera.set_neq(camera);
+        if !crate::engine::player_preview::is_active() {
+            self.start_camera.set_neq(camera);
         }
     }
 
@@ -1468,6 +1488,8 @@ impl EditorController {
                 // otherwise survive the reset (stress-test finding: a ghost
                 // dome of highlight crosses floating in the fresh project).
                 self.vertex_selection.set(None);
+                self.active_camera.set_neq(None);
+                self.start_camera.set_neq(None);
                 *self.scene.assets.lock().unwrap() = Default::default();
                 self.scene.bump_revision();
                 // Material library.
@@ -1554,7 +1576,10 @@ impl EditorController {
                 // does. Remember it and re-select it in the bundle.
                 let active_before = self.active_camera.get();
                 // 0. Keep the project aside so `ExitPlayerBundle` can restore it.
-                let stash = crate::controller::persistence::serialize_inmem(self)?;
+                //    The view goes with it: the project itself only records
+                //    the start camera.
+                let (toml, side_files) = crate::controller::persistence::serialize_inmem(self)?;
+                let stash = (toml, side_files, active_before);
                 // 1. Bake the CURRENT project — must read it before we clear.
                 let files = crate::controller::export::bake_player_bundle(self, None, &|_| {})
                     .await
@@ -1653,11 +1678,14 @@ impl EditorController {
                             // rather than leave an empty editor behind a
                             // failed preview.
                             drop(r);
-                            let (toml, files) = stash;
-                            if let Err(restore) =
-                                crate::controller::persistence::apply_inmem(self, toml, files).await
+                            let (toml, files, view) = stash;
+                            match crate::controller::persistence::apply_inmem(self, toml, files)
+                                .await
                             {
-                                tracing::error!("restore after failed bundle load: {restore}");
+                                Ok(_) => self.active_camera.set_neq(view),
+                                Err(restore) => {
+                                    tracing::error!("restore after failed bundle load: {restore}")
+                                }
                             }
                             return Err(crate::error::EditorError::msg(format!(
                                 "populate: {e} (the project was restored)"
@@ -1712,8 +1740,9 @@ impl EditorController {
                 self.playing.set_neq(false);
                 self.playhead.set_neq(0.0);
                 match stash {
-                    Some((toml, files)) => {
+                    Some((toml, files, view)) => {
                         crate::controller::persistence::apply_inmem(self, toml, files).await?;
+                        self.active_camera.set_neq(view);
                         Toast::info("Player preview closed — project restored");
                     }
                     None => Toast::info("Player preview closed"),
@@ -1749,7 +1778,11 @@ impl EditorController {
                 // drop it too so the round-trip exercises the real save→reload
                 // restore (`restore_cluster_meshes` re-reads the persisted DAG).
                 crate::engine::bridge::cluster_cache::clear();
+                // Opening a project shows its start camera; a self-test must not
+                // move the view.
+                let view = self.active_camera.get();
                 persistence::apply_inmem(self, toml, mesh_map).await?;
+                self.active_camera.set_neq(view);
                 Toast::info("Round-trip: project reloaded in-memory (cold caches)");
                 Ok(None)
             }
@@ -1777,7 +1810,9 @@ impl EditorController {
                 crate::engine::bridge::cluster_cache::clear();
                 crate::engine::bridge::mesh_cache::clear();
                 crate::engine::bridge::env_sync::clear_ktx_stash();
+                let view = self.active_camera.get();
                 persistence::apply_inmem(self, toml, byte_map).await?;
+                self.active_camera.set_neq(view);
                 let after = persistence::save_census(self);
                 let equal = before == after;
                 // Lossless = the reload reproduced the census exactly AND the
@@ -4234,7 +4269,16 @@ impl EditorController {
                 .await;
                 Ok(None)
             }
-            EditorCommand::SetActiveCamera { camera } => {
+            EditorCommand::SetActiveCamera {
+                camera,
+                save_with_project,
+            } => {
+                if save_with_project && crate::engine::player_preview::is_active() {
+                    return Err(crate::error::EditorError::msg(
+                        "set_active_camera: save_with_project has no project to change during a \
+                         player preview — exit_player_bundle first",
+                    ));
+                }
                 // Validate loudly: a stale/wrong id silently falling back to the
                 // free camera would make a headless capture LOOK framed while
                 // rendering the wrong view.
@@ -4260,6 +4304,10 @@ impl EditorController {
                 // Same reactive field the viewport dropdown writes — the render
                 // loop reads it each frame (None = built-in free camera).
                 self.active_camera.set_neq(camera);
+                if save_with_project {
+                    self.start_camera.set_neq(camera);
+                    self.dirty.set_neq(true);
+                }
                 Ok(None)
             }
             EditorCommand::ResetPose { node } => {
@@ -11409,5 +11457,115 @@ mod mesh_rebake_tests {
             "snapshot {snap} must be in the saved mesh files: {:?}",
             files.iter().map(|(p, _)| p).collect::<Vec<_>>()
         );
+    }
+}
+
+#[cfg(test)]
+mod active_camera_tests {
+    use super::*;
+    use crate::controller::persistence::to_editor_project;
+    use awsm_renderer_editor_protocol::{project_to_scene, InsertSpec};
+    use futures::executor::block_on;
+
+    fn insert_camera(ctrl: &EditorController) -> NodeId {
+        let id = NodeId::new();
+        block_on(ctrl.dispatch(EditorCommand::Insert {
+            id,
+            spec: InsertSpec::Camera,
+            parent: None,
+        }))
+        .unwrap();
+        id
+    }
+
+    fn look_through(ctrl: &EditorController, camera: Option<NodeId>, save_with_project: bool) {
+        block_on(ctrl.dispatch(EditorCommand::SetActiveCamera {
+            camera,
+            save_with_project,
+        }))
+        .unwrap();
+    }
+
+    /// The camera a save writes, checked against the one an export writes.
+    fn saved_camera(ctrl: &EditorController) -> Option<NodeId> {
+        let project = to_editor_project(ctrl);
+        assert_eq!(
+            project_to_scene(&project).active_camera,
+            project.active_camera,
+            "the bundle names the project's start camera"
+        );
+        project.active_camera
+    }
+
+    /// Looking through another camera (or the free one) for a screenshot must
+    /// not change which camera the saved project and the bundle start with.
+    #[test]
+    fn looking_through_a_camera_does_not_change_the_saved_one() {
+        let ctrl = EditorController::new();
+        let start = insert_camera(&ctrl);
+        let other = insert_camera(&ctrl);
+
+        look_through(&ctrl, Some(other), false);
+        assert_eq!(ctrl.active_camera.get(), Some(other));
+        assert_eq!(saved_camera(&ctrl), None, "nothing was chosen yet");
+
+        ctrl.choose_camera(Some(start));
+        ctrl.dirty.set_neq(false);
+        for view in [Some(other), None] {
+            look_through(&ctrl, view, false);
+            assert_eq!(ctrl.active_camera.get(), view);
+            assert_eq!(saved_camera(&ctrl), Some(start));
+        }
+        assert!(!ctrl.dirty.get(), "a view change is not an edit");
+    }
+
+    /// The camera menu and `save_with_project` both set the start camera, and
+    /// both can clear it.
+    #[test]
+    fn choosing_a_camera_saves_it() {
+        let ctrl = EditorController::new();
+        let camera = insert_camera(&ctrl);
+
+        ctrl.choose_camera(Some(camera));
+        assert_eq!(ctrl.active_camera.get(), Some(camera));
+        assert_eq!(saved_camera(&ctrl), Some(camera));
+        ctrl.choose_camera(None);
+        assert_eq!(saved_camera(&ctrl), None);
+
+        ctrl.dirty.set_neq(false);
+        look_through(&ctrl, Some(camera), true);
+        assert_eq!(ctrl.active_camera.get(), Some(camera));
+        assert_eq!(saved_camera(&ctrl), Some(camera));
+        assert!(ctrl.dirty.get(), "the project changed");
+        look_through(&ctrl, None, true);
+        assert_eq!(saved_camera(&ctrl), None);
+    }
+
+    /// A project that already names a camera opens on it, and keeps it through
+    /// a view change and a save.
+    #[test]
+    fn a_loaded_project_keeps_its_camera() {
+        let authored = EditorController::new();
+        let start = insert_camera(&authored);
+        let other = insert_camera(&authored);
+        authored.choose_camera(Some(start));
+
+        // Loading spawns bridge work that reaches for the global controller.
+        init();
+        let ctrl = controller();
+        crate::controller::persistence::apply_project(&ctrl, to_editor_project(&authored));
+        assert_eq!(ctrl.active_camera.get(), Some(start));
+        look_through(&ctrl, Some(other), false);
+        assert_eq!(saved_camera(&ctrl), Some(start));
+    }
+
+    /// A deleted start camera is not written out as a dangling id.
+    #[test]
+    fn a_deleted_start_camera_is_not_saved() {
+        let ctrl = EditorController::new();
+        let camera = insert_camera(&ctrl);
+        ctrl.choose_camera(Some(camera));
+        block_on(ctrl.dispatch(EditorCommand::Delete { id: camera })).unwrap();
+        assert_eq!(saved_camera(&ctrl), None);
     }
 }

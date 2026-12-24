@@ -54,9 +54,9 @@ pub struct Scene {
     #[serde(default)]
     pub nodes: Vec<EditorNode>,
     /// The Camera node this scene is authored to be VIEWED through, carried
-    /// from the editor's active camera so a framing composed in the editor is
-    /// the framing the player renders — without the framing having to be
-    /// duplicated as constants in player code.
+    /// from the editor project's start camera so a framing composed in the
+    /// editor is the framing the player renders — without the framing having to
+    /// be duplicated as constants in player code.
     ///
     /// `None` = the player picks its own camera; that is what every
     /// pre-feature bundle deserializes to, so this is additive. A hint rather
