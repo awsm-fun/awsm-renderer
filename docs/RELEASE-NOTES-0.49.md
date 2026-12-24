@@ -1,5 +1,16 @@
 # Release notes 0.49
 
+## 0.49.1
+
+The library crates have the same code as 0.49.0. What changed is around them:
+
+- **The built scene editor is part of the GitHub release**, as
+  `awsm-renderer-scene-editor.tar.xz`. So a project can run the editor that
+  matches its renderer without building it. See `docs/RELEASING.md`.
+- **`screenshot_scene` waits up to a minute for a frame** (`canvas_pixels` and
+  `canvas_stats` too). It gave up after about 2 seconds, and on a machine
+  without a GPU it said "no image available".
+
 ## 0.49.0
 
 0.49 is a minor version because it changes source compatibility (see
