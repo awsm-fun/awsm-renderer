@@ -1,5 +1,13 @@
 # Release notes 0.49
 
+## 0.49.2
+
+- **`set_active_camera` changes only the view.** It also changed the camera that
+  the saved project and the exported bundle start with, so looking through
+  another camera for a screenshot changed what shipped. To choose the start
+  camera, pass `save_with_project: true` or use the viewport's camera menu.
+  Projects that name an `active_camera` keep it.
+
 ## 0.49.1
 
 The library crates have the same code as 0.49.0. What changed is around them:
