@@ -441,6 +441,13 @@ pub async fn run_all() {
         crate::vertex_attributes::raw_mesh_uvs_and_colors().await,
     );
 
+    // ── 30. normals and tangents through the G-buffer. Needs no bundle. ────
+    set_hud("player-tests: normals-survive-the-gbuffer");
+    report.emit_result(
+        "normals-survive-the-gbuffer",
+        crate::normals::survive_the_gbuffer().await,
+    );
+
     // ── 19. a rejected SSR composite is not forgotten by a commit that
     //        failed for another reason. ───────────────────────────────────────
     let composite_retry_enabled = filter

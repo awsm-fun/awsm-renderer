@@ -406,58 +406,6 @@ fn coalesce_exact(ranges: &[(usize, usize)], size: usize) -> Vec<(usize, usize)>
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fresh_ranges_are_never_widened() {
-        // 33 disjoint slots: above the upload path's 32-range collapse.
-        let ranges: Vec<(usize, usize)> = (0..33).map(|i| (i * 128, 64)).collect();
-        let out = coalesce_exact(&ranges, 33 * 128);
-        assert_eq!(out, ranges);
-        assert!(!out.contains(&(0, 33 * 128)));
-    }
-
-    #[test]
-    fn dense_fresh_ranges_are_never_widened() {
-        // 3 of 4 slots fresh (75 % density, above the 60 % collapse): the
-        // fourth slot keeps its history.
-        let out = coalesce_exact(&[(128, 64), (0, 64), (192, 64)], 256);
-        assert_eq!(out, vec![(0, 64), (128, 128)]);
-    }
-
-    #[test]
-    fn fresh_ranges_merge_and_clip() {
-        let out = coalesce_exact(&[(32, 32), (0, 48), (200, 100), (300, 8), (90, 0)], 256);
-        assert_eq!(out, vec![(0, 64), (200, 56)]);
-    }
-
-    #[test]
-    fn disabled_history_tracks_nothing() {
-        let h = BufferHistory::new("test");
-        h.mark_fresh(0, 64);
-        h.mark_written();
-        assert!(h.fresh.borrow().is_empty());
-        assert!(!h.all_fresh.get());
-        assert!(!h.written.get());
-        assert!(h.region().is_none());
-    }
-
-    #[test]
-    fn disabling_forgets_everything() {
-        let mut h = BufferHistory::new("test");
-        h.set_enabled(true);
-        h.mark_fresh(0, 64);
-        h.mark_written();
-        h.set_enabled(false);
-        assert!(h.fresh.borrow().is_empty());
-        assert!(!h.written.get());
-        h.set_enabled(true);
-        assert!(h.fresh.borrow().is_empty());
-    }
-}
-
 /// The ranges a history's frame start gives `prev = current`.
 #[derive(Clone, Debug, Default)]
 pub struct FreshSnapshot {
@@ -677,5 +625,57 @@ impl MotionHistoryDebug {
             }
             Ok(out)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fresh_ranges_are_never_widened() {
+        // 33 disjoint slots: above the upload path's 32-range collapse.
+        let ranges: Vec<(usize, usize)> = (0..33).map(|i| (i * 128, 64)).collect();
+        let out = coalesce_exact(&ranges, 33 * 128);
+        assert_eq!(out, ranges);
+        assert!(!out.contains(&(0, 33 * 128)));
+    }
+
+    #[test]
+    fn dense_fresh_ranges_are_never_widened() {
+        // 3 of 4 slots fresh (75 % density, above the 60 % collapse): the
+        // fourth slot keeps its history.
+        let out = coalesce_exact(&[(128, 64), (0, 64), (192, 64)], 256);
+        assert_eq!(out, vec![(0, 64), (128, 128)]);
+    }
+
+    #[test]
+    fn fresh_ranges_merge_and_clip() {
+        let out = coalesce_exact(&[(32, 32), (0, 48), (200, 100), (300, 8), (90, 0)], 256);
+        assert_eq!(out, vec![(0, 64), (200, 56)]);
+    }
+
+    #[test]
+    fn disabled_history_tracks_nothing() {
+        let h = BufferHistory::new("test");
+        h.mark_fresh(0, 64);
+        h.mark_written();
+        assert!(h.fresh.borrow().is_empty());
+        assert!(!h.all_fresh.get());
+        assert!(!h.written.get());
+        assert!(h.region().is_none());
+    }
+
+    #[test]
+    fn disabling_forgets_everything() {
+        let mut h = BufferHistory::new("test");
+        h.set_enabled(true);
+        h.mark_fresh(0, 64);
+        h.mark_written();
+        h.set_enabled(false);
+        assert!(h.fresh.borrow().is_empty());
+        assert!(!h.written.get());
+        h.set_enabled(true);
+        assert!(h.fresh.borrow().is_empty());
     }
 }

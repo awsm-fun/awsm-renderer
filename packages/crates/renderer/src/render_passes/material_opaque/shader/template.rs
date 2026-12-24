@@ -1223,8 +1223,13 @@ mod size_regression {
     // derivatives (set per pixel before the material runs) instead of LOD 0,
     // and `material_uv_derivs` exposes them. ALL only, ~+1 KB.
     // Measured 101.3 KB empty / 148.3 KB all.
-    const CEIL_EMPTY_MSAA4_MIPS: usize = 101_500;
-    const CEIL_ALL_MSAA4_MIPS: usize = 148_800;
+    // **Normals and tangents close to -Z (#233):** the shared encoding in
+    // `math.wgsl` folds with a sign that is never 0, packs the tangent against
+    // the rounded normal, and has a basis that keeps its precision there. Both
+    // sizes, ~+0.8 KB, more than half of it comments.
+    // Measured 102.0 KB empty / 149.1 KB all.
+    const CEIL_EMPTY_MSAA4_MIPS: usize = 102_300;
+    const CEIL_ALL_MSAA4_MIPS: usize = 149_600;
 
     #[test]
     fn custom_shader_sizes_within_ceiling() {

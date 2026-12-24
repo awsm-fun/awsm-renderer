@@ -185,7 +185,8 @@ fn distribution_charlie(n_dot_h: f32, roughness: f32) -> f32 {
     let alpha = roughness * roughness;
     let inv_alpha = 1.0 / alpha;
     let cos2h = n_dot_h * n_dot_h;
-    let sin2h = 1.0 - cos2h;
+    // n_dot_h can round to just above 1, and pow() of a negative base is NaN.
+    let sin2h = max(1.0 - cos2h, 0.0);
     // Charlie distribution: (2 + 1/alpha) * sin^(1/alpha) / (2*PI)
     return (2.0 + inv_alpha) * pow(sin2h, inv_alpha * 0.5) / (2.0 * PI);
 }

@@ -1,5 +1,24 @@
 # Release notes 0.49
 
+## 0.49.3
+
+- **Surfaces facing exactly -Z are lit from the right side** (#233). The
+  G-buffer stored that normal as +Z, so such faces came out nearly black.
+  Normals with z < 0 and x or y exactly 0 were bent by up to 90 degrees. If you
+  tilted a mesh to work around it, you can undo that.
+- **Normal maps and anisotropy close to -Z.** Within about a degree of -Z the
+  stored tangent came back turned, by any angle in the worst case.
+- **Normals and tangents of small meshes.** A mesh scaled unevenly to about a
+  thousandth of its size got wrong normals, and one scaled below 1e-4 lost its
+  authored tangents.
+- **Sheen** no longer raises a slightly negative number to a power at the centre
+  of a highlight, which can give a NaN pixel.
+- **Curve frames stay perpendicular to the curve** however finely it is sampled.
+  Turns under 0.8 degrees per sample were skipped, and the error added up. Sweeps
+  and instances along a curve that climbs or falls can change shape slightly.
+- **`clamp` in a displace formula** no longer crashes when its bounds are
+  swapped.
+
 ## 0.49.2
 
 - **`set_active_camera` changes only the view.** It also changed the camera that

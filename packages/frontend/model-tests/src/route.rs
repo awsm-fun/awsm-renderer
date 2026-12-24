@@ -44,7 +44,7 @@ impl Route {
             [""] => Self::App(AppRoute::Model(GltfId::default())),
             ["app", app_route @ ..] => match *app_route {
                 ["init"] => Self::App(AppRoute::Init),
-                ["model", model] => Self::App(AppRoute::Model(match GltfId::try_from(model) {
+                ["model", model] => Self::App(AppRoute::Model(match model.parse::<GltfId>() {
                     Ok(gltf_id) => gltf_id,
                     Err(_) => {
                         tracing::error!("Invalid GltfId: {}", model);

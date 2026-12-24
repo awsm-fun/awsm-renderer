@@ -48,7 +48,9 @@ fn encode_octahedral(n_in: vec3<f32>) -> vec2<f32> {
     var n = n_in / (abs(n_in.x) + abs(n_in.y) + abs(n_in.z));
     if (n.z < 0.0) {
         let one = vec2<f32>(1.0, 1.0);
-        let sgn = sign(n.xy);
+        // Not sign(): it is 0 for 0, which would fold -Z onto +Z. Matches the
+        // `>= 0.0` tests in decode_octahedral.
+        let sgn = select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0));
         let wrapped = (one - abs(n.yx)) * sgn;
         n = vec3<f32>(wrapped.x, wrapped.y, n.z);
     }
@@ -75,15 +77,22 @@ fn decode_octahedral(e: vec2<f32>) -> vec3<f32> {
 struct TB { t: vec3<f32>, b: vec3<f32> };
 
 fn canonical_tb(n: vec3<f32>) -> TB {
-    if (n.z < -0.9999999) {
+    let d = dot(n.xy, n.xy);
+    if (n.z < 0.0 && d < 1e-20) {
         return TB(vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(-1.0,  0.0, 0.0));
-    } else {
-        let a  = 1.0 / (1.0 + n.z);
-        let bb = -n.x * n.y * a;
-        let t  = vec3<f32>(1.0 - n.x * n.x * a, bb, -n.x);
-        let b  = vec3<f32>(bb, 1.0 - n.y * n.y * a, -n.y);
-        return TB(t, b);
     }
+    // 1 / (1 + z) = (1 - z) / (x^2 + y^2) for a unit normal. The second form
+    // keeps its precision close to -Z, where 1 + z cancels out.
+    var a: f32;
+    if (n.z < 0.0) {
+        a = (1.0 - n.z) / d;
+    } else {
+        a = 1.0 / (1.0 + n.z);
+    }
+    let bb = -n.x * n.y * a;
+    let t  = vec3<f32>(1.0 - n.x * n.x * a, bb, -n.x);
+    let b  = vec3<f32>(bb, 1.0 - n.y * n.y * a, -n.y);
+    return TB(t, b);
 }
 
 // ------------------------------------------------------------
@@ -94,8 +103,13 @@ fn canonical_tb(n: vec3<f32>) -> TB {
 // signU  = 1 for s>0, 0 for s<=0
 // ------------------------------------------------------------
 fn pack_normal_tangent(N: vec3<f32>, T: vec3<f32>, s: f32) -> vec4<f32> {
-    let octN   = encode_octahedral(N);
-    let tb     = canonical_tb(N);
+    // Round to the target's half floats here, and measure the tangent against
+    // the normal the reader will decode: close to -Z the basis turns by many
+    // degrees within one rounding step. Subnormals go to 0, as the target may
+    // flush them.
+    var octN   = unpack2x16float(pack2x16float(encode_octahedral(N)));
+    octN       = select(octN, vec2<f32>(0.0), octN < vec2<f32>(6.103515625e-5));
+    let tb     = canonical_tb(decode_octahedral(octN));
     let x      = dot(T, tb.t);
     let y      = dot(T, tb.b);
     let theta  = atan2(y, x);                 // [-PI, PI]

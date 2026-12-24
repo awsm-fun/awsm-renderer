@@ -192,7 +192,8 @@ fn apply_vertex(vertex_orig: ApplyVertexInput, camera: Camera {% if has_custom_v
             dot(cof1, normal),
             dot(cof2, normal),
         ) / det_model,
-        abs(det_model) > 1e-8
+        // Relative to the scale: a small mesh has a tiny determinant too.
+        abs(det_model) > 1e-8 * length(c0) * length(c1) * length(c2)
     );
     let world_normal = normalize(world_normal_unnormalized);
 
@@ -200,7 +201,7 @@ fn apply_vertex(vertex_orig: ApplyVertexInput, camera: Camera {% if has_custom_v
     let tangent_raw = model_matrix3 * tangent.xyz;
     var tangent_ortho = tangent_raw - world_normal * dot(tangent_raw, world_normal);
     let tangent_len_sq = dot(tangent_ortho, tangent_ortho);
-    if (tangent_len_sq > 1e-8) {
+    if (tangent_len_sq > 1e-8 * dot(tangent_raw, tangent_raw)) {
         tangent_ortho *= inverseSqrt(tangent_len_sq);
     } else {
         // Deterministic fallback tangent orthogonal to N.

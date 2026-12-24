@@ -120,18 +120,17 @@ impl FrameSequence {
                 }
             };
             // Rotate prev_normal from prev_tangent to tangent by the minimum rotation.
-            let dot = prev_tangent.dot(tangent).clamp(-1.0, 1.0);
-            let normal = if dot >= 0.9999 {
+            // Small turns count: on a finely sampled curve every step is one, and
+            // skipping them would let the normal drift off perpendicular.
+            let axis = prev_tangent.cross(tangent);
+            let sin = axis.length();
+            let normal = if sin < 1.0e-6 {
                 prev_normal
             } else {
-                let axis = prev_tangent.cross(tangent).normalize_or_zero();
-                if axis.length_squared() < 1.0e-12 {
-                    prev_normal
-                } else {
-                    let angle = dot.acos();
-                    let q = Quat::from_axis_angle(axis, angle);
-                    q.mul_vec3(prev_normal).normalize_or_zero()
-                }
+                let angle = sin.atan2(prev_tangent.dot(tangent));
+                Quat::from_axis_angle(axis / sin, angle)
+                    .mul_vec3(prev_normal)
+                    .normalize_or_zero()
             };
             let binormal = tangent.cross(normal).normalize_or_zero();
 
@@ -395,6 +394,25 @@ mod tests {
         assert!(curve.point_at(0.5).abs_diff_eq(a1, 1.0e-5));
         // End of the loop returns to a0.
         assert!(curve.point_at(1.0).abs_diff_eq(a0, 1.0e-5));
+    }
+
+    #[test]
+    fn frames_stay_perpendicular_on_finely_sampled_curves() {
+        let ramp = CatmullRomCurve::new(
+            vec![
+                Vec3::ZERO,
+                Vec3::new(4.0, 0.0, 0.0),
+                Vec3::new(8.0, 1.0, 0.0),
+                Vec3::new(12.0, 3.0, 0.0),
+            ],
+            false,
+        );
+        for n in [16, 64, 128, 256, 1024] {
+            for f in FrameSequence::parallel_transport(&ramp, n, Vec3::Y).frames {
+                let off = f.tangent.dot(f.normal).abs();
+                assert!(off < 2.0e-3, "{n} samples: normal off by {off}");
+            }
+        }
     }
 
     #[test]

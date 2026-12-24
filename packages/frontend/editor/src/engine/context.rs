@@ -537,7 +537,7 @@ mod tests {
         let mut cx = Context::from_waker(&waker);
         let holder = lock.try_lock().expect("uncontended");
         let mut first = Box::pin(lock.lock());
-        let mut second = Box::pin(lock.lock());
+        let mut second = std::pin::pin!(lock.lock());
         assert!(matches!(first.as_mut().poll(&mut cx), Poll::Pending));
         assert!(matches!(second.as_mut().poll(&mut cx), Poll::Pending));
         drop(holder);
