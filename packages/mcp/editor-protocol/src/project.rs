@@ -309,14 +309,17 @@ pub struct EditorProject {
     /// onto the locked defaults (Meshopt + Smart 0.1mm + KTX2).
     #[serde(default)]
     pub bundle_options: BundleOptions,
-    /// Which authored camera the EDITOR viewport looks through, if any.
+    /// The authored camera the project starts with, if any: the editor viewport
+    /// opens on it, and the bake carries it into the bundle's `Scene`.
     ///
-    /// Editor-only, and deliberately part of the project rather than session
-    /// state: a scene authored for a fixed in-game camera (a stage set, a
-    /// fixed-angle game) is meaningless viewed from the default free camera,
-    /// which starts far enough out that the set reads as a speck. Storing it
-    /// means opening the project puts you where the game will be, so what you
-    /// tune is what ships.
+    /// Set by a choice in the viewport's camera menu or by `SetActiveCamera`
+    /// with `save_with_project`, never by just looking through a camera.
+    ///
+    /// Deliberately part of the project rather than session state: a scene
+    /// authored for a fixed in-game camera (a stage set, a fixed-angle game) is
+    /// meaningless viewed from the default free camera, which starts far enough
+    /// out that the set reads as a speck. Storing it means opening the project
+    /// puts you where the game will be, so what you tune is what ships.
     ///
     /// `None` keeps the free camera, which is right for scenes with no
     /// authored viewpoint. `#[serde(default)]` so older projects round-trip.

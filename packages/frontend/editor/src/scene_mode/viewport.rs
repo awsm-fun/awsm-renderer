@@ -234,8 +234,9 @@ fn projection_toggle() -> Dom {
 /// Bottom-right camera-source dropdown: pick the **Built-in** free editor camera
 /// (orbit/pan/zoom) or one of the scene's `Camera` nodes. Choosing a scene camera
 /// locks the view to that camera's transform + config (input is suppressed in
-/// `canvas.rs`). Rebuilds when the scene tree (cameras added/removed) or the
-/// active selection changes.
+/// `canvas.rs`). The choice is saved: it is the camera the project opens with
+/// and the exported bundle names. Rebuilds when the scene tree (cameras
+/// added/removed) or the active selection changes.
 fn camera_dropdown() -> Dom {
     let ctrl = controller();
     html!("div", {
@@ -276,7 +277,7 @@ fn camera_drop_button(active: Option<NodeId>) -> Dom {
             .on_click({
                 let close = close.clone();
                 move || {
-                    controller().active_camera.set_neq(None);
+                    controller().choose_camera(None);
                     (close.borrow_mut())();
                 }
             })
@@ -289,7 +290,7 @@ fn camera_drop_button(active: Option<NodeId>) -> Dom {
                     .on_click({
                         let close = close.clone();
                         move || {
-                            controller().active_camera.set_neq(Some(id));
+                            controller().choose_camera(Some(id));
                             (close.borrow_mut())();
                         }
                     })

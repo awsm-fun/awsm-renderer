@@ -1819,6 +1819,12 @@ pub struct ActiveCameraParams {
     /// return to the built-in free camera.
     #[serde(default)]
     pub camera: Option<String>,
+    /// Also make it the project's start camera, which is saved and exported:
+    /// the project opens with it, and a player that follows the bundle's
+    /// `active_camera` starts with it. With `camera` omitted, the project gets
+    /// no start camera. Default false: only the view changes.
+    #[serde(default)]
+    pub save_with_project: bool,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -5362,7 +5368,7 @@ impl EditorMcp {
     }
 
     #[tool(
-        description = "Which camera the viewport renders through: pass a scene Camera node's UUID to lock the view to that node's transform + config (orbit/pan/zoom become inert), or omit `camera` to return to the built-in free camera. Errors if the node isn't a Camera. Transient view state — the camera NODE is what a project persists, so this makes an authored framing reproducible: load project, set_active_camera, screenshot_scene."
+        description = "Which camera the viewport renders through: pass a scene Camera node's UUID to lock the view to that node's transform + config (orbit/pan/zoom become inert), or omit `camera` to return to the built-in free camera. Errors if the node isn't a Camera. Transient view state: saving and exporting keep the project's own start camera, so switching cameras for a screenshot does not change what ships. To choose the start camera (what the project opens with, and the bundle's `active_camera`), pass `save_with_project: true`."
     )]
     async fn set_active_camera(
         &self,
@@ -5372,8 +5378,11 @@ impl EditorMcp {
             Some(id) => Some(parse_node(id)?),
             None => None,
         };
-        self.dispatch(EditorCommand::SetActiveCamera { camera })
-            .await
+        self.dispatch(EditorCommand::SetActiveCamera {
+            camera,
+            save_with_project: p.save_with_project,
+        })
+        .await
     }
 
     #[tool(

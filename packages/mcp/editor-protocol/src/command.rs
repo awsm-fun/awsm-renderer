@@ -965,11 +965,17 @@ pub enum EditorCommand {
     /// Which camera the viewport renders through: `None` = the built-in free
     /// camera (orbit/pan/zoom), `Some(node)` = a scene `Camera` node — the view
     /// locks to that node's transform + config and orbit/pan/zoom are inert.
-    /// Errors if the node isn't a `Camera`. **Transient** (view state; not
-    /// persisted — the camera NODE is what a project saves).
+    /// Errors if the node isn't a `Camera`. **Transient** (view state): saving
+    /// and exporting keep the project's own start camera, whatever the viewport
+    /// is showing.
     SetActiveCamera {
         #[serde(default)]
         camera: Option<NodeId>,
+        /// Also make `camera` the project's start camera (`None` = no start
+        /// camera): the one the project opens with and an exported bundle names
+        /// as its `active_camera`. Marks the project unsaved; not undoable.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        save_with_project: bool,
     },
 
     /// Restore a node + all its descendants to their scene-stored base

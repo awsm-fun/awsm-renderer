@@ -143,6 +143,7 @@ mod tests {
     #[test]
     fn omitted_optional_fields_and_explicit_nulls_pass() {
         check_cmd(json!({ "cmd": "set_active_camera", "camera": null })).unwrap();
+        check_cmd(json!({ "cmd": "set_active_camera", "save_with_project": true })).unwrap();
         check_cmd(json!({ "cmd": "load_player_bundle" })).unwrap();
         check_cmd(json!({ "cmd": "load_player_bundle", "camera": "cam_title" })).unwrap();
     }

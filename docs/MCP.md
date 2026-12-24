@@ -343,6 +343,10 @@ heightmaps (`displace_from_texture { node, url, strength }`). See the
   `set_camera_clip { manual?, near?, far? }` (pin or restore AUTO clip planes).
   Depth is **reverse-Z by default** (near=1, far=0 — huge far/near ratios don't
   z-fight; `?noreversez` on the editor URL rolls back to forward-Z).
+- `set_active_camera { camera?, save_with_project? }` — look through a scene
+  Camera node, or the free camera when omitted. View only: a save or export
+  keeps the project's start camera. `save_with_project: true` also makes it the
+  start camera (what the project opens with, and the bundle's `active_camera`).
 - `set_view_options { grid?, gizmos?, light_gizmos?, skeleton_viz?, msaa?, smaa?, … }`
   / `get_view_options` — viewport toggles (turn grid/gizmos off for clean
   verification screenshots). `set_post_process { … }` / `get_post_process` —

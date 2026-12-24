@@ -34,7 +34,7 @@ fn src_dir() -> PathBuf {
 /// command.
 const ALLOW: &[(&str, &str)] = &[
     // Which scene camera the viewport looks through — a view preference, not
-    // scene state.
+    // scene state (the saved choice is `start_camera`, set in the controller).
     ("active_camera", "scene_mode/viewport.rs"),
     // Settings drawer open/closed — pure UI chrome.
     ("settings_open", "app.rs"),
