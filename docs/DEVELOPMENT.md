@@ -96,7 +96,7 @@ See the README's "Library crates" section for the full breakdown + dependency gr
 
 The editor can be driven by an MCP-capable agent (Claude Code, Codex, …) over a
 WebTransport link. Start both sides with `task mcp-dev`, open
-`http://localhost:9085/?mcp=http://127.0.0.1:9086`, and point your agent at the
+`http://localhost:9085/?mcp=http://127.0.0.1:9186`, and point your agent at the
 `.mcp.json` in the repo root. Full details, the tool catalog, and the wire
 protocol are in [docs/MCP.md](MCP.md). The renderer README's
 "Driving the editor from an AI agent" section has the quick start.

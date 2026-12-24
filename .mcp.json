@@ -2,7 +2,7 @@
   "mcpServers": {
     "awsm-scene": {
       "type": "http",
-      "url": "http://127.0.0.1:9086/mcp"
+      "url": "http://127.0.0.1:9186/mcp"
     }
   }
 }

@@ -553,8 +553,7 @@ fn mcp_section() -> Dom {
         p("It's a streamable-HTTP MCP server, so every MCP client connects to the same \
            URL:"),
         code("http://127.0.0.1:9086/mcp"),
-        p("A ready-to-use .mcp.json sits in the repo root. Register the server the way \
-           your agent does — for example:"),
+        p("Register the server the way your agent does — for example:"),
         command("Claude Code", "claude mcp add --transport http awsm-renderer-scene http://127.0.0.1:9086/mcp"),
         command(".mcp.json (Claude Code / Cursor / others)", "{ \"mcpServers\": { \"awsm-renderer-scene\": { \"type\": \"http\", \"url\": \"http://127.0.0.1:9086/mcp\" } } }"),
         p("Then just ask: \u{201c}add a tessellated sphere with a brushed-metal material\u{201d}, or \
