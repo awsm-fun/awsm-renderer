@@ -298,10 +298,10 @@ impl Ord for GltfId {
     }
 }
 
-impl TryFrom<&str> for GltfId {
-    type Error = String;
+impl std::str::FromStr for GltfId {
+    type Err = String;
 
-    fn try_from(s: &str) -> Result<Self, Self::Error> {
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         let list: Vec<&GltfId> = GLTF_SETS.iter().flat_map(|x| x.1).collect();
 
         for id in list {
