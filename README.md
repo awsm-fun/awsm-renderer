@@ -207,14 +207,18 @@ From source (needs Rust): `cargo install --git https://github.com/awsm-fun/awsm-
    | Service | Address |
    | --- | --- |
    | Editor (Trunk) | `http://localhost:9085` |
-   | MCP server (HTTP + WebSocket) | `http://127.0.0.1:9086` (`/mcp`, `/editor`, `/png`) |
+   | MCP server (HTTP + WebSocket) | `http://127.0.0.1:9186` (`/mcp`, `/editor`, `/png`) |
+
+   This is a separate port from the installed server's 9086, so the two can run
+   side by side. If you use the installed server instead, put 9086 wherever the
+   steps below say 9186.
 
 2. Attach the editor to the server — click the **link icon** ("Connect to MCP
    server") in the editor's top bar, or load it with the `?mcp=` param to
    auto-connect:
 
    ```
-   http://localhost:9085/?mcp=http://127.0.0.1:9086
+   http://localhost:9085/?mcp=http://127.0.0.1:9186
    ```
 
    Connect/disconnect show a toast and the button reflects the live state; the
@@ -227,7 +231,7 @@ From source (needs Rust): `cargo install --git https://github.com/awsm-fun/awsm-
    ```json
    {
      "mcpServers": {
-       "awsm-renderer-scene": { "type": "http", "url": "http://127.0.0.1:9086/mcp" }
+       "awsm-scene": { "type": "http", "url": "http://127.0.0.1:9186/mcp" }
      }
    }
    ```
@@ -235,7 +239,7 @@ From source (needs Rust): `cargo install --git https://github.com/awsm-fun/awsm-
    - **Claude Code / Claude Desktop**: a project-root `.mcp.json` is picked up
      automatically — just restart the agent in this directory.
    - **Codex / other MCP clients**: register a streamable-HTTP MCP server pointing
-     at `http://127.0.0.1:9086/mcp`.
+     at `http://127.0.0.1:9186/mcp`.
 
 ## What the agent can do
 
