@@ -80,6 +80,9 @@ precise-builds = true
 install-path = "CARGO_HOME"
 # Whether to install an updater program.
 install-updater = false
+# Our own job beside dist's: it adds the built scene editor to the release, which
+# dist can't build because it's a web page. See .github/workflows/editor-archive.yml.
+global-artifacts-jobs = ["./editor-archive"]
 
 # GitHub retired the `macos-14` image dist 0.32 picks for Apple Silicon (the
 # job was cancelled with "configuration 'macos-14-arm64-us-default' is not

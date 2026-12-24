@@ -1,0 +1,88 @@
+# Builds the scene editor and packs it for the GitHub release, so that anyone can
+# run the editor that belongs to a version without building it (docs/RELEASING.md).
+#
+# release.yml calls this for a version tag: `global-artifacts-jobs` in Cargo.toml.
+# Files in an artifact named `artifacts-*` end up in the release.
+name: Editor archive
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        description: What dist is about to release (it passes this to every job of ours)
+        required: true
+        type: string
+  # Try a change to how the editor is built before a release depends on it.
+  pull_request:
+    paths:
+      - .github/workflows/editor-archive.yml
+      - .cargo/config.toml
+      - Taskfile.yml
+      - taskfiles/config.yml
+      - taskfiles/frontend/editor.yml
+      - packages/frontend/editor/index.html
+      - packages/frontend/editor/Trunk.toml
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  NAME: awsm-renderer-scene-editor
+  TASK_VERSION: v3.55.0
+  TASK_SHA256: 82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03
+  TRUNK_VERSION: v0.22.3
+  TRUNK_SHA256: 755255661b7742c87dcf7f966d71c5b0b36cc45ab937305f3a5d297c46f5e797
+
+jobs:
+  build:
+    name: editor-archive
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install Task and Trunk
+        run: |
+          get() {
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/archive" "$1"
+            echo "$2  $RUNNER_TEMP/archive" | sha256sum --check --quiet
+            tar -xzf "$RUNNER_TEMP/archive" -C "$RUNNER_TEMP/bin" "$3"
+          }
+          mkdir "$RUNNER_TEMP/bin"
+          get "https://github.com/go-task/task/releases/download/$TASK_VERSION/task_linux_amd64.tar.gz" "$TASK_SHA256" task
+          get "https://github.com/trunk-rs/trunk/releases/download/$TRUNK_VERSION/trunk-x86_64-unknown-linux-gnu.tar.gz" "$TRUNK_SHA256" trunk
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # The same build as scene.awsm.fun. .cargo/config.toml names Homebrew's
+      # compiler for meshoptimizer, so Ubuntu's is named here.
+      - name: Build the editor
+        env:
+          CC_wasm32-unknown-unknown: clang-18
+          CXX_wasm32-unknown-unknown: clang++-18
+          AR_wasm32-unknown-unknown: llvm-ar-18
+        run: task editor:build
+
+      - name: Pack it
+        run: |
+          mkdir out
+          mv .build-artifacts/editor "$NAME"
+          test -s "$NAME/index.html"
+          cp -r LICENSES "$NAME/"
+          cp web/vendor/basis/LICENSE-* "$NAME/vendor/basis/"
+          tar -cJf "out/$NAME.tar.xz" "$NAME"
+          cd out
+          sha256sum "$NAME.tar.xz" | tee "$NAME.tar.xz.sha256"
+          ls -l
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: artifacts-editor-archive
+          path: out/
+          if-no-files-found: error
