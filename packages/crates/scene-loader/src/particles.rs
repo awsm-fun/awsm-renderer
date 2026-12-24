@@ -354,80 +354,12 @@ pub fn drive_emitter(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample_def() -> ParticleEmitterDef {
-        ParticleEmitterDef {
-            spawn_rate: 60.0,
-            burst_count: 3,
-            max_alive: 128,
-            one_shot: true,
-            space: EmitterSpaceDef::World,
-            shape: SpawnShapeDef::Cone {
-                angle_radians: 0.5,
-                direction: [0.0, 1.0, 0.0],
-            },
-            initial_speed: [1.0, 2.0],
-            lifetime: [0.4, 2.0],
-            size: [0.1, 0.3],
-            forces: vec![
-                ForceDef::Gravity {
-                    acceleration: [0.0, -9.8, 0.0],
-                },
-                ForceDef::LinearDrag {
-                    coefficient_x1000: 500,
-                },
-            ],
-            color_over_life: ColorOverLifeDef::Linear {
-                start: [1.0, 0.5, 0.2, 1.0],
-                end: [1.0, 0.0, 0.0, 0.0],
-            },
-            size_over_life: SizeOverLifeDef::Linear {
-                start: 1.0,
-                end: 0.2,
-            },
-            texture: None,
-            blend: false,
-        }
-    }
-
-    #[test]
-    fn def_to_emitter_maps_every_field() {
-        let def = sample_def();
-        let e = def_to_emitter(&def);
-        assert_eq!(e.spawn_rate, 60.0);
-        assert_eq!(e.burst_count, 3);
-        assert_eq!(e.max_alive, 128);
-        assert!(e.one_shot);
-        assert!(matches!(e.space, EmitterSpace::World));
-        assert!(matches!(e.shape, SpawnShape::Cone { .. }));
-        assert_eq!(e.initial_speed, (1.0, 2.0));
-        assert_eq!(e.lifetime, (0.4, 2.0));
-        assert_eq!(e.size, (0.1, 0.3));
-        assert_eq!(e.forces.len(), 2);
-        // x1000 drag coefficient is decoded to a float fraction.
-        assert!(matches!(
-            e.forces[1],
-            Force::LinearDrag { coefficient } if (coefficient - 0.5).abs() < 1.0e-6
-        ));
-    }
-
-    #[test]
-    fn def_to_emitter_drives_a_live_simulation() {
-        // The handle's emitter spec actually ages a simulation — proving the
-        // "loader sets up, game ticks" contract is wired end-to-end (no GPU).
-        let def = sample_def();
-        let emitter = def_to_emitter(&def);
-        let mut sim = Simulator::new(0xED1700);
-        sim.tick(0.01, &emitter, Vec3::ZERO);
-        assert_eq!(sim.packed.len(), def.burst_count as usize);
-        // Age past the max lifetime → all one-shot particles culled.
-        sim.tick(5.0, &emitter, Vec3::ZERO);
-        assert!(sim.packed.is_empty());
-        assert!(sim.is_done());
-    }
+struct DrivenEmitter {
+    handle: EmitterHandle,
+    emitter: Emitter,
+    sim: Simulator,
+    /// Hidden on the previous tick — a hidden→shown edge restarts the sim.
+    was_hidden: bool,
 }
 
 /// Runs every particle emitter of a loaded scene: one [`Simulator`] per
@@ -450,14 +382,6 @@ mod tests {
 ///
 /// A game that wants to fire bursts on events, or pause individual emitters,
 /// keeps its own [`Simulator`]s and calls [`drive_emitter`] directly instead.
-struct DrivenEmitter {
-    handle: EmitterHandle,
-    emitter: Emitter,
-    sim: Simulator,
-    /// Hidden on the previous tick — a hidden→shown edge restarts the sim.
-    was_hidden: bool,
-}
-
 #[derive(Default)]
 pub struct ParticleDriver {
     emitters: Vec<DrivenEmitter>,
@@ -536,5 +460,81 @@ impl ParticleDriver {
                 tracing::warn!("particles: drive_emitter failed: {err}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_def() -> ParticleEmitterDef {
+        ParticleEmitterDef {
+            spawn_rate: 60.0,
+            burst_count: 3,
+            max_alive: 128,
+            one_shot: true,
+            space: EmitterSpaceDef::World,
+            shape: SpawnShapeDef::Cone {
+                angle_radians: 0.5,
+                direction: [0.0, 1.0, 0.0],
+            },
+            initial_speed: [1.0, 2.0],
+            lifetime: [0.4, 2.0],
+            size: [0.1, 0.3],
+            forces: vec![
+                ForceDef::Gravity {
+                    acceleration: [0.0, -9.8, 0.0],
+                },
+                ForceDef::LinearDrag {
+                    coefficient_x1000: 500,
+                },
+            ],
+            color_over_life: ColorOverLifeDef::Linear {
+                start: [1.0, 0.5, 0.2, 1.0],
+                end: [1.0, 0.0, 0.0, 0.0],
+            },
+            size_over_life: SizeOverLifeDef::Linear {
+                start: 1.0,
+                end: 0.2,
+            },
+            texture: None,
+            blend: false,
+        }
+    }
+
+    #[test]
+    fn def_to_emitter_maps_every_field() {
+        let def = sample_def();
+        let e = def_to_emitter(&def);
+        assert_eq!(e.spawn_rate, 60.0);
+        assert_eq!(e.burst_count, 3);
+        assert_eq!(e.max_alive, 128);
+        assert!(e.one_shot);
+        assert!(matches!(e.space, EmitterSpace::World));
+        assert!(matches!(e.shape, SpawnShape::Cone { .. }));
+        assert_eq!(e.initial_speed, (1.0, 2.0));
+        assert_eq!(e.lifetime, (0.4, 2.0));
+        assert_eq!(e.size, (0.1, 0.3));
+        assert_eq!(e.forces.len(), 2);
+        // x1000 drag coefficient is decoded to a float fraction.
+        assert!(matches!(
+            e.forces[1],
+            Force::LinearDrag { coefficient } if (coefficient - 0.5).abs() < 1.0e-6
+        ));
+    }
+
+    #[test]
+    fn def_to_emitter_drives_a_live_simulation() {
+        // The handle's emitter spec actually ages a simulation — proving the
+        // "loader sets up, game ticks" contract is wired end-to-end (no GPU).
+        let def = sample_def();
+        let emitter = def_to_emitter(&def);
+        let mut sim = Simulator::new(0xED1700);
+        sim.tick(0.01, &emitter, Vec3::ZERO);
+        assert_eq!(sim.packed.len(), def.burst_count as usize);
+        // Age past the max lifetime → all one-shot particles culled.
+        sim.tick(5.0, &emitter, Vec3::ZERO);
+        assert!(sim.packed.is_empty());
+        assert!(sim.is_done());
     }
 }
