@@ -106,7 +106,13 @@ A published GitHub Release at `…/releases/tag/v<version>` with:
 - per-platform archives: macOS arm64 + x86_64, Linux x86_64, Windows x86_64-msvc
   (`.tar.xz` / `.zip`) plus `.sha256` checksums,
 - `awsm-renderer-scene-mcp-installer.sh` (the `curl … | sh` installer) and
-  `awsm-renderer-scene-mcp-installer.ps1` (PowerShell).
+  `awsm-renderer-scene-mcp-installer.ps1` (PowerShell),
+- `awsm-renderer-scene-editor.tar.xz` plus `.sha256`: the built scene editor, the
+  same build as scene.awsm.fun but of exactly this version. It's for running an
+  editor that matches a project's renderer, for example on a machine that can't
+  reach the hosted one. Unpack it, serve the folder at the root of any static web
+  server on `localhost`, and open it with `?mcp=http://127.0.0.1:<port>` to attach
+  it to an MCP server.
 
 The README's install commands all point at `releases/latest/download/…`, so they
 keep working across versions with no edits.
@@ -120,6 +126,11 @@ keep working across versions with no edits.
   `[package.metadata.dist] dist = true` (both are `publish = false`, which dist
   otherwise treats as "don't ship"): `awsm-renderer-scene-mcp` (the server) and
   `awsm-renderer-lod-bake-cli` (the LOD/nanite pre-bake CLI).
+
+- **`global-artifacts-jobs`** adds a job of our own to the release:
+  [`editor-archive.yml`](../.github/workflows/editor-archive.yml) builds and packs
+  the scene editor. If it fails, there is no GitHub Release until you re-run the
+  failed job. A pull request that changes how the editor is built runs it too.
 
 After editing that config, regenerate the CI workflow so it stays in sync:
 

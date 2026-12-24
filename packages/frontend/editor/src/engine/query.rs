@@ -31,9 +31,16 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
 }
 
+/// How long a capture waits for its frame. Without a GPU (a software driver on a
+/// cloud machine) one frame takes a second or more, and a capture several, so
+/// this is far above what a GPU needs. It stays below the MCP server's
+/// `REQUEST_TIMEOUT` (120 s), so that the caller gets this error and not that
+/// one. (For a hidden tab the server gives up sooner, with its own message.)
+const CAPTURE_TIMEOUT_MS: f64 = 60_000.0;
+
 /// Capture the current scene viewport as display-space RGBA8 `(rgba, w, h)`.
 /// Registers a request the render loop fulfills on its next frame (`poll` below);
-/// times out if no frame presents.
+/// times out if no frame presents (see [`CAPTURE_TIMEOUT_MS`]).
 pub async fn capture_scene_rgba() -> CapturedFrame {
     let slot: Mutable<Option<CapturedFrame>> = Mutable::new(None);
     CAPTURE_REQUESTS.with(|q| q.borrow_mut().push(slot.clone()));
@@ -48,10 +55,16 @@ pub async fn capture_scene_rgba() -> CapturedFrame {
     // Poll on a frame cadence; the render loop drives `poll_scene_capture`.
     // (Hidden tabs clamp timers to ≥1s — acceptable latency; the GPU readback
     // itself progresses via mapAsync independent of rAF.)
-    for _ in 0..120 {
+    // The limit is wall-clock time, because a poll takes as long as the frame
+    // that holds up the main thread.
+    let start = js_sys::Date::now();
+    loop {
         gloo_timers::future::TimeoutFuture::new(16).await;
         if let Some(result) = slot.get_cloned() {
             return result;
+        }
+        if js_sys::Date::now() - start >= CAPTURE_TIMEOUT_MS {
+            return Err("scene capture timed out (no frame presented)".to_string());
         }
         // Still hidden and unfulfilled (e.g. the renderer lock was contended on
         // the first try): try another on-demand frame.
@@ -59,7 +72,6 @@ pub async fn capture_scene_rgba() -> CapturedFrame {
             crate::engine::render_loop::render_once_for_capture();
         }
     }
-    Err("scene capture timed out (no frame presented)".to_string())
 }
 
 /// Whether the document is hidden (backgrounded tab / display off) — the state
