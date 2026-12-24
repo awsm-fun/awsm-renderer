@@ -213,6 +213,7 @@ dependencies = [
  "awsm-renderer-tangents",
  "futures",
  "glam 0.32.1",
+ "half",
  "indexmap",
  "naga",
  "ordered-float",

@@ -30,6 +30,7 @@
 mod checks;
 mod gpu_buffers;
 mod harness;
+mod normals;
 mod report;
 mod vertex_attributes;
 

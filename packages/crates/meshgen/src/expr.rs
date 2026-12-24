@@ -123,7 +123,8 @@ fn eval_ast(ast: &Ast, vars: &Vars) -> Option<f32> {
                         1.0
                     }
                 }
-                ("clamp", 3) => a[0].clamp(a[1], a[2]),
+                // Not f32::clamp: it panics when the bounds are swapped.
+                ("clamp", 3) => a[0].max(a[1]).min(a[2]),
                 ("noise", 2) => noise2(a[0], a[1]),
                 ("noise", 3) => noise3(a[0], a[1], a[2]),
                 _ => return None, // unknown function or wrong arity
@@ -344,6 +345,8 @@ mod tests {
         assert_eq!(eval("max(3, 5)", &v), Some(5.0));
         assert_eq!(eval("pow(2, 10)", &v), Some(1024.0));
         assert_eq!(eval("clamp(9, 0, 5)", &v), Some(5.0));
+        // Swapped bounds must not panic.
+        assert_eq!(eval("clamp(9, 5, 0)", &v), Some(0.0));
         assert_eq!(eval("mod(7, 3)", &v), Some(1.0));
         assert_eq!(eval("step(0.5, 0.7)", &v), Some(1.0));
         // Wrong arity / unknown fn fails to evaluate (loud reject upstream).

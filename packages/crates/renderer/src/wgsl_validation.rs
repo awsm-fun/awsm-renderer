@@ -4489,3 +4489,120 @@ fn taa_working_space_curves_invert() {
         worst.2
     );
 }
+
+/// Ports of the G-buffer's normal / tangent encoding in `shared_wgsl/math.wgsl`,
+/// with the target's half-float rounding: every direction comes back, the ones
+/// along an axis and close to -Z included. The `normals-survive-the-gbuffer`
+/// player test runs the shader itself.
+#[test]
+fn normals_and_tangents_survive_the_gbuffer() {
+    use glam::{Vec2, Vec3, Vec3Swizzles};
+    use std::f32::consts::{PI, TAU};
+
+    fn half(x: f32) -> f32 {
+        let x = half::f16::from_f32(x).to_f32();
+        if x < half::f16::MIN_POSITIVE.to_f32() {
+            0.0
+        } else {
+            x
+        }
+    }
+    fn sign_not_zero(v: Vec2) -> Vec2 {
+        Vec2::select(v.cmpge(Vec2::ZERO), Vec2::ONE, Vec2::NEG_ONE)
+    }
+    fn encode(n: Vec3) -> Vec2 {
+        let n = n / (n.x.abs() + n.y.abs() + n.z.abs());
+        let xy = if n.z < 0.0 {
+            (Vec2::ONE - n.yx().abs()) * sign_not_zero(n.xy())
+        } else {
+            n.xy()
+        };
+        xy * 0.5 + Vec2::splat(0.5)
+    }
+    fn decode(e: Vec2) -> Vec3 {
+        let f = e * 2.0 - Vec2::ONE;
+        let z = 1.0 - f.x.abs() - f.y.abs();
+        let t = (-z).clamp(0.0, 1.0);
+        (f - sign_not_zero(f) * t).extend(z).normalize()
+    }
+    fn canonical_tb(n: Vec3) -> (Vec3, Vec3) {
+        let d = n.xy().dot(n.xy());
+        if n.z < 0.0 && d < 1e-20 {
+            return (Vec3::NEG_Y, Vec3::NEG_X);
+        }
+        let a = if n.z < 0.0 {
+            (1.0 - n.z) / d
+        } else {
+            1.0 / (1.0 + n.z)
+        };
+        let bb = -n.x * n.y * a;
+        (
+            Vec3::new(1.0 - n.x * n.x * a, bb, -n.x),
+            Vec3::new(bb, 1.0 - n.y * n.y * a, -n.y),
+        )
+    }
+    // Normal and tangent, packed, stored and unpacked.
+    fn round_trip(normal: Vec3, tangent: Vec3) -> (Vec3, Vec3) {
+        let e = encode(normal);
+        let stored = Vec2::new(half(e.x), half(e.y));
+        let (t, b) = canonical_tb(decode(stored));
+        let angle = half((tangent.dot(b).atan2(tangent.dot(t)) + PI) / TAU);
+
+        let n = decode(stored);
+        let (t, b) = canonical_tb(n);
+        let theta = angle * TAU - PI;
+        (n, (theta.cos() * t + theta.sin() * b).normalize())
+    }
+
+    let mut directions = vec![
+        // A half turn about Y in f32: x is almost, not exactly, 0.
+        Vec3::new(8.7e-8, 0.0, -1.0),
+        Vec3::new(-0.0, -0.0, -1.0),
+    ];
+    // Axes, and the planes between them.
+    for x in [-1.0, -0.6, 0.0, 0.6, 1.0] {
+        for y in [-1.0, -0.6, 0.0, 0.6, 1.0] {
+            for z in [-1.0, -0.8, 0.0, 0.8, 1.0] {
+                directions.push(Vec3::new(x, y, z));
+            }
+        }
+    }
+    // Rings around -Z and +Z, from a thousandth of a degree out.
+    for degrees in [
+        0.001f32, 0.01, 0.02, 0.03, 0.05, 0.1, 0.3, 1.0, 5.0, 30.0, 60.0, 89.0, 150.0, 179.99,
+    ] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        for i in 0..360 {
+            let (y, x) = (i as f32).to_radians().sin_cos();
+            directions.push(Vec3::new(sin * x, sin * y, -cos));
+        }
+    }
+
+    for normal in directions {
+        let Some(normal) = normal.try_normalize() else {
+            continue;
+        };
+        for seed in [Vec3::new(0.3, 0.5, 0.2), Vec3::new(-0.7, 0.1, 0.4)] {
+            let tangent = normal.cross(seed).normalize();
+            let (n, t) = round_trip(normal, tangent);
+            // 0.004 is about a quarter of a degree.
+            assert!(n.distance(normal) < 0.004, "{normal} came back as {n}");
+            assert!(
+                t.distance(tangent) < 0.004,
+                "tangent {tangent} of normal {normal} came back as {t}"
+            );
+        }
+    }
+
+    // The port must not hide the shader going back to sign().
+    let math = include_str!("render_passes/shared/shared_wgsl/math.wgsl");
+    let encode_wgsl = math
+        .split("fn encode_octahedral(")
+        .nth(1)
+        .and_then(|s| s.split("\n}").next())
+        .expect("encode_octahedral");
+    assert!(
+        encode_wgsl.contains("select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0))"),
+        "encode_octahedral must fold with a sign that is never 0"
+    );
+}
