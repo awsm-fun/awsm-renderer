@@ -80,12 +80,13 @@ sync, and undo/redo/coalescing all work as in the UI.
    session, run another server on another port and point another editor at it.
 
 3. Point your agent at the MCP server. A ready-to-use
-   [`.mcp.json`](../.mcp.json) lives in the repo root:
+   [`.mcp.json`](../.mcp.json) lives in the repo root, set to `task mcp-dev`'s
+   port (for the installed binary, use 9086 instead):
 
    ```json
    {
      "mcpServers": {
-       "awsm-renderer-scene": { "type": "http", "url": "http://127.0.0.1:9086/mcp" }
+       "awsm-scene": { "type": "http", "url": "http://127.0.0.1:9186/mcp" }
      }
    }
    ```
@@ -93,7 +94,7 @@ sync, and undo/redo/coalescing all work as in the UI.
    - **Claude Code / Claude Desktop** — a project-root `.mcp.json` is picked up
      automatically; just (re)start the agent in this directory.
    - **Codex / other MCP clients** — register a streamable-HTTP MCP server at
-     `http://127.0.0.1:9086/mcp`.
+     `http://127.0.0.1:9186/mcp`.
 
 ---
 
@@ -536,7 +537,7 @@ returns the handle; fetch the bytes at `/png/<id>`). Handy for `curl`-driving th
 pipeline without an MCP client. Example:
 
 ```bash
-curl -s -X POST http://127.0.0.1:9086/debug -H 'content-type: application/json' \
+curl -s -X POST http://127.0.0.1:9186/debug -H 'content-type: application/json' \
   -d '{"Dispatch":{"cmd":"insert","spec":{"primitive":{"box":{"dims":[1,1,1]}}},"parent":null}}'
 ```
 
