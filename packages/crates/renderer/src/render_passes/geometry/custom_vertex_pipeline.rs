@@ -54,8 +54,8 @@ use crate::render_passes::geometry::masked_pipeline::{
     resolve_layout_key, resolve_velocity_layout_key,
 };
 use crate::render_passes::geometry::pipeline::{
-    GeometryCullKey, GeometryTargets, PREV_INSTANCE_VERTEX_SLOT, VERTEX_BUFFER_LAYOUT,
-    VERTEX_BUFFER_LAYOUT_INSTANCING, VERTEX_BUFFER_LAYOUT_PREV_INSTANCING,
+    GeometryCullKey, GeometryTargets, GEOMETRY_CULL_MODES, PREV_INSTANCE_VERTEX_SLOT,
+    VERTEX_BUFFER_LAYOUT, VERTEX_BUFFER_LAYOUT_INSTANCING, VERTEX_BUFFER_LAYOUT_PREV_INSTANCING,
 };
 use crate::render_passes::geometry::shader::cache_key::DynamicVertexShaderInfo;
 use crate::render_passes::geometry::shader::custom_vertex_cache_key::ShaderCacheKeyGeometryCustomVertex;
@@ -94,8 +94,6 @@ pub struct GeometryCustomVertexPipelines {
     /// vertex reads `vec2(0.0)`). Owned here so the draw path can bind it.
     uv0_zero_buffer: web_sys::GpuBuffer,
 }
-
-const CULL_MODES: &[CullMode] = &[CullMode::None, CullMode::Back, CullMode::Front];
 
 impl GeometryCustomVertexPipelines {
     /// Resolves the (masked) pipeline layout + allocates the shared zero uv0
@@ -159,7 +157,7 @@ impl GeometryCustomVertexPipelines {
         Ok(())
     }
 
-    /// Compiles one custom-vertex variant (shader + the 3 cull-mode pipelines at
+    /// Compiles one custom-vertex variant (shader + both cull-mode pipelines at
     /// the active MSAA) and folds the resolved keys into the pool. Self-contained
     /// — mirrors [`super::masked_pipeline::GeometryMaskedPipelines::ensure_variant`].
     pub async fn ensure_variant(
@@ -201,9 +199,9 @@ impl GeometryCustomVertexPipelines {
         let color_targets = targets.color_targets(ctx.render_texture_formats);
         let depth_format = ctx.render_texture_formats.depth;
 
-        let mut pipeline_cache_keys = Vec::with_capacity(CULL_MODES.len());
-        let mut slots = Vec::with_capacity(CULL_MODES.len());
-        for &cull_mode in CULL_MODES {
+        let mut pipeline_cache_keys = Vec::with_capacity(GEOMETRY_CULL_MODES.len());
+        let mut slots = Vec::with_capacity(GEOMETRY_CULL_MODES.len());
+        for cull_mode in GEOMETRY_CULL_MODES {
             pipeline_cache_keys.push(build_custom_vertex_cache_key(
                 shader_key,
                 layout_key,

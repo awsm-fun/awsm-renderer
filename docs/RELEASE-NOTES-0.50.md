@@ -1,5 +1,27 @@
 # Release notes 0.50
 
+## 0.50.1
+
+A first visit compiles fewer pipelines, and more of them at the same time.
+Nothing is drawn differently.
+
+- **TAA no longer holds up the start** (#241). With TAA in the builder's
+  anti-aliasing, `build()` compiled its pipelines one after another before
+  anything else could start, and the resolve a second time with the scene's tone
+  mapping. The first `commit_load` now compiles them with the rest. The same
+  goes for SMAA, bloom and SSR when the builder turns them on. As a result, a
+  device that rejects one of these pipelines reports it from `commit_load`,
+  which turns the effect off or falls back to MSAA, instead of failing `build()`.
+- **Pipelines that nothing draws with are left out** (#242): the geometry pass's
+  `CullMode::Front` variants, a third of its pipelines, and the shadow variants
+  of blended materials with a vertex hook. Their geometry variants are compiled
+  only when there is a HUD mesh, which is drawn in that pass too.
+
+`GeometryRenderPipelineKeysLevel2` lost its field `front_cull`. It was public, but
+nothing handed one out.
+
+## 0.50.0
+
 0.50 is a minor version because `RendererFeatures` has a new field (see
 Breaking). Nothing is drawn differently unless you ask for it, except
 transparent meshes that used to blend in the wrong order.

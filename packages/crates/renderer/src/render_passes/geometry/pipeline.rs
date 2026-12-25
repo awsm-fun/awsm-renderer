@@ -192,6 +192,12 @@ impl GeometryTargets {
     }
 }
 
+/// The cull modes the geometry pass draws with, and so the only ones its pools
+/// compile: `collect_renderables` picks `None` for a double-sided mesh and
+/// `Back` for every other one. (`Front` is for the shadow casters, which have
+/// pools of their own.)
+pub(crate) const GEOMETRY_CULL_MODES: [CullMode; 2] = [CullMode::None, CullMode::Back];
+
 /// Pipeline layout and render pipelines for the geometry pass.
 pub struct GeometryPipelines {
     pub pipeline_layout_key_storage: PipelineLayoutKey,
@@ -234,7 +240,7 @@ pub struct GeometryLeafSlot {
 }
 
 /// Output of [`GeometryPipelines::build_descriptors`]: pipeline
-/// layout keys, the 18 render-pipeline cache keys (in input order),
+/// layout keys, the render-pipeline cache keys (in input order),
 /// and matching slot identifiers. Consumed by `RenderPasses::new`
 /// (which pools the cache keys with every other pass's into one
 /// `RenderPipelines::ensure_keys` call) and then handed back to
@@ -326,7 +332,7 @@ impl GeometryPipelines {
             .is_some()
     }
 
-    /// Forgets one MSAA branch and returns its nine pipeline keys (empty if
+    /// Forgets one MSAA branch and returns its six pipeline keys (empty if
     /// the branch was never built). For a branch the renderer is leaving
     /// before anything was drawn with it: the caller releases whichever of
     /// the keys were only reserved. A later flip back rebuilds the branch
@@ -346,15 +352,14 @@ impl GeometryPipelines {
             [
                 shape.no_cull.render_pipeline_key,
                 shape.back_cull.render_pipeline_key,
-                shape.front_cull.render_pipeline_key,
             ]
         })
         .collect()
     }
 
     /// Resolves the bind-group-derived pipeline layouts + builds the
-    /// **9 leaf render-pipeline cache keys for the requested MSAA
-    /// branch** (instancing × meta_storage × cull_mode = 9 leaves).
+    /// **6 leaf render-pipeline cache keys for the requested MSAA
+    /// branch** (instancing × meta_storage × cull_mode = 6 leaves).
     /// Requires that [`Self::shader_cache_keys`] has already been
     /// `Shaders::ensure_keys`'d.
     pub async fn build_descriptors(
@@ -402,10 +407,8 @@ impl GeometryPipelines {
         let color_targets = targets.color_targets(ctx.render_texture_formats);
         let depth_format = ctx.render_texture_formats.depth;
 
-        const CULL_MODES: &[CullMode] = &[CullMode::None, CullMode::Back, CullMode::Front];
-
-        let mut pipeline_cache_keys = Vec::with_capacity(9);
-        let mut slots = Vec::with_capacity(9);
+        let mut pipeline_cache_keys = Vec::with_capacity(6);
+        let mut slots = Vec::with_capacity(6);
 
         for &shape in &[
             GeometryPipelineShape::NoInstancingStorageMeta,
@@ -431,7 +434,7 @@ impl GeometryPipelines {
                 dynamic_vertex_shader: None,
             };
             let shader_key = ctx.shaders.get_key(ctx.gpu, shader_cache).await?;
-            for &cull_mode in CULL_MODES {
+            for cull_mode in GEOMETRY_CULL_MODES {
                 pipeline_cache_keys.push(build_geometry_cache_key(
                     shader_key,
                     layout_key,
@@ -586,7 +589,6 @@ impl GeometryPipelines {
         let level = match opts.cull_mode {
             CullMode::None => &level.no_cull,
             CullMode::Back => &level.back_cull,
-            CullMode::Front => &level.front_cull,
             _ => {
                 return Err(AwsmError::UnsupportedCullMode(opts.cull_mode));
             }
@@ -595,8 +597,8 @@ impl GeometryPipelines {
     }
 }
 
-/// Helper for `merge_resolved` / `from_resolved`: turns 9 leaf slots
-/// (shape × cull = 9 entries) into the nested Level1 struct.
+/// Helper for `merge_resolved` / `from_resolved`: turns 6 leaf slots
+/// (shape × cull = 6 entries) into the nested Level1 struct.
 fn build_level1(
     entries: &[(GeometryLeafSlot, RenderPipelineKey)],
 ) -> GeometryRenderPipelineKeysLevel1 {
@@ -617,9 +619,6 @@ fn build_level1(
             },
             back_cull: GeometryRenderPipelineKeysLevel3 {
                 render_pipeline_key: take(shape, GeometryCullKey::Back),
-            },
-            front_cull: GeometryRenderPipelineKeysLevel3 {
-                render_pipeline_key: take(shape, GeometryCullKey::Front),
             },
         }
     };
@@ -686,7 +685,6 @@ pub struct GeometryRenderPipelineKeysLevel1 {
 pub struct GeometryRenderPipelineKeysLevel2 {
     pub no_cull: GeometryRenderPipelineKeysLevel3,
     pub back_cull: GeometryRenderPipelineKeysLevel3,
-    pub front_cull: GeometryRenderPipelineKeysLevel3,
 }
 
 pub struct GeometryRenderPipelineKeysLevel3 {

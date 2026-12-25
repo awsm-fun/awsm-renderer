@@ -577,6 +577,16 @@ pub fn sanitize_wgsl_name(name: &str) -> String {
     out
 }
 
+/// The passes that need a material's vertex hook, see
+/// [`DynamicMaterials::vertex_hook_passes`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct VertexHookPasses {
+    /// The geometry pass.
+    pub geometry: bool,
+    /// The shadow passes and TAA's velocity overlay.
+    pub shadow_and_overlay: bool,
+}
+
 /// Renderer-side state for runtime-registered dynamic materials.
 ///
 /// Backed by a `HashMap<MaterialShaderId, MaterialRegistration>` holding
@@ -919,6 +929,32 @@ impl DynamicMaterials {
             .get(&shader_id)
             .and_then(|reg| reg.wgsl_vertex.as_deref())
             .is_some_and(|w| !w.trim().is_empty())
+    }
+
+    /// Which passes draw this material's vertex hook apart from the transparent
+    /// one, or `None` when it has no hook. `seen_hud` is
+    /// [`Meshes::has_seen_hud`](crate::meshes::Meshes::has_seen_hud).
+    ///
+    /// A blended material is drawn in the transparent pass and casts no shadow,
+    /// so its geometry and shadow variants would be compiled for nothing. The
+    /// exception is a HUD mesh: it goes through the geometry pass whatever its
+    /// material is, and needs the hook there or its depth is not displaced.
+    pub(crate) fn vertex_hook_passes(
+        &self,
+        shader_id: MaterialShaderId,
+        seen_hud: bool,
+    ) -> Option<VertexHookPasses> {
+        if !self.has_vertex_shader(shader_id) {
+            return None;
+        }
+        let blended = self
+            .registrations
+            .get(&shader_id)
+            .is_some_and(|reg| matches!(reg.alpha_mode, MaterialAlphaMode::Blend));
+        Some(VertexHookPasses {
+            geometry: !blended || seen_hud,
+            shadow_and_overlay: !blended,
+        })
     }
 
     /// Returns the [`DynamicVertexShaderInfo`] (the `MaterialData` struct decl +
@@ -2342,6 +2378,40 @@ mod tests {
             alpha_wgsl: None,
             wgsl_vertex: None,
             wgsl_helpers: None,
+        }
+    }
+
+    /// A blended material's vertex hook is compiled for the transparent pass
+    /// alone, unless a HUD mesh may draw it in the geometry pass.
+    #[test]
+    fn a_blended_vertex_hook_skips_the_passes_that_never_draw_it() {
+        let mut dm = DynamicMaterials::new();
+        let mut insert = |name: &str, alpha_mode, hook: Option<&str>| {
+            let mut r = reg(name, 1, 1);
+            r.alpha_mode = alpha_mode;
+            r.wgsl_vertex = hook.map(str::to_string);
+            dm.insert(r).unwrap()
+        };
+        let body = Some("return o;");
+        let opaque = insert("opaque", MaterialAlphaMode::Opaque, body);
+        let mask = insert("mask", MaterialAlphaMode::Mask { cutoff: 0.5 }, body);
+        let blend = insert("blend", MaterialAlphaMode::Blend, body);
+        let no_hook = insert("no_hook", MaterialAlphaMode::Opaque, None);
+
+        let passes = |geometry, shadow_and_overlay| {
+            Some(VertexHookPasses {
+                geometry,
+                shadow_and_overlay,
+            })
+        };
+        for seen_hud in [false, true] {
+            assert_eq!(dm.vertex_hook_passes(opaque, seen_hud), passes(true, true));
+            assert_eq!(dm.vertex_hook_passes(mask, seen_hud), passes(true, true));
+            assert_eq!(
+                dm.vertex_hook_passes(blend, seen_hud),
+                passes(seen_hud, false)
+            );
+            assert_eq!(dm.vertex_hook_passes(no_hook, seen_hud), None);
         }
     }
 

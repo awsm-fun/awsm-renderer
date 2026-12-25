@@ -2610,7 +2610,15 @@ impl AwsmRendererBuilder {
 
         let mut pipeline_layouts = PipelineLayouts::new();
         let mut bind_group_layouts = BindGroupLayouts::new();
+        // DEFERRED from the start, until the first `commit_load`: no scene is
+        // committed, so nothing can dispatch a pipeline. The passes that set
+        // themselves up during `build()` (TAA, SMAA, bloom, SSR) and whatever
+        // the app sets up before that commit (lights, post-processing, a scene
+        // load) reserve their pipelines, and the commit compiles them all in
+        // one batch, with the scene's settings (see
+        // `ComputePipelines::set_deferred`).
         let mut pipelines = Pipelines::new();
+        pipelines.set_deferred(true);
         let mut shaders = Shaders::new();
 
         let mut textures = Textures::new(&gpu)?;
@@ -3310,13 +3318,6 @@ impl AwsmRendererBuilder {
             loading_geometry_uploaded: 0,
             config_spec,
         };
-
-        // No scene is committed yet, so nothing can dispatch a pipeline: keep
-        // the caches DEFERRED until the first `commit_load`. Whatever the app
-        // sets up before that commit (lights, post-processing, a scene load)
-        // reserves its pipelines, and the commit compiles them all in one
-        // batch (see `ComputePipelines::set_deferred`).
-        _self.pipelines.set_deferred(true);
 
         // TAA from the start: the previous-frame buffers turn on (no-op
         // without TAA).

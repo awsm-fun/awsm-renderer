@@ -30,7 +30,7 @@ use crate::pipelines::render_pipeline::{RenderPipelineCacheKey, RenderPipelineKe
 use crate::render_passes::geometry::bind_group::GeometryBindGroups;
 use crate::render_passes::geometry::masked_bind_group::GeometryMaskedBindGroup;
 use crate::render_passes::geometry::pipeline::{
-    GeometryCullKey, GeometryTargets, VERTEX_BUFFER_LAYOUT,
+    GeometryCullKey, GeometryTargets, GEOMETRY_CULL_MODES, VERTEX_BUFFER_LAYOUT,
 };
 use crate::render_passes::geometry::shader::masked_cache_key::{
     DynamicAlphaShaderInfo, ShaderCacheKeyGeometryMasked,
@@ -66,8 +66,6 @@ pub struct GeometryMaskedPipelines {
     /// inserted — see [`crate::render_passes::masked_lazy`].
     epoch: u64,
 }
-
-const CULL_MODES: &[CullMode] = &[CullMode::None, CullMode::Back, CullMode::Front];
 
 impl GeometryMaskedPipelines {
     /// Resolves the masked pipeline layout (augmented group 0 + the plain
@@ -147,7 +145,7 @@ impl GeometryMaskedPipelines {
         Ok(())
     }
 
-    /// Compiles one masked variant (shader + the 3 cull-mode pipelines at the
+    /// Compiles one masked variant (shader + both cull-mode pipelines at the
     /// active MSAA) and folds the resolved keys into the pool. Self-contained:
     /// ensures the shader, then the render pipelines, then inserts — so the
     /// texture-finalize flow (built-in PBR) and the dynamic scheduler (custom)
@@ -223,7 +221,7 @@ impl GeometryMaskedPipelines {
             .collect()
     }
 
-    /// The pipelines of `variants` (three cull modes each, at the active
+    /// The pipelines of `variants` (two cull modes each, at the active
     /// MSAA) and the pool slot each one fills. `shader_keys` is the resolved
     /// [`Self::shader_cache_keys`], one per variant. Sync — no compile.
     pub(crate) fn pipeline_cache_keys(
@@ -246,10 +244,11 @@ impl GeometryMaskedPipelines {
         let color_targets = targets.color_targets(ctx.render_texture_formats);
         let depth_format = ctx.render_texture_formats.depth;
 
-        let mut pipeline_cache_keys = Vec::with_capacity(variants.len() * CULL_MODES.len());
-        let mut slots = Vec::with_capacity(variants.len() * CULL_MODES.len());
+        let mut pipeline_cache_keys =
+            Vec::with_capacity(variants.len() * GEOMETRY_CULL_MODES.len());
+        let mut slots = Vec::with_capacity(variants.len() * GEOMETRY_CULL_MODES.len());
         for (variant, shader_key) in variants.iter().zip(shader_keys) {
-            for &cull_mode in CULL_MODES {
+            for cull_mode in GEOMETRY_CULL_MODES {
                 pipeline_cache_keys.push(build_masked_cache_key(
                     *shader_key,
                     layout_key,

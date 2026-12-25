@@ -57,6 +57,12 @@ impl AwsmRenderer {
                 .map(|(id, _)| id)
                 .collect::<Vec<_>>()
                 .into_iter()
+                // Never a blended one: the overlay draws opaque meshes.
+                .filter(|id| {
+                    self.dynamic_materials
+                        .vertex_hook_passes(*id, false)
+                        .is_some_and(|passes| passes.shadow_and_overlay)
+                })
                 .filter_map(|id| {
                     self.dynamic_materials
                         .vertex_shader_info_for(id)
