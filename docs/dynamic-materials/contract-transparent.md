@@ -131,6 +131,9 @@ Same surface as opaque (see
 [contract-opaque.md § Helpers in scope](contract-opaque.md#helpers-in-scope))
 with these differences:
 
+- **Image-based lighting works the same way** (since 0.50.2): declare `ibl` and
+  call `sample_ibl`, `sample_ibl_diffuse` or `sample_ibl_specular`. The color you
+  return is premultiplied, so multiply the result by `alpha` too.
 - **Shadow sampling is available**, but receive-shadow gating is the
   caller's responsibility — call `apply_lighting(...)` from
   `shared_wgsl/lighting/apply_lighting.wgsl` only when the mesh's
