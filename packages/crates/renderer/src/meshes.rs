@@ -828,14 +828,17 @@ pub struct Meshes {
     mesh_geometry_pool_buffers: DynamicStorageBuffer<MeshResourceKey>,
     mesh_geometry_pool_gpu_buffer: web_sys::GpuBuffer,
     mesh_geometry_pool_dirty: bool,
+    mesh_geometry_pool_first_upload: bool,
     // visibility geometry index buffers (position, triangle-id, barycentric, etc.)
     visibility_geometry_index_buffers: DynamicStorageBuffer<MeshResourceKey>,
     visibility_geometry_index_gpu_buffer: web_sys::GpuBuffer,
     visibility_geometry_index_dirty: bool,
+    visibility_geometry_index_first_upload: bool,
     // transparency geometry data buffers (position, etc.)
     transparency_geometry_data_buffers: DynamicStorageBuffer<MeshResourceKey>,
     transparency_geometry_data_gpu_buffer: web_sys::GpuBuffer,
     transparency_geometry_data_dirty: bool,
+    transparency_geometry_data_first_upload: bool,
     mesh_geometry_pool_uploader: crate::buffer::mapped_uploader::MappedUploader,
     visibility_geometry_index_uploader: crate::buffer::mapped_uploader::MappedUploader,
     transparency_geometry_data_uploader: crate::buffer::mapped_uploader::MappedUploader,
@@ -925,6 +928,39 @@ pub struct Meshes {
     /// nothing.
     hud_revision: u64,
 }
+/// Uploads what is new without the staging ring, which takes three times the
+/// size of the buffer. For the first upload: a game that loads once never needs
+/// the ring. Returns whether there was anything to upload.
+fn write_directly(
+    gpu: &AwsmRendererWebGpu,
+    gpu_buffer: &web_sys::GpuBuffer,
+    buffers: &mut DynamicStorageBuffer<MeshResourceKey>,
+) -> Result<bool> {
+    let ranges = buffers.take_dirty_ranges();
+    let span = direct_span(&ranges, buffers.raw_slice().len());
+    buffers.recycle_dirty_ranges(ranges);
+    let Some((start, end)) = span else {
+        return Ok(false);
+    };
+    gpu.write_buffer(
+        gpu_buffer,
+        Some(start),
+        &buffers.raw_slice()[start..end],
+        None,
+        None,
+    )?;
+    Ok(true)
+}
+
+/// From the first to the last changed byte of `(offset, length)` ranges, with
+/// the ends moved to what WebGPU can copy.
+fn direct_span(ranges: &[(usize, usize)], len: usize) -> Option<(usize, usize)> {
+    let changed = ranges.iter().filter(|(_, size)| *size > 0);
+    let start = changed.clone().map(|(offset, _)| *offset).min()?;
+    let end = changed.map(|(offset, size)| offset + size).max()?;
+    Some((start & !3, end.next_multiple_of(4).min(len)))
+}
+
 impl Meshes {
     /// Creates mesh storage and GPU buffers.
     pub fn new(
@@ -970,6 +1006,7 @@ impl Meshes {
                 .into(),
             )?,
             mesh_geometry_pool_dirty: true,
+            mesh_geometry_pool_first_upload: true,
             // visibility index
             visibility_geometry_index_buffers: DynamicStorageBuffer::new(
                 indices_size,
@@ -984,6 +1021,7 @@ impl Meshes {
                 .into(),
             )?,
             visibility_geometry_index_dirty: true,
+            visibility_geometry_index_first_upload: true,
             // transparency geometry
             transparency_geometry_data_buffers: DynamicStorageBuffer::new(
                 transparency_size,
@@ -993,11 +1031,15 @@ impl Meshes {
                 &BufferDescriptor::new(
                     Some("MeshTransparencyData"),
                     transparency_size,
-                    BufferUsage::new().with_copy_dst().with_vertex(),
+                    BufferUsage::new()
+                        .with_copy_dst()
+                        .with_vertex()
+                        .with_storage(),
                 )
                 .into(),
             )?,
             transparency_geometry_data_dirty: true,
+            transparency_geometry_data_first_upload: true,
             mesh_geometry_pool_uploader: crate::buffer::mapped_uploader::MappedUploader::new(
                 "MeshGeometryPool",
             ),
@@ -3099,6 +3141,13 @@ impl Meshes {
                         None,
                         None,
                     )?;
+                    self.mesh_geometry_pool_first_upload = false;
+                } else if self.mesh_geometry_pool_first_upload {
+                    self.mesh_geometry_pool_first_upload = !write_directly(
+                        gpu,
+                        &self.mesh_geometry_pool_gpu_buffer,
+                        &mut self.mesh_geometry_pool_buffers,
+                    )?;
                 } else {
                     let ranges = self.mesh_geometry_pool_buffers.take_dirty_ranges();
                     self.mesh_geometry_pool_uploader.write_dirty_ranges(
@@ -3137,6 +3186,13 @@ impl Meshes {
                         self.visibility_geometry_index_buffers.raw_slice(),
                         None,
                         None,
+                    )?;
+                    self.visibility_geometry_index_first_upload = false;
+                } else if self.visibility_geometry_index_first_upload {
+                    self.visibility_geometry_index_first_upload = !write_directly(
+                        gpu,
+                        &self.visibility_geometry_index_gpu_buffer,
+                        &mut self.visibility_geometry_index_buffers,
                     )?;
                 } else {
                     let ranges = self.visibility_geometry_index_buffers.take_dirty_ranges();
@@ -3181,6 +3237,13 @@ impl Meshes {
                         None,
                         None,
                     )?;
+                    self.transparency_geometry_data_first_upload = false;
+                } else if self.transparency_geometry_data_first_upload {
+                    self.transparency_geometry_data_first_upload = !write_directly(
+                        gpu,
+                        &self.transparency_geometry_data_gpu_buffer,
+                        &mut self.transparency_geometry_data_buffers,
+                    )?;
                 } else {
                     let ranges = self.transparency_geometry_data_buffers.take_dirty_ranges();
                     self.transparency_geometry_data_uploader
@@ -3218,4 +3281,17 @@ new_key_type! {
     pub struct MeshKey;
     /// Opaque key for shared mesh resources.
     pub struct MeshResourceKey;
+}
+
+#[cfg(test)]
+mod direct_upload_tests {
+    use super::direct_span;
+
+    #[test]
+    fn a_direct_upload_covers_every_change_and_is_aligned() {
+        assert_eq!(direct_span(&[], 1024), None);
+        assert_eq!(direct_span(&[(8, 0)], 1024), None);
+        assert_eq!(direct_span(&[(513, 6), (258, 3)], 1024), Some((256, 520)));
+        assert_eq!(direct_span(&[(0, 1024)], 1024), Some((0, 1024)));
+    }
 }

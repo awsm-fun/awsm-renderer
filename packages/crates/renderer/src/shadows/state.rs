@@ -969,15 +969,6 @@ impl Shadows {
     /// still materialise; pipeline-key `Option`s stay `None` and the
     /// dispatch sites warn-skip via
     /// `pipeline_scheduler::warn_pipeline_not_compiled`.
-    pub(crate) fn preallocate(&mut self, maps: crate::preallocation::PreallocatedShadowMaps) {
-        self.preallocated = ShadowMaps {
-            pcf_atlas: maps.spot,
-            evsm_atlas: maps.directional_evsm,
-            cube_pool: maps.point,
-            cascade_array: maps.directional,
-        };
-    }
-
     pub fn from_resolved(
         gpu: &AwsmRendererWebGpu,
         bind_group_layouts: &BindGroupLayouts,
@@ -1149,6 +1140,16 @@ impl Shadows {
             ),
             views_uploader: crate::buffer::mapped_uploader::MappedUploader::new("Shadow Views"),
         })
+    }
+
+    /// Makes these maps in the first frame, whether a light needs them or not.
+    pub(crate) fn preallocate(&mut self, maps: crate::preallocation::PreallocatedShadowMaps) {
+        self.preallocated = ShadowMaps {
+            pcf_atlas: maps.spot,
+            evsm_atlas: maps.directional_evsm,
+            cube_pool: maps.point,
+            cascade_array: maps.directional,
+        };
     }
 
     /// Mapped-ring upload telemetry for the shadow buffers (globals +

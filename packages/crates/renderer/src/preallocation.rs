@@ -21,12 +21,19 @@
 ///
 /// Sizes are rounded up to a power of two and limited to what the device
 /// supports. These are starting sizes: the buffers still grow when they have to.
-/// Each geometry buffer has a copy of its size in CPU memory as well.
+/// [`Meshes::geometry_pool_used_bytes`](crate::meshes::Meshes::geometry_pool_used_bytes)
+/// says how much of the largest one a loaded scene uses.
+///
+/// Each geometry buffer has a copy of its size in CPU memory as well. Geometry
+/// that is added after the first upload goes through staging buffers of three
+/// times the size, whether the buffer was preallocated or has grown. Debug
+/// builds stop at buffers over 512 MB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Preallocation {
-    /// Vertices of the meshes drawn through the visibility buffer. Default 1 MB.
+    /// The indices and attributes (UVs, colors) of every mesh, and the vertices of
+    /// those drawn through the visibility buffer. Default 1 MB.
     pub mesh_geometry_bytes: usize,
-    /// Their indices. Default 256 KB.
+    /// The indices of the meshes drawn through the visibility buffer. Default 256 KB.
     pub mesh_index_bytes: usize,
     /// Vertices of the meshes drawn in the transparent pass, which on the forward
     /// path are all of them. Default 1 MB.
@@ -62,10 +69,11 @@ pub struct PreallocatedShadowMaps {
 }
 
 /// The size a buffer starts with: `wanted` as a power of two, no larger than
-/// `limit`. Any other size would be replaced at the first write.
+/// `limit` or 1 GiB, the most the copy in 32-bit CPU memory can have. Any other size would be replaced at the first write.
 pub(crate) fn starting_size(wanted: usize, limit: usize) -> usize {
     const SMALLEST: usize = 256;
-    let largest = 1 << limit.max(SMALLEST).ilog2();
+    const LARGEST: usize = 1 << 30;
+    let largest = 1 << limit.clamp(SMALLEST, LARGEST).ilog2();
     wanted.clamp(SMALLEST, largest).next_power_of_two()
 }
 
@@ -80,6 +88,7 @@ mod tests {
         assert_eq!(starting_size(1 << 20, 1 << 20), 1 << 20);
         assert_eq!(starting_size(700_000, 1_000_000), 1 << 19);
         assert_eq!(starting_size(usize::MAX, (128 << 20) - 1), 64 << 20);
+        assert_eq!(starting_size(3 << 30, u32::MAX as usize), 1 << 30);
     }
 
     #[test]

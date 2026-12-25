@@ -53,7 +53,7 @@ transparent meshes that used to blend in the wrong order.
   `opaque_path: OpaquePath::Visibility`, or ends with `..Default::default()`.
 - `AwsmError` has the variant `ForwardUnsupported`: a `match` that lists every variant
   needs it.
-- Internals that happen to be public: `Materials::new`, `geometry_kind`, `TransparentMeshPipelineRequest`,
+- Internals that happen to be public: `Materials::new`, `Meshes::new`, `geometry_kind`, `TransparentMeshPipelineRequest`,
   `ShaderCacheKeyMaterialTransparent`, `drop_edge_shadow` and the setter for a single mesh's
   transparent pipeline take more. `ShaderCacheKeyRenderPass` and `ShaderTemplateRenderPass` have the variant
   `ForwardSky`, `RenderPasses` the field `forward_sky`.

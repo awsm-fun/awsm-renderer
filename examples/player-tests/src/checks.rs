@@ -4244,6 +4244,10 @@ async fn gpu_memory() -> Result<String> {
             {
                 return Err(anyhow!("preallocated: the geometry pool was replaced"));
             }
+            let pool = live(POOL)?;
+            if pool != (1, 64.0) {
+                return Err(anyhow!("preallocated: {pool:?} of geometry pool after the load"));
+            }
             let (_, cubes) = live("Shadow Cube Pool")?;
             let (_, cascades) = live("Shadow Cascade Array")?;
             if cubes < 1.0 || cascades > 1.0 {
