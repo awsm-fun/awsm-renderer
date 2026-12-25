@@ -71,6 +71,7 @@ use awsm_renderer_materials::{
 impl AwsmRenderer {
     /// Updates a material in place.
     pub fn update_material(&mut self, key: MaterialKey, f: impl FnMut(&mut Material)) {
+        let before = self.materials.forward_pipeline_traits(key);
         let temporal_changed = self.materials.update(
             key,
             &self.textures,
@@ -82,6 +83,19 @@ impl AwsmRenderer {
         // (e.g. added a normal map) → its variant bucket may differ. Flag
         // the reconcile pass to re-resolve on the next frame.
         self.materials.mark_variants_dirty();
+        // Forward path: the edit changed what its meshes' pipelines were made
+        // for. Never on a plain parameter edit.
+        if self.materials.forward_pipeline_traits(key) != before {
+            let users: Vec<_> = self
+                .meshes
+                .iter()
+                .filter(|(_, mesh)| mesh.material_key == key)
+                .map(|(mesh_key, _)| mesh_key)
+                .collect();
+            for mesh_key in users {
+                self.drop_forward_pipeline(mesh_key);
+            }
+        }
         // Its TAA temporal class changed (e.g. moved to a re-registered
         // custom material whose WGSL now reads the clock): the users' mesh
         // meta carries the flag. Rare; never on a plain parameter edit.
@@ -1006,6 +1020,23 @@ impl Materials {
     /// forward pass (always false on the visibility path).
     pub(crate) fn is_forward_opaque(&self, key: MaterialKey) -> bool {
         self.forward_opaque && !self.is_transparency_pass(key)
+    }
+
+    /// What a pipeline of the forward path is made for, as far as the material
+    /// decides it. `None` on the visibility path.
+    pub(crate) fn forward_pipeline_traits(
+        &self,
+        key: MaterialKey,
+    ) -> Option<(MaterialShaderId, u32, bool, bool)> {
+        if !self.forward_opaque {
+            return None;
+        }
+        Some((
+            self.canonical_shader_id(key),
+            self.transparent_variant(key).1,
+            self.is_transparency_pass(key),
+            self.transparent_writes_depth(key),
+        ))
     }
 
     /// True when a mesh with this material needs a pipeline of the forward

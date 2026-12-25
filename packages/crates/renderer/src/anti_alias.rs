@@ -308,7 +308,9 @@ impl AwsmRenderer {
             return Ok(());
         }
         aa.validate()?;
-        crate::renderer::check_forward_config(&self.features, &aa, &self.post_processing)?;
+        if aa.taa.is_some() && self.features.opaque_path.is_forward() {
+            return Err(crate::error::AwsmError::ForwardUnsupported("TAA"));
+        }
         if aa.taa.is_some() {
             // Supersampling (`set_render_scale` > 1) with TAA is not supported
             // in v1 (plan 04, "keep out of v1").

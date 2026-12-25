@@ -312,6 +312,7 @@ impl AwsmRenderer {
         if !self.build_complete {
             return Err(crate::error::AwsmError::NotReady);
         }
+        let pp = crate::renderer::forward_post_processing(&self.features, pp);
         // No-op fast path — caller asked for the state we're
         // already in. Saves a redundant batched ensure on UI
         // double-fire (common when sliders re-emit on every focus
@@ -319,7 +320,6 @@ impl AwsmRenderer {
         if self.post_processing == pp {
             return Ok(());
         }
-        crate::renderer::check_forward_config(&self.features, &self.anti_aliasing, &pp)?;
         // Only the pipeline-VARIANT fields force a shader recompile. Exposure and
         // the bloom params are LIVE uniforms written per-frame from config, so
         // tweaking them (the common tuning case) must NOT recompile — just swap

@@ -65,8 +65,9 @@ pub enum OpaquePath {
     ///
     /// Not available with it, because they read the visibility buffer or its
     /// companions: `gpu_culling`, `decals`, `coverage_lod`, `picking`,
-    /// `virtual_geometry`, TAA and SSR. Asking for one is an error
+    /// `virtual_geometry` and TAA. Asking for one is an error
     /// ([`AwsmError::ForwardUnsupported`](crate::error::AwsmError::ForwardUnsupported)).
+    /// SSR stays off, with a warning.
     /// Transmissive materials draw, but see the environment behind them, not
     /// the opaque meshes. The author contract of custom materials is
     /// the same, minus the inputs that name a triangle of the visibility

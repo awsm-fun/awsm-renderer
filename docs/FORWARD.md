@@ -45,15 +45,20 @@ UV set 0.
 
 These inputs name a triangle of the visibility buffer, so they don't exist here: `triangle_index`, `barycentric`,
 `triangle_indices`, `attribute_data_offset`, `vertex_attribute_stride`, `color_sets_index` and `uv_sets_index`. A material that uses
-one fails to compile. Read vertex data through `material_uv` and `material_vertex_color`, which work on both
+one fails to compile, and the load that brings it in fails with that error (on the visibility path only
+that material would be missing). Read vertex data through `material_uv` and `material_vertex_color`, which work on both
 paths.
 
 ## What it doesn't do
 
 | | |
 | --- | --- |
-| `gpu_culling`, `decals`, `coverage_lod`, `picking`, `virtual_geometry`, TAA, SSR | They need the visibility buffer, normals or motion vectors. Asking for one is an error: `AwsmError::ForwardUnsupported` |
+| `gpu_culling`, `decals`, `coverage_lod`, `picking`, `virtual_geometry`, TAA | They need the visibility buffer or motion vectors. Asking for one is an error: `AwsmError::ForwardUnsupported` |
+| SSR | Stays off, with a warning. The rest of the post-processing works |
+| Hooks before the world pass | They run, but there is no scene depth yet, and `begin_world_geometry_extension_pass` is an error |
+| Turning on `cast_shadows` after the load | No shadow, with a warning: the mesh needs geometry that is only made while loading |
 | Contact shadows, soft shadow masks | Shadow maps work, the screen-space parts don't |
+| Smooth cutout edges | Alpha is tested once per pixel, not per MSAA sample, so the edge of a cutout is harder. Geometry edges are as smooth as on the other path |
 | Transmission | Refracts the environment, not the opaque meshes behind it |
 | Custom materials with `AlphaMode::Mask` | Drawn without their cutout, with a warning. Built-in materials cut out as usual |
 
@@ -63,4 +68,5 @@ the visibility geometry.
 ## Keeping both the same
 
 A material feature has to look the same on both paths. `examples/bundle-player` draws any test scene
-on either: add `?opaque=forward`.
+on either: add `?opaque=forward`. `examples/player-tests` checks that changes to a running scene show
+(`?scenes=forward-live-changes`).

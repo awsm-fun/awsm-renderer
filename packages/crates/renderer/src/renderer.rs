@@ -2465,7 +2465,10 @@ impl AwsmRendererBuilder {
         if let Some(name) = features.unsupported_in_forward() {
             return Err(crate::error::AwsmError::ForwardUnsupported(name));
         }
-        check_forward_config(&features, &anti_aliasing, &post_processing)?;
+        if features.opaque_path.is_forward() && anti_aliasing.taa.is_some() {
+            return Err(crate::error::AwsmError::ForwardUnsupported("TAA"));
+        }
+        let post_processing = forward_post_processing(&features, post_processing);
 
         // The shadow-mask resolution selects the prep pass's pipelines (see
         // `PrepPassConfig::shadow_mask_half`), so a boot-time shadow config
@@ -4050,24 +4053,18 @@ impl AwsmRenderer {
     }
 }
 
-/// Rejects the anti-aliasing and post-processing modes that need motion vectors
-/// or normals, which [`OpaquePath::Forward`](crate::features::OpaquePath::Forward)
-/// does not produce.
-pub(crate) fn check_forward_config(
+/// The post-processing [`OpaquePath::Forward`](crate::features::OpaquePath::Forward)
+/// can run: SSR needs normals, so it is turned off, and the rest stays. (An
+/// error would cost a scene that asks for SSR its bloom and tone mapping too.)
+pub(crate) fn forward_post_processing(
     features: &RendererFeatures,
-    anti_aliasing: &AntiAliasing,
-    post_processing: &PostProcessing,
-) -> crate::error::Result<()> {
-    if !features.opaque_path.is_forward() {
-        return Ok(());
+    mut post_processing: PostProcessing,
+) -> PostProcessing {
+    if features.opaque_path.is_forward() && post_processing.ssr.enabled {
+        tracing::warn!("SSR is off: it needs the visibility path");
+        post_processing.ssr.enabled = false;
     }
-    if anti_aliasing.taa.is_some() {
-        return Err(crate::error::AwsmError::ForwardUnsupported("TAA"));
-    }
-    if post_processing.ssr.enabled {
-        return Err(crate::error::AwsmError::ForwardUnsupported("SSR"));
-    }
-    Ok(())
+    post_processing
 }
 
 /// Returns true if the device can host the Stage 3 / Priority 3

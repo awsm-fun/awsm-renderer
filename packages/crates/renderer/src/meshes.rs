@@ -290,6 +290,7 @@ impl AwsmRenderer {
         // actually flipped, bump the caster-set revision so cached per-view
         // shadow caster lists rebuild (same contract as a cast-flag flip in
         // `set_mesh_shadow_flags`).
+        self.drop_forward_pipeline(mesh_key);
         let blend_changed = self.materials.is_transparency_pass(old_material_key)
             != self.materials.is_transparency_pass(new_material_key);
         self.sync_spatial_for_mesh(mesh_key);
@@ -469,7 +470,8 @@ impl AwsmRenderer {
 
     /// Enables GPU instancing for an opaque mesh — sync because the
     /// transparent pipeline rebuild is unnecessary when the mesh doesn't
-    /// flow through the transparent pass. Use `enable_mesh_instancing` for
+    /// flow through the transparent pass (and on the forward path the
+    /// per-frame resolve does it). Use `enable_mesh_instancing` for
     /// meshes that may also render via the transparent pipeline.
     pub fn enable_mesh_instancing_opaque(
         &mut self,
@@ -487,8 +489,24 @@ impl AwsmRenderer {
             }
             mesh.instanced = true;
         }
+        self.drop_forward_pipeline(mesh_key);
         self.instances.transform_insert(transform_key, transforms)?;
         Ok(())
+    }
+
+    /// Forward path: forgets the mesh's pipeline because what it was made for
+    /// has changed (its material, or that it is instanced). The per-frame
+    /// resolve makes the right one; until then the mesh isn't drawn, which is
+    /// better than drawn with the wrong shader or vertex layout. On the
+    /// visibility path an opaque mesh has no pipeline of its own.
+    pub(crate) fn drop_forward_pipeline(&mut self, mesh_key: MeshKey) {
+        if self.features.opaque_path.is_forward() {
+            self.render_passes
+                .material_transparent
+                .pipelines
+                .remove_render_pipeline_key(mesh_key);
+            self.hud_resolve.forget(mesh_key);
+        }
     }
 
     /// Enables GPU instancing for a mesh with explicit instance transforms.

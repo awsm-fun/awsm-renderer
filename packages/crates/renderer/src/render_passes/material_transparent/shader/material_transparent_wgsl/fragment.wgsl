@@ -311,6 +311,12 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
             }
         }
         let fb_result = flipbook_finalize_color(fb, fb_sampled, frame_globals.time);
+        {% if forward_opaque %}
+        // A sprite that has played to its end.
+        if (fb.alpha_mode == ALPHA_MODE_MASK && fb_result.a <= 0.0) {
+            discard;
+        }
+        {% endif %}
         color = fb_result.rgb;
         // For mask materials past the cutoff, force alpha = 1 (we
         // already passed the discard above).
@@ -318,6 +324,21 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
     {% else if base == ShadingBase::Toon %}
         // Toon material path
         let toon_material = toon_get_material(material_offset);
+        {% if forward_opaque %}
+        // Cut out like the masked raster of the visibility path does.
+        if (toon_material.alpha_mode == ALPHA_MODE_MASK) {
+            var toon_alpha = toon_material.base_color_factor.a;
+            if (toon_material.base_color_tex_info.exists) {
+                toon_alpha *= texture_pool_sample(
+                    toon_material.base_color_tex_info,
+                    texture_uv(toon_material.base_color_tex_info, input),
+                ).a;
+            }
+            if (toon_alpha < toon_material.alpha_cutoff) {
+                discard;
+            }
+        }
+        {% endif %}
         let lights_info = get_lights_info();
         color = compute_toon_lit_color(
             toon_material,

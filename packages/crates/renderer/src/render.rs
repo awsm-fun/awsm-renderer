@@ -2676,6 +2676,8 @@ impl AwsmRenderer {
             .filter(|(mesh_key, mesh)| {
                 !mesh.hud
                     && self.materials.wants_forward_pipeline(mesh.material_key)
+                    // Added, and waiting for its commit to give it geometry.
+                    && self.meshes.resource_key(*mesh_key).is_ok()
                     && self
                         .render_passes
                         .material_transparent
@@ -2685,6 +2687,9 @@ impl AwsmRenderer {
             })
             .count();
         if !self.meshes.has_seen_hud() && unkeyed_world == 0 {
+            // Nothing is missing: the next mesh that is counts anew, even if it
+            // is again a single one.
+            self.hud_resolve.last_sig = None;
             return Ok(());
         }
 
@@ -2720,6 +2725,9 @@ impl AwsmRenderer {
                 .get_render_pipeline_key(mesh_key)
                 .is_none();
             if !mesh.hud && !unkeyed {
+                continue;
+            }
+            if self.meshes.resource_key(mesh_key).is_err() {
                 continue;
             }
             let buffer_info_key = self.meshes.buffer_info_key(mesh_key)?;
@@ -2888,7 +2896,10 @@ impl AwsmRenderer {
                 .pipelines
                 .install_per_mesh_keys(mesh_keys, std::iter::repeat_n(pipeline_key, count));
         }
-        self.hud_resolve.last_sig = Some(inflight.sig);
+        // Forward path: a mesh added while this batch compiled leaves the same
+        // count of missing pipelines behind, so look again.
+        self.hud_resolve.last_sig =
+            (!self.features.opaque_path.is_forward()).then_some(inflight.sig);
         Ok(())
     }
 }
@@ -2945,6 +2956,20 @@ struct HudResolveInflight {
 pub(crate) struct HudResolveState {
     last_sig: Option<HudResolveSig>,
     inflight: Option<HudResolveInflight>,
+}
+
+impl HudResolveState {
+    /// A mesh's pipeline was dropped (`AwsmRenderer::drop_forward_pipeline`): a
+    /// compile that is still running for it is for what it used to be, and it
+    /// needs another.
+    pub(crate) fn forget(&mut self, mesh_key: crate::meshes::MeshKey) {
+        if let Some(inflight) = self.inflight.as_mut() {
+            for mesh_keys in &mut inflight.miss_mesh_keys {
+                mesh_keys.retain(|key| *key != mesh_key);
+            }
+        }
+        self.last_sig = None;
+    }
 }
 
 impl AwsmRenderer {
@@ -3180,10 +3205,17 @@ impl<'a> RenderContext<'a> {
     /// vector of whatever the main geometry pass drew there (zero over sky).
     /// That is right for geometry that does not move on screen and wrong for
     /// anything that does, which then ghosts under TAA.
+    ///
+    /// Fails on the forward path, which has no visibility buffer.
     pub fn begin_world_geometry_extension_pass(
         &'a self,
         label: Option<&'a str>,
     ) -> Result<RenderPassEncoder> {
+        if self.features.opaque_path.is_forward() {
+            return Err(AwsmError::ForwardUnsupported(
+                "begin_world_geometry_extension_pass",
+            ));
+        }
         self.command_encoder
             .begin_render_pass(
                 &RenderPassDescriptor {

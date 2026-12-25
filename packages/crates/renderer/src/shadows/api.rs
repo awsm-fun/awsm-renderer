@@ -286,6 +286,17 @@ impl AwsmRenderer {
             .map_err(|_| AwsmShadowError::UnknownMesh)?;
         let receive_changed = mesh.receive_shadows != flags.receive;
         let cast_changed = mesh.cast_shadows != flags.cast;
+        if flags.cast
+            && cast_changed
+            && self.features.opaque_path.is_forward()
+            && !mesh.has_visibility_geometry
+            && mesh.has_transparency_geometry
+        {
+            tracing::warn!(
+                "mesh {key:?} casts no shadow: on the forward path only a mesh that cast \
+                 shadows when it was loaded has the geometry for it"
+            );
+        }
         mesh.cast_shadows = flags.cast;
         mesh.receive_shadows = flags.receive;
         // §B: a cast-flag flip changes the shadow caster set without changing the

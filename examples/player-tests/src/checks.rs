@@ -296,6 +296,20 @@ pub async fn run_all() {
     set_hud("player-tests: startup-census");
     report.emit_result("startup-census", startup_census().await);
 
+    // ── 26. the forward path follows changes to a running scene. ────────────
+    if filter
+        .as_ref()
+        .is_none_or(|f| f.iter().any(|f| f == "forward-live-changes"))
+    {
+        for (name, msaa) in [
+            ("forward-live-changes", true),
+            ("forward-live-changes:no-msaa", false),
+        ] {
+            set_hud(&format!("player-tests: {name}"));
+            report.emit_result(name, forward_live_changes(msaa).await);
+        }
+    }
+
     // ── 1..4, 7. per-scene: load-transaction, counts, + extras. ─────────────
     for spec in SCENES {
         if let Some(filter) = &filter {
@@ -3895,6 +3909,181 @@ async fn large_canvas_bucket_is_shaded(msaa: bool) -> Result<String> {
         SMALL.0,
         SMALL.1
     ))
+}
+
+/// Check 26 — `forward-live-changes`. On the forward path every mesh has a
+/// pipeline of its own, made for its material and vertex layout. After the
+/// commit a scene can change without another one, and each change has to show:
+/// meshes added one at a time, another material family, a material turned
+/// transparent or alpha-tested, a mesh turned instanced. A mesh still waiting for
+/// its commit must not stop the frame.
+///
+/// Read from the middle of the canvas, under a WebGPU validation scope.
+async fn forward_live_changes(msaa: bool) -> Result<String> {
+    use awsm_renderer::features::OpaquePath;
+    use awsm_renderer::materials::pbr::PbrMaterial;
+    use awsm_renderer::materials::toon::ToonMaterial;
+    use awsm_renderer::materials::unlit::UnlitMaterial;
+    use awsm_renderer::materials::{Material, MaterialAlphaMode, MaterialKey};
+    use awsm_renderer::meshes::MeshKey;
+    use awsm_renderer::raw_mesh::AddMeshOpts;
+    use awsm_renderer::raw_mesh::RawMeshData;
+    use awsm_renderer::transforms::Transform;
+    use awsm_renderer_core::pipeline::primitive::FrontFace;
+    use glam::Vec3;
+
+    const EYE: Vec3 = Vec3::new(0.0, 0.0, 6.0);
+
+    fn unlit(color: [f32; 4]) -> Material {
+        let mut material = UnlitMaterial::new(MaterialAlphaMode::Opaque, false);
+        material.base_color_factor = color;
+        Material::Unlit(material)
+    }
+    fn insert(renderer: &mut AwsmRenderer, material: Material) -> MaterialKey {
+        renderer.materials.insert(
+            material,
+            &renderer.textures,
+            &renderer.dynamic_materials,
+            &renderer.extras_pool,
+        )
+    }
+    fn quad(half: f32) -> RawMeshData {
+        RawMeshData {
+            positions: vec![
+                [-half, -half, 0.0],
+                [half, -half, 0.0],
+                [half, half, 0.0],
+                [-half, half, 0.0],
+            ],
+            normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
+            uv_sets: vec![vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        }
+    }
+    fn at(z: f32) -> Transform {
+        Transform {
+            translation: Vec3::new(0.0, 0.0, z),
+            ..Transform::IDENTITY
+        }
+    }
+    fn add(renderer: &mut AwsmRenderer, z: f32, material: MaterialKey) -> Result<MeshKey> {
+        let transform = renderer.transforms.insert(at(z), None);
+        renderer
+            .add_raw_mesh(quad(1.0), transform, material)
+            .map_err(|e| anyhow!("add_raw_mesh: {e}"))
+    }
+    /// Draws until channel `strongest` has stood out in the middle for a while.
+    async fn shows(
+        renderer: &mut AwsmRenderer,
+        canvas: &web_sys::HtmlCanvasElement,
+        what: &str,
+        strongest: usize,
+    ) -> Result<()> {
+        const HOLDS: usize = 12;
+        let start = now_ms();
+        let mut pixel = [0u8; 4];
+        let mut held = 0;
+        while now_ms() - start < MATERIAL_WITHOUT_COMMIT_DEADLINE_MS {
+            crate::harness::next_frame().await;
+            crate::harness::set_camera(renderer, EYE, Vec3::ZERO, 3.0)?;
+            renderer.update_transforms();
+            renderer
+                .render(None)
+                .map_err(|e| anyhow!("{what}: render: {e}"))?;
+            pixel = read_canvas_pixel(
+                canvas,
+                canvas.width() as i32 / 2,
+                canvas.height() as i32 / 2,
+            )?;
+            if (0..3).all(|i| i == strongest || pixel[strongest] > pixel[i].saturating_add(60)) {
+                held += 1;
+                if held == HOLDS {
+                    return Ok(());
+                }
+            } else {
+                held = 0;
+            }
+        }
+        Err(anyhow!(
+            "{what}: does not show, the middle is rgba{pixel:?}"
+        ))
+    }
+
+    let features = RendererFeatures {
+        opaque_path: OpaquePath::Forward,
+        ..Default::default()
+    };
+    let (mut renderer, canvas) = create_renderer_with_msaa(features, msaa).await?;
+    push_validation_scope(&renderer)?;
+    const RED: usize = 0;
+    const GREEN: usize = 1;
+    const BLUE: usize = 2;
+    let outcome: Result<()> = async {
+        let r = &mut renderer;
+        let red = insert(r, unlit([1.0, 0.0, 0.0, 1.0]));
+        let green = insert(r, unlit([0.0, 1.0, 0.0, 1.0]));
+        let blue = insert(r, unlit([0.0, 0.0, 1.0, 1.0]));
+        add(r, 0.0, blue)?;
+        r.commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+        shows(r, &canvas, "the committed quad", BLUE).await?;
+
+        add(r, 0.1, red)?;
+        shows(r, &canvas, "the first quad added live", RED).await?;
+        let front = add(r, 0.2, green)?;
+        shows(r, &canvas, "the second quad added live", GREEN).await?;
+
+        let mut glowing = PbrMaterial::new(MaterialAlphaMode::Opaque, false);
+        glowing.base_color_factor = [0.0, 0.0, 0.0, 1.0];
+        glowing.emissive_factor = [0.0, 0.0, 1.0];
+        let glowing = insert(r, Material::Pbr(Box::new(glowing)));
+        r.set_mesh_material(front, glowing)
+            .map_err(|e| anyhow!("set_mesh_material: {e}"))?;
+        shows(r, &canvas, "unlit to PBR", BLUE).await?;
+
+        // Gone, so that the red quad behind it shows.
+        r.update_material(glowing, |material| {
+            let mut clear = PbrMaterial::new(MaterialAlphaMode::Blend, false);
+            clear.base_color_factor = [0.0; 4];
+            *material = Material::Pbr(Box::new(clear));
+        });
+        shows(r, &canvas, "opaque to fully transparent", RED).await?;
+
+        r.set_mesh_material(front, green)
+            .map_err(|e| anyhow!("set_mesh_material: {e}"))?;
+        shows(r, &canvas, "back to unlit", GREEN).await?;
+        r.enable_mesh_instancing_opaque(front, &[at(0.0), at(0.1)])
+            .map_err(|e| anyhow!("enable_mesh_instancing_opaque: {e}"))?;
+        shows(r, &canvas, "turned instanced", GREEN).await?;
+
+        let mut cut = ToonMaterial::new(MaterialAlphaMode::Mask { cutoff: 0.5 }, false);
+        cut.base_color_factor = [0.0, 1.0, 0.0, 0.0];
+        let cut = insert(r, Material::Toon(Box::new(cut)));
+        r.set_mesh_material(front, cut)
+            .map_err(|e| anyhow!("set_mesh_material: {e}"))?;
+        shows(r, &canvas, "a toon cutout", RED).await?;
+
+        // Declared, not committed: it is not there yet, and the frame goes on.
+        let geometry = r.register_geometry(quad(1.0).into_geometry_source(FrontFace::Ccw));
+        let transform = r.transforms.insert(at(0.5), None);
+        r.add_mesh(geometry, blue, transform, AddMeshOpts::default())
+            .map_err(|e| anyhow!("add_mesh: {e}"))?;
+        shows(r, &canvas, "a mesh that waits for its commit", RED).await?;
+        r.commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+        shows(r, &canvas, "after its commit", BLUE).await
+    }
+    .await;
+    let error = pop_validation_scope(&renderer).await;
+    destroy_renderer(renderer);
+    outcome?;
+    if let Some(message) = error? {
+        return Err(anyhow!("GPU validation error: {message}"));
+    }
+    Ok("meshes added, materials swapped and edited, instancing, a cutout: all show".to_string())
 }
 
 /// How long `material-without-commit` gives a newly assigned material to

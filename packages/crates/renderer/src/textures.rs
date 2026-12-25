@@ -747,8 +747,12 @@ impl AwsmRenderer {
             // `masked_builtin_families`), and those as ONE batch (they are
             // independent; awaited one at a time they were serial waves of a
             // cold load).
+            //
+            // The forward path draws no geometry variants, only the shadow
+            // ones further down.
             let builtin_masked: Vec<_> = masked_builtin_families
                 .iter()
+                .filter(|_| !forward)
                 .copied()
                 .map(|(shader_id, base)| {
                     crate::render_passes::geometry::masked_pipeline::MaskedVariant {
@@ -775,6 +779,7 @@ impl AwsmRenderer {
             // fails this batch without taking the built-in variants with it.
             let custom_masked_variants: Vec<_> = custom_masked
                 .iter()
+                .filter(|_| !forward)
                 .map(|(shader_id, info)| {
                     crate::render_passes::geometry::masked_pipeline::MaskedVariant {
                         shader_id: *shader_id,
@@ -812,7 +817,7 @@ impl AwsmRenderer {
                     &self.render_passes.geometry.masked_bind_group,
                     &self.render_passes.geometry.bind_groups,
                 )?;
-            for (shader_id, info) in &custom_vertex {
+            for (shader_id, info) in custom_vertex.iter().filter(|_| !forward) {
                 let variant =
                     crate::render_passes::geometry::custom_vertex_pipeline::CustomVertexVariant {
                         shader_id: *shader_id,
@@ -873,7 +878,9 @@ impl AwsmRenderer {
                     &self.render_passes.geometry.masked_bind_group,
                     &self.render_passes.geometry.bind_groups,
                 )?;
-            for (shader_id, vertex_info, alpha_info) in &custom_masked_vertex {
+            for (shader_id, vertex_info, alpha_info) in
+                custom_masked_vertex.iter().filter(|_| !forward)
+            {
                 let variant =
                     crate::render_passes::geometry::masked_custom_vertex_pipeline::MaskedCustomVertexVariant {
                         shader_id: *shader_id,
