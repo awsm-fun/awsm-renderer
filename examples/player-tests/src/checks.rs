@@ -4076,6 +4076,34 @@ async fn forward_live_changes(msaa: bool) -> Result<String> {
             .map_err(|e| anyhow!("commit_load: {e}"))?;
         shows(r, &canvas, "after its commit", BLUE).await?;
 
+        // A material that doesn't compile: replaced before the error arrives, and
+        // kept while something else is added.
+        // (Outside the validation scope: its shader is an error by intention.)
+        if let Some(message) = pop_validation_scope(r).await? {
+            return Err(anyhow!("GPU validation error: {message}"));
+        }
+        push_validation_scope(r)?;
+        let broken = broken_custom_material(r)?;
+        let broken = insert(r, broken);
+        let front = add(r, 0.52, broken)?;
+        crate::harness::next_frame().await;
+        r.render(None).map_err(|e| anyhow!("render: {e}"))?;
+        r.set_mesh_material(front, red)
+            .map_err(|e| anyhow!("set_mesh_material: {e}"))?;
+        shows(r, &canvas, "a broken material, replaced", RED).await?;
+        r.set_mesh_material(front, broken)
+            .map_err(|e| anyhow!("set_mesh_material: {e}"))?;
+        shows(r, &canvas, "a broken material", BLUE).await?;
+        let mut striped = PbrMaterial::new(MaterialAlphaMode::Opaque, true);
+        striped.base_color_factor = [0.0, 0.0, 0.0, 1.0];
+        striped.emissive_factor = [0.0, 1.0, 0.0];
+        let striped = insert(r, Material::Pbr(Box::new(striped)));
+        add(r, 0.54, striped)?;
+        shows(r, &canvas, "added beside a broken material", GREEN).await?;
+        r.remove_mesh(front);
+        pop_validation_scope(r).await?;
+        push_validation_scope(r)?;
+
         // A pipeline that is still compiling when the MSAA mode changes is for
         // the old one. A fresh feature set, so that it does have to compile.
         let mut late = PbrMaterial::new(MaterialAlphaMode::Opaque, true);
@@ -4111,9 +4139,49 @@ async fn forward_live_changes(msaa: bool) -> Result<String> {
         return Err(anyhow!("GPU validation error: {message}"));
     }
     Ok(
-        "meshes added, materials swapped and edited, instancing, a cutout, an MSAA change: all show"
+        "meshes added, materials swapped and edited, instancing, a cutout, a broken material, an MSAA change: all as they should"
             .to_string(),
     )
+}
+
+/// A registered custom material whose WGSL names something that doesn't exist.
+fn broken_custom_material(
+    renderer: &mut AwsmRenderer,
+) -> Result<awsm_renderer::materials::Material> {
+    use awsm_renderer::dynamic_materials::MaterialRegistration;
+    use awsm_renderer::materials::MaterialAlphaMode;
+    use awsm_renderer_materials::dynamic::DynamicMaterial;
+
+    let shader_id = renderer
+        .register_material(MaterialRegistration {
+            name: "broken".to_string(),
+            alpha_mode: MaterialAlphaMode::Opaque,
+            double_sided: false,
+            layout: Default::default(),
+            layout_hash: 1,
+            wgsl_fragment: "return OpaqueShadingOutput(there_is_no_such_thing(input), 1.0);"
+                .to_string(),
+            wgsl_hash: 1,
+            buffer_defaults: Vec::new(),
+            uniform_defaults: Vec::new(),
+            shader_includes: Default::default(),
+            fragment_inputs: Default::default(),
+            alpha_wgsl: None,
+            wgsl_vertex: None,
+            wgsl_helpers: None,
+        })
+        .map_err(|e| anyhow!("register_material: {e}"))?;
+    Ok(awsm_renderer::materials::Material::Custom(Box::new(
+        DynamicMaterial {
+            shader_id,
+            alpha_mode: MaterialAlphaMode::Opaque,
+            double_sided: false,
+            uniform_overridden: Vec::new(),
+            values: Vec::new(),
+            textures: Vec::new(),
+            buffers: Vec::new(),
+        },
+    )))
 }
 
 /// How long `material-without-commit` gives a newly assigned material to

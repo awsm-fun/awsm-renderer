@@ -2678,6 +2678,7 @@ impl AwsmRenderer {
                     && self.materials.wants_forward_pipeline(mesh.material_key)
                     // Added, and waiting for its commit to give it geometry.
                     && self.meshes.resource_key(*mesh_key).is_ok()
+                    && !self.hud_resolve.broken.contains(mesh_key)
                     && self
                         .render_passes
                         .material_transparent
@@ -2727,7 +2728,9 @@ impl AwsmRenderer {
             if !mesh.hud && !unkeyed {
                 continue;
             }
-            if self.meshes.resource_key(mesh_key).is_err() {
+            if self.meshes.resource_key(mesh_key).is_err()
+                || self.hud_resolve.broken.contains(&mesh_key)
+            {
                 continue;
             }
             let buffer_info_key = self.meshes.buffer_info_key(mesh_key)?;
@@ -2883,24 +2886,48 @@ impl AwsmRenderer {
             .take()
             .expect("inflight present (just polled Some)");
 
+        let HudResolveInflight {
+            mut prep,
+            mut miss_mesh_keys,
+            sig,
+            ..
+        } = inflight;
+        let mut results = results;
+        let forward = self.features.opaque_path.is_forward();
+        if forward {
+            // One broken material (a custom one, usually) costs its own meshes,
+            // not the frame and not the rest of the batch. They are not tried
+            // again until they change. Every input of this batch was a unique
+            // miss, so inputs, results and mesh lists are parallel.
+            let failed: Vec<bool> = results.iter().map(|result| result.is_err()).collect();
+            if failed.contains(&true) {
+                for ((result, mesh_keys), failed) in
+                    results.iter().zip(&miss_mesh_keys).zip(&failed)
+                {
+                    if let (true, Err(err)) = (*failed, result) {
+                        tracing::error!(
+                            "a material does not compile, its meshes are not drawn: {err:?}"
+                        );
+                        self.hud_resolve.broken.extend(mesh_keys);
+                    }
+                }
+                fn keep<T>(list: &mut Vec<T>, failed: &[bool]) {
+                    let mut failed = failed.iter();
+                    list.retain(|_| !failed.next().copied().unwrap_or(false));
+                }
+                keep(&mut results, &failed);
+                keep(&mut miss_mesh_keys, &failed);
+                keep(&mut prep.inputs, &failed);
+                prep.slot = vec![None; results.len()];
+                prep.pending_input_indices = (0..results.len()).collect();
+                prep.pending_targets = (0..results.len()).map(|i| vec![i]).collect();
+            }
+        }
+
         // Resolved keys come back in `unique_miss_keys` (== prep input)
         // order, which is parallel to `miss_mesh_keys`.
-        let resolved = self
-            .pipelines
-            .render
-            .ensure_keys_install(inflight.prep, results);
-        let resolved = match resolved {
-            Ok(resolved) => resolved,
-            // One broken material (a custom one, usually) must not cost every
-            // frame. Not tried again until something changes.
-            Err(err) if self.features.opaque_path.is_forward() => {
-                tracing::error!("forward pipelines of a live change failed to compile: {err}");
-                self.hud_resolve.last_sig = Some(inflight.sig);
-                return Ok(());
-            }
-            Err(err) => return Err(err.into()),
-        };
-        for (mesh_keys, pipeline_key) in inflight.miss_mesh_keys.into_iter().zip(resolved) {
+        let resolved = self.pipelines.render.ensure_keys_install(prep, results)?;
+        for (mesh_keys, pipeline_key) in miss_mesh_keys.into_iter().zip(resolved) {
             let count = mesh_keys.len();
             self.render_passes
                 .material_transparent
@@ -2909,8 +2936,7 @@ impl AwsmRenderer {
         }
         // Forward path: a mesh added while this batch compiled leaves the same
         // count of missing pipelines behind, so look again.
-        self.hud_resolve.last_sig =
-            (!self.features.opaque_path.is_forward()).then_some(inflight.sig);
+        self.hud_resolve.last_sig = (!forward).then_some(sig);
         Ok(())
     }
 }
@@ -2967,6 +2993,9 @@ struct HudResolveInflight {
 pub(crate) struct HudResolveState {
     last_sig: Option<HudResolveSig>,
     inflight: Option<HudResolveInflight>,
+    /// Forward path: meshes whose pipeline doesn't compile. Left out until
+    /// something about them changes.
+    broken: std::collections::HashSet<crate::meshes::MeshKey>,
 }
 
 impl HudResolveState {
@@ -2977,6 +3006,7 @@ impl HudResolveState {
         if let Some(inflight) = self.inflight.as_mut() {
             inflight.miss_mesh_keys.iter_mut().for_each(Vec::clear);
         }
+        self.broken.clear();
         self.last_sig = None;
     }
 
@@ -2989,6 +3019,7 @@ impl HudResolveState {
                 mesh_keys.retain(|key| *key != mesh_key);
             }
         }
+        self.broken.remove(&mesh_key);
         self.last_sig = None;
     }
 }

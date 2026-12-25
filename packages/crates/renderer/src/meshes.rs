@@ -388,6 +388,7 @@ impl AwsmRenderer {
                 .material_transparent
                 .pipelines
                 .remove_render_pipeline_key(*mesh_key);
+            self.hud_resolve.forget(*mesh_key);
             self.drop_spatial_for_mesh(*mesh_key);
             self.drop_cluster_lod_for_mesh(*mesh_key);
         }
@@ -404,6 +405,7 @@ impl AwsmRenderer {
                 .material_transparent
                 .pipelines
                 .remove_render_pipeline_key(mesh_key);
+            self.hud_resolve.forget(mesh_key);
             self.drop_spatial_for_mesh(mesh_key);
             self.drop_cluster_lod_for_mesh(mesh_key);
         }
