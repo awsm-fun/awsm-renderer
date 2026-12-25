@@ -1,0 +1,45 @@
+# Release notes 0.50
+
+0.50 is a minor version because `RendererFeatures` has a new field (see
+Breaking). Nothing is drawn differently unless you ask for it, except
+transparent meshes that used to blend in the wrong order.
+
+## New
+
+- **A forward path for opaque meshes** (#237). `RendererFeatures::opaque_path =
+  OpaquePath::Forward` draws them in the pass that draws the transparent ones,
+  with the GPU's own MSAA. The visibility buffer and everything that belongs to
+  it are not created. For small scenes on phones: few draws, few lights, little
+  overlap. In a small game it took 52 to 77% of the GPU time and a fifth of the
+  GPU memory, measured on a software GPU. Opaque custom materials compile
+  unchanged. Picking, decals, GPU culling, cluster LOD, TAA and SSR need the
+  default path. See `docs/FORWARD.md`.
+- **`examples/bundle-player` compares the paths**: `?opaque=forward` draws any test scene
+  forward, and `?eye=x,y,z` looks at scenes that have no camera.
+
+## Fixed
+
+- **Transparent meshes are sorted by distance again** (#238). With reverse-Z, the
+  default, and a perspective camera, every mesh got the same distance, so they
+  blended in any order. Opaque meshes are drawn front to back again too, which
+  saves shading.
+- **Replaced GPU buffers are destroyed** (#235). They stayed until the garbage collector
+  ran, 165 MB of them right after start-up. An app that replaces buffers of its
+  own can use `AwsmRendererWebGpu::retire_buffer` and `replace_buffer`.
+- **Shadow maps are made when a light first needs them** (#236), each kind for itself. All
+  of them together are 576 MB at the default sizes, and a scene without shadows
+  paid for them. The first frame with a new kind of shadow-casting light
+  allocates its map.
+- **The geometry buffers start at 2 MB instead of 192**, on the GPU and in wasm memory,
+  and double when they are full. Growing during a load costs one copy on the CPU.
+- **The page on transparent custom materials says what the renderer does** (#239): return
+  premultiplied color, `vec4(color * alpha, alpha)`. The blending has not
+  changed. If a material of yours was written to the old page and looks too bright, this
+  is why.
+
+## Breaking
+
+- `RendererFeatures` has the field `opaque_path`. Code that lists every field adds
+  `opaque_path: OpaquePath::Visibility`, or ends with `..Default::default()`.
+- Internals that happen to be public: `Materials::new`, `geometry_kind`, `TransparentMeshPipelineRequest`,
+  `ShaderCacheKeyMaterialTransparent` and `drop_edge_shadow` take more.
