@@ -107,13 +107,21 @@ no presence guard on the custom path, so author against a mesh that has the set.
 
 ```wgsl
 struct TransparentShadingOutput {
-    color: vec4<f32>,    // (rgb, alpha) — pre-multiplied? see below
+    color: vec4<f32>,    // (rgb, alpha), rgb PREMULTIPLIED by alpha
 }
 ```
 
-The transparent pipeline uses the standard `(src_alpha, one_minus_src_alpha)`
-blend equation. Return **non-premultiplied** color: the fragment is blended
-as `dst = src.rgb * src.a + dst * (1 - src.a)`.
+Return **premultiplied** color: multiply `rgb` by `alpha` yourself. The
+renderer writes it as it is and blends with `(one, one_minus_src_alpha)`:
+`dst = src.rgb + dst * (1 - src.a)`.
+
+- A plain see-through surface: `vec4<f32>(color * alpha, alpha)`.
+- Light that is added, such as a glow or a beam: a smaller alpha than the color
+  was multiplied with, down to `vec4<f32>(color * strength, 0.0)`.
+
+Returning `vec4<f32>(color, alpha)` adds the full color at every alpha: soft
+edges come out too bright. (Up to 0.49 this page said to do that. The blending
+has not changed.)
 
 ---
 
@@ -202,15 +210,14 @@ Same list as opaque — see
 // Linear view-angle alpha — more opaque at grazing angles
 // (edges of curved surfaces), more transparent face-on. A straight
 // `mix` on `cos_theta`, not a Schlick `pow(1 - cos_theta, 5)` term. The output
-// alpha drives the standard (src.a, 1-src.a) blend the transparent
-// pass uses; the kernel composites the dst (opaque background)
+// alpha says how much of what is behind is covered; the pass composites the dst (opaque background)
 // behind us automatically, so the dynamic shader doesn't have to
 // sample it itself.
 let cos_theta = clamp(dot(input.world_normal, input.surface_to_camera), 0.0, 1.0);
 let alpha = mix(input.material.edge_alpha, input.material.face_alpha, cos_theta);
 
 let color = input.material.tint;
-return TransparentShadingOutput(vec4<f32>(color, alpha));
+return TransparentShadingOutput(vec4<f32>(color * alpha, alpha));
 ```
 
 **Why this example doesn't sample the opaque background directly:**

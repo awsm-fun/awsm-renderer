@@ -34,7 +34,7 @@ set_material_texture { "node": <node>, "slot": "tex", "texture": <texId> }  // i
 Notes that apply to every recipe:
 - A custom **opaque** body must end with `return OpaqueShadingOutput(color, 1.0);`
   (`color` is linear HDR). A **transparent** body ends with
-  `return TransparentShadingOutput(vec4<f32>(color, alpha));`.
+  `return TransparentShadingOutput(vec4<f32>(color * alpha, alpha));` (premultiplied).
 - `input.material.<name>` reads your declared uniforms/slots.
 - Time: `let g = frame_globals_from_raw(frame_globals_raw); let t = g.time;`
 - Read uniforms you declared; read only the fragment inputs you declared in
@@ -178,7 +178,7 @@ let n = normalize(input.world_normal);
 let v = input.surface_to_camera;
 let fresnel = pow(1.0 - max(dot(n, v), 0.0), 3.0);
 let alpha = mix(0.15, 0.9, fresnel);     // edges more opaque
-return TransparentShadingOutput(vec4<f32>(input.material.tint, alpha));
+return TransparentShadingOutput(vec4<f32>(input.material.tint * alpha, alpha));
 ```
 
 ## 8. Lit (Lambert + Phong) — your own lighting, no PBR
