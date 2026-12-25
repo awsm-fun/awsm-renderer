@@ -527,6 +527,7 @@ impl AwsmRenderer {
             }
             mesh.instanced = true;
         }
+        self.drop_forward_pipeline(mesh_key);
 
         self.instances.transform_insert(transform_key, transforms)?;
 

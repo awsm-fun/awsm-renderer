@@ -2888,7 +2888,18 @@ impl AwsmRenderer {
         let resolved = self
             .pipelines
             .render
-            .ensure_keys_install(inflight.prep, results)?;
+            .ensure_keys_install(inflight.prep, results);
+        let resolved = match resolved {
+            Ok(resolved) => resolved,
+            // One broken material (a custom one, usually) must not cost every
+            // frame. Not tried again until something changes.
+            Err(err) if self.features.opaque_path.is_forward() => {
+                tracing::error!("forward pipelines of a live change failed to compile: {err}");
+                self.hud_resolve.last_sig = Some(inflight.sig);
+                return Ok(());
+            }
+            Err(err) => return Err(err.into()),
+        };
         for (mesh_keys, pipeline_key) in inflight.miss_mesh_keys.into_iter().zip(resolved) {
             let count = mesh_keys.len();
             self.render_passes
@@ -2959,6 +2970,16 @@ pub(crate) struct HudResolveState {
 }
 
 impl HudResolveState {
+    /// The pipelines are about to be made again for all meshes (another MSAA
+    /// mode, a grown texture pool): whatever is still compiling is for the old
+    /// state. It is kept in the cache but given to no mesh.
+    pub(crate) fn forget_all(&mut self) {
+        if let Some(inflight) = self.inflight.as_mut() {
+            inflight.miss_mesh_keys.iter_mut().for_each(Vec::clear);
+        }
+        self.last_sig = None;
+    }
+
     /// A mesh's pipeline was dropped (`AwsmRenderer::drop_forward_pipeline`): a
     /// compile that is still running for it is for what it used to be, and it
     /// needs another.

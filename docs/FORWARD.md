@@ -46,7 +46,8 @@ UV set 0.
 These inputs name a triangle of the visibility buffer, so they don't exist here: `triangle_index`, `barycentric`,
 `triangle_indices`, `attribute_data_offset`, `vertex_attribute_stride`, `color_sets_index` and `uv_sets_index`. A material that uses
 one fails to compile, and the load that brings it in fails with that error (on the visibility path only
-that material would be missing). Read vertex data through `material_uv` and `material_vertex_color`, which work on both
+that material would be missing). Assigned to a running scene, it is logged as an error and the meshes that changed
+in the same moment stay undrawn. Read vertex data through `material_uv` and `material_vertex_color`, which work on both
 paths.
 
 ## What it doesn't do

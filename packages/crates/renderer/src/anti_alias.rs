@@ -382,6 +382,7 @@ impl AwsmRenderer {
         if !self.pipelines.is_deferred() {
             self.compile_pending_pipelines().await?.into_result()?;
         }
+        self.hud_resolve.forget_all();
         let prev_msaa_on = self.anti_aliasing.has_msaa_checked()?;
         let prev_geometry_targets =
             crate::render_passes::geometry::pipeline::GeometryTargets::from_aa(

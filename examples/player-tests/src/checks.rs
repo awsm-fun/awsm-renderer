@@ -4074,7 +4074,34 @@ async fn forward_live_changes(msaa: bool) -> Result<String> {
         r.commit_load(|_| {})
             .await
             .map_err(|e| anyhow!("commit_load: {e}"))?;
-        shows(r, &canvas, "after its commit", BLUE).await
+        shows(r, &canvas, "after its commit", BLUE).await?;
+
+        // A pipeline that is still compiling when the MSAA mode changes is for
+        // the old one. A fresh feature set, so that it does have to compile.
+        let mut late = PbrMaterial::new(MaterialAlphaMode::Opaque, true);
+        late.base_color_factor = [0.0, 0.0, 0.0, 1.0];
+        late.emissive_factor = [1.0, 0.0, 0.0];
+        late.clearcoat = Some(awsm_renderer::materials::pbr::PbrMaterialClearCoat {
+            tex: None,
+            factor: 1.0,
+            roughness_tex: None,
+            roughness_factor: 1.0,
+            normal_tex: None,
+            normal_scale: 1.0,
+        });
+        let late = insert(r, Material::Pbr(Box::new(late)));
+        add(r, 0.6, late)?;
+        crate::harness::next_frame().await;
+        r.render(None).map_err(|e| anyhow!("render: {e}"))?;
+        let mut other = r.anti_aliasing.clone();
+        other.msaa_sample_count = if msaa { None } else { Some(4) };
+        r.set_anti_aliasing(other)
+            .await
+            .map_err(|e| anyhow!("set_anti_aliasing: {e}"))?;
+        r.commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+        shows(r, &canvas, "added right before an MSAA change", RED).await
     }
     .await;
     let error = pop_validation_scope(&renderer).await;
@@ -4083,7 +4110,10 @@ async fn forward_live_changes(msaa: bool) -> Result<String> {
     if let Some(message) = error? {
         return Err(anyhow!("GPU validation error: {message}"));
     }
-    Ok("meshes added, materials swapped and edited, instancing, a cutout: all show".to_string())
+    Ok(
+        "meshes added, materials swapped and edited, instancing, a cutout, an MSAA change: all show"
+            .to_string(),
+    )
 }
 
 /// How long `material-without-commit` gives a newly assigned material to

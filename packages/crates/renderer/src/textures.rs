@@ -292,6 +292,7 @@ impl AwsmRenderer {
         }
 
         self.bind_groups.mark_create(BindGroupCreate::TexturePool);
+        self.hud_resolve.forget_all();
         self.textures.pool.destroy_replaced();
 
         // -----------------------------------------------------------
