@@ -17,6 +17,11 @@ transparent meshes that used to blend in the wrong order.
 - **`examples/bundle-player` compares the paths**: `?opaque=forward` draws any test scene
   forward, and `?eye=x,y,z` looks at scenes that have no camera.
 
+- **`AwsmRendererBuilder::with_preallocation`** takes memory at the start instead of growing
+  into it: starting sizes for the geometry buffers, and the shadow maps to make in
+  the first frame. For games that know what they will need. The defaults are
+  small, see the memory points below.
+
 ## Fixed
 
 - **Transparent meshes are sorted by distance again** (#238). With reverse-Z, the
@@ -35,7 +40,8 @@ transparent meshes that used to blend in the wrong order.
   paid for them. The first frame with a new kind of shadow-casting light
   allocates its map.
 - **The geometry buffers start at 2 MB instead of 192**, on the GPU and in wasm memory,
-  and double when they are full. Growing during a load costs one copy on the CPU.
+  and double when they are full. A game that needs more from the start says so
+  with `with_preallocation`.
 - **The page on transparent custom materials says what the renderer does** (#239): return
   premultiplied color, `vec4(color * alpha, alpha)`. The blending has not
   changed. If a material of yours was written to the old page and looks too bright, this

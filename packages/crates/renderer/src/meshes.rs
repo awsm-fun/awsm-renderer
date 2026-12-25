@@ -926,16 +926,19 @@ pub struct Meshes {
     hud_revision: u64,
 }
 impl Meshes {
-    // Where the buffers start. They double when they are full, in one step per
-    // load, so a small scene doesn't pay for a large one (they are mirrored on
-    // the CPU too). Powers of two, like every size they grow to: anything else
-    // is replaced at the first write.
-    const MESH_GEOMETRY_POOL_INITIAL_SIZE: usize = 1 << 20;
-    const INDICES_INITIAL_SIZE: usize = 256 << 10;
-    const TRANSPARENCY_GEOMETRY_INITIAL_SIZE: usize = 1 << 20;
-
     /// Creates mesh storage and GPU buffers.
-    pub fn new(gpu: &AwsmRendererWebGpu) -> Result<Self> {
+    pub fn new(
+        gpu: &AwsmRendererWebGpu,
+        preallocation: &crate::preallocation::Preallocation,
+    ) -> Result<Self> {
+        let limits = gpu.device.limits();
+        // The pool is bound as storage too, which has a limit of its own.
+        let max_buffer = limits.max_buffer_size() as usize;
+        let max_pool = max_buffer.min(limits.max_storage_buffer_binding_size() as usize);
+        let start = crate::preallocation::starting_size;
+        let pool_size = start(preallocation.mesh_geometry_bytes, max_pool);
+        let indices_size = start(preallocation.mesh_index_bytes, max_buffer);
+        let transparency_size = start(preallocation.transparent_geometry_bytes, max_buffer);
         let deform_data = deform_data::DeformData::new(gpu, "Mesh Deform Data")?;
 
         Ok(Self {
@@ -951,13 +954,13 @@ impl Meshes {
             buffer_infos: MeshBufferInfos::new(),
             // Merged geometry pool: vis_data + attr_index + attr_data per mesh.
             mesh_geometry_pool_buffers: DynamicStorageBuffer::new(
-                Self::MESH_GEOMETRY_POOL_INITIAL_SIZE,
+                pool_size,
                 Some("MeshGeometryPool".to_string()),
             ),
             mesh_geometry_pool_gpu_buffer: gpu.create_buffer(
                 &BufferDescriptor::new(
                     Some("MeshGeometryPool"),
-                    Self::MESH_GEOMETRY_POOL_INITIAL_SIZE,
+                    pool_size,
                     BufferUsage::new()
                         .with_copy_dst()
                         .with_vertex()
@@ -969,13 +972,13 @@ impl Meshes {
             mesh_geometry_pool_dirty: true,
             // visibility index
             visibility_geometry_index_buffers: DynamicStorageBuffer::new(
-                Self::INDICES_INITIAL_SIZE,
+                indices_size,
                 Some("MeshVisibilityIndex".to_string()),
             ),
             visibility_geometry_index_gpu_buffer: gpu.create_buffer(
                 &BufferDescriptor::new(
                     Some("MeshVisibilityIndex"),
-                    Self::INDICES_INITIAL_SIZE,
+                    indices_size,
                     BufferUsage::new().with_copy_dst().with_index(),
                 )
                 .into(),
@@ -983,13 +986,13 @@ impl Meshes {
             visibility_geometry_index_dirty: true,
             // transparency geometry
             transparency_geometry_data_buffers: DynamicStorageBuffer::new(
-                Self::TRANSPARENCY_GEOMETRY_INITIAL_SIZE,
+                transparency_size,
                 Some("MeshTransparencyData".to_string()),
             ),
             transparency_geometry_data_gpu_buffer: gpu.create_buffer(
                 &BufferDescriptor::new(
                     Some("MeshTransparencyData"),
-                    Self::TRANSPARENCY_GEOMETRY_INITIAL_SIZE,
+                    transparency_size,
                     BufferUsage::new().with_copy_dst().with_vertex(),
                 )
                 .into(),

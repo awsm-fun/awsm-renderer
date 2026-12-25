@@ -69,6 +69,7 @@ pub mod pipeline_layouts;
 pub mod pipeline_scheduler;
 pub mod pipelines;
 pub mod post_process;
+pub mod preallocation;
 pub mod profile;
 pub mod profiling;
 pub mod raw_mesh;

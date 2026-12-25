@@ -243,7 +243,8 @@ historical reasons; new player code should prefer the From impls.
   `24 · res² · max_lights` bytes. The defaults (8 lights × 1024²) cost
   192 MB, from the first shadow-casting point light on. Mobile-class browsers
   usually want `512²` × `4` lights (24 MB) or smaller. Every shadow map is
-  made when a light first needs it, so a scene without shadows pays nothing.
+  made when a light first needs it, so a scene without shadows pays nothing. To make them in the first
+  frame instead, use `AwsmRendererBuilder::with_preallocation`.
 * **`shadow_samples`** (per-light, default 16) — THE tap-count cost
   lever. Every shadowed pixel does `shadow_samples` (Soft) or
   `shadow_samples` + ¾·`shadow_samples` (Pcss, blocker + PCF) cube/atlas

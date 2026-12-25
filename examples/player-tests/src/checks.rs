@@ -4077,6 +4077,7 @@ async fn gpu_memory() -> Result<String> {
     use awsm_renderer::lights::Light;
     use awsm_renderer::materials::unlit::UnlitMaterial;
     use awsm_renderer::materials::{Material, MaterialAlphaMode};
+    use awsm_renderer::preallocation::{PreallocatedShadowMaps, Preallocation};
     use awsm_renderer::raw_mesh::RawMeshData;
     use awsm_renderer::shadows::LightShadowParams;
     use awsm_renderer::transforms::Transform;
@@ -4204,9 +4205,66 @@ async fn gpu_memory() -> Result<String> {
         ))
     })
     .await;
+    // Asked for at the start, the same pool is there before the first mesh and is
+    // never replaced, and so is the shadow map.
+    let preallocated = async {
+        // The first renderer is gone, with its device.
+        js("globalThis.__gpuMemory.live.clear();")?;
+        let (mut renderer, _canvas) = crate::harness::create_renderer_preallocated(Preallocation {
+            mesh_geometry_bytes: 60 << 20,
+            shadow_maps: PreallocatedShadowMaps {
+                point: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await?;
+        let outcome = async {
+            let r = &mut renderer;
+            let pool = live(POOL)?;
+            if pool != (1, 64.0) {
+                return Err(anyhow!("preallocated: the geometry pool starts as {pool:?}"));
+            }
+            js("globalThis.__gpuMemory.first=[...globalThis.__gpuMemory.live.keys()].find((k)=>globalThis.__gpuMemory.live.get(k).label==='MeshGeometryPool');")?;
+            let material = UnlitMaterial::new(MaterialAlphaMode::Opaque, true);
+            let material = r.materials.insert(
+                Material::Unlit(material),
+                &r.textures,
+                &r.dynamic_materials,
+                &r.extras_pool,
+            );
+            let transform = r.transforms.insert(Transform::IDENTITY, None);
+            r.add_raw_mesh(grid(300), transform, material)
+                .map_err(|e| anyhow!("add_raw_mesh: {e}"))?;
+            r.commit_load(|_| {})
+                .await
+                .map_err(|e| anyhow!("commit_load: {e}"))?;
+            run_frames(r, Vec3::ZERO, 1.0, 6, |_| Vec3::new(0.0, 0.0, 3.0)).await?;
+            if !js("return globalThis.__gpuMemory.live.has(globalThis.__gpuMemory.first)")?.is_truthy()
+            {
+                return Err(anyhow!("preallocated: the geometry pool was replaced"));
+            }
+            let (_, cubes) = live("Shadow Cube Pool")?;
+            let (_, cascades) = live("Shadow Cascade Array")?;
+            if cubes < 1.0 || cascades > 1.0 {
+                return Err(anyhow!(
+                    "preallocated cube maps: {cubes:.0} MB of them, {cascades:.0} MB of cascades"
+                ));
+            }
+            Ok(())
+        }
+        .await;
+        destroy_renderer(renderer);
+        outcome
+    }
+    .await;
     js("const m=globalThis.__gpuMemory, D=GPUDevice.prototype;
         D.createBuffer=m.createBuffer; D.createTexture=m.createTexture; delete globalThis.__gpuMemory;")?;
-    checked
+    let checked = checked?;
+    preallocated?;
+    Ok(format!(
+        "{checked}; preallocated: the pool stays, cube maps without a light"
+    ))
 }
 
 /// Check 26 — `forward-live-changes`. On the forward path every mesh has a

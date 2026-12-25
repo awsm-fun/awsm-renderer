@@ -1888,6 +1888,7 @@ pub struct RendererConfigSpec {
     post_processing: PostProcessing,
     shadows_config: Option<shadows::ShadowsConfig>,
     features: RendererFeatures,
+    preallocation: crate::preallocation::Preallocation,
     max_edge_budget: Option<u32>,
     bucket_config: Option<crate::dynamic_materials::BucketConfig>,
     pbr_specialization: awsm_renderer_materials::pbr::PbrSpecialization,
@@ -1957,6 +1958,8 @@ pub struct AwsmRendererBuilder {
     /// consumers pay zero cost for unused GPU-driven culling / decal
     /// infrastructure.
     features: RendererFeatures,
+    /// Memory to take at the start. See [`Self::with_preallocation`].
+    preallocation: crate::preallocation::Preallocation,
     /// Block C.2: optional override for the
     /// [`MaterialEdgeBuffers`](crate::render_passes::material_opaque::edge_buffers::MaterialEdgeBuffers)
     /// `MAX_EDGE_BUDGET`. `None` → platform default (desktop). Set
@@ -2077,6 +2080,7 @@ impl AwsmRendererBuilder {
             post_processing: PostProcessing::default(),
             shadows_config: None,
             features: RendererFeatures::default(),
+            preallocation: Default::default(),
             max_edge_budget: None,
             bucket_config: None,
             pbr_specialization: awsm_renderer_materials::pbr::PbrSpecialization::default(),
@@ -2105,6 +2109,7 @@ impl AwsmRendererBuilder {
             post_processing: self.post_processing.clone(),
             shadows_config: self.shadows_config.clone(),
             features: self.features.clone(),
+            preallocation: self.preallocation,
             max_edge_budget: self.max_edge_budget,
             bucket_config: self.bucket_config,
             pbr_specialization: self.pbr_specialization,
@@ -2133,6 +2138,7 @@ impl AwsmRendererBuilder {
             post_processing: spec.post_processing,
             shadows_config: spec.shadows_config,
             features: spec.features,
+            preallocation: spec.preallocation,
             max_edge_budget: spec.max_edge_budget,
             bucket_config: spec.bucket_config,
             pbr_specialization: spec.pbr_specialization,
@@ -2315,6 +2321,17 @@ impl AwsmRendererBuilder {
         self
     }
 
+    /// Allocates geometry buffers and shadow maps at the start that would
+    /// otherwise grow, or be made, when they are first needed. For games that know
+    /// what they will use. [`AwsmRenderer::remove_all`] keeps the setting.
+    pub fn with_preallocation(
+        mut self,
+        preallocation: crate::preallocation::Preallocation,
+    ) -> Self {
+        self.preallocation = preallocation;
+        self
+    }
+
     /// Sets the adaptive runtime policy. Independent of
     /// `with_features`: features gate **allocation** (does the HZB
     /// texture exist?), policy gates **engagement** (do we build it
@@ -2448,6 +2465,7 @@ impl AwsmRendererBuilder {
             post_processing,
             shadows_config,
             mut features,
+            preallocation,
             max_edge_budget,
             bucket_config,
             pbr_specialization,
@@ -2746,7 +2764,7 @@ impl AwsmRendererBuilder {
             brdf_lut,
         )?;
         let forward = features.opaque_path.is_forward();
-        let meshes = Meshes::new(&gpu)?;
+        let meshes = Meshes::new(&gpu, &preallocation)?;
         let transforms = Transforms::new(&gpu)?;
         let instances = Instances::new(&gpu)?;
         let materials = Materials::new(&gpu, forward)?;
@@ -3110,7 +3128,7 @@ impl AwsmRendererBuilder {
         // triggered by `Shadows::ensure_pipelines_compiled` on the
         // first shadow-casting light. Non-pipeline GPU resources
         // (atlases, bind groups, buffers) still materialise here.
-        let shadows = shadows::Shadows::from_resolved(
+        let mut shadows = shadows::Shadows::from_resolved(
             &gpu,
             &bind_group_layouts,
             shadows_descs,
@@ -3119,6 +3137,7 @@ impl AwsmRendererBuilder {
             caster_pipeline_cache_keys,
             evsm_pipeline_cache_keys,
         )?;
+        shadows.preallocate(preallocation.shadow_maps);
         render_passes.effects.pipelines.install_resolved(
             &anti_aliasing,
             &post_processing,

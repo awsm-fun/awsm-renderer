@@ -328,6 +328,8 @@ pub struct Shadows {
     pending_resource_recreate: ShadowMaps,
     /// The maps that exist. The others are placeholders of one texel.
     allocated: ShadowMaps,
+    /// The maps to make in the first frame, wanted or not.
+    preallocated: ShadowMaps,
     /// Scratch buffer reused across `write_gpu` calls to avoid a per-
     /// frame heap allocation for the per-mesh caster AABB list. Capacity
     /// grows monotonically to the largest scene seen so far; `clear()`
@@ -967,6 +969,15 @@ impl Shadows {
     /// still materialise; pipeline-key `Option`s stay `None` and the
     /// dispatch sites warn-skip via
     /// `pipeline_scheduler::warn_pipeline_not_compiled`.
+    pub(crate) fn preallocate(&mut self, maps: crate::preallocation::PreallocatedShadowMaps) {
+        self.preallocated = ShadowMaps {
+            pcf_atlas: maps.spot,
+            evsm_atlas: maps.directional_evsm,
+            cube_pool: maps.point,
+            cascade_array: maps.directional,
+        };
+    }
+
     pub fn from_resolved(
         gpu: &AwsmRendererWebGpu,
         bind_group_layouts: &BindGroupLayouts,
@@ -1128,6 +1139,7 @@ impl Shadows {
             warned_evsm_overflow: false,
             pending_resource_recreate: ShadowMaps::default(),
             allocated: ShadowMaps::default(),
+            preallocated: ShadowMaps::default(),
             caster_aabbs_scratch: Vec::new(),
             descriptor_bytes_scratch: vec![0u8; *SHADOW_DESCRIPTOR_UNIFORM_BYTES],
             view_bytes_scratch: vec![0u8; SHADOW_VIEW_STRIDE * MAX_SHADOW_VIEWS as usize],
@@ -1773,7 +1785,7 @@ impl Shadows {
             .iter()
             .filter(|(_, params)| params.cast)
             .filter_map(|(key, params)| Some(ShadowMaps::wanted_by(lights.get(key)?, params)))
-            .fold(ShadowMaps::default(), ShadowMaps::or)
+            .fold(self.preallocated, ShadowMaps::or)
             .without(self.allocated);
         if wanted.any() {
             self.allocated = self.allocated.or(wanted);
