@@ -385,7 +385,9 @@ impl crate::AwsmRenderer {
                         max_edge_budget,
                     )
                 {
-                    self.material_edge_layout_uniform = Some(uniform);
+                    if let Some(old) = self.material_edge_layout_uniform.replace(uniform) {
+                        self.gpu.retire_buffer(old);
+                    }
                 }
             }
         }

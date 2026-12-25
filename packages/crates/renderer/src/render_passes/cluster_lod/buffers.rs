@@ -183,16 +183,17 @@ impl ClusterLodBuffers {
             None => true,
         };
         if needs_alloc {
-            self.resident_buffer = Some(
-                gpu.create_buffer(
-                    &BufferDescriptor::new(
-                        Some("ClusterLodResident"),
-                        bytes_len,
-                        BufferUsage::new().with_storage().with_copy_dst(),
-                    )
-                    .into(),
-                )?,
-            );
+            let new = gpu.create_buffer(
+                &BufferDescriptor::new(
+                    Some("ClusterLodResident"),
+                    bytes_len,
+                    BufferUsage::new().with_storage().with_copy_dst(),
+                )
+                .into(),
+            )?;
+            if let Some(old) = self.resident_buffer.replace(new) {
+                gpu.retire_buffer(old);
+            }
         }
         let mut bytes = Vec::with_capacity(bytes_len);
         for &r in resident {

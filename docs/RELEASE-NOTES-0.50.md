@@ -24,7 +24,8 @@ transparent meshes that used to blend in the wrong order.
   blended in any order. Opaque meshes are drawn front to back again too, which
   saves shading.
 - **Replaced GPU buffers are destroyed** (#235). They stayed until the garbage collector
-  ran, 165 MB of them right after start-up. An app that replaces buffers of its
+  ran, 165 MB of them right after start-up. (One is still
+  left to it: TAA's copy of the previous frame's state, when it grows.) An app that replaces buffers of its
   own can use `AwsmRendererWebGpu::retire_buffer` and `replace_buffer`.
 - **Shadow maps are made when a light first needs them** (#236), each kind for itself. All
   of them together are 576 MB at the default sizes, and a scene without shadows
@@ -41,5 +42,9 @@ transparent meshes that used to blend in the wrong order.
 
 - `RendererFeatures` has the field `opaque_path`. Code that lists every field adds
   `opaque_path: OpaquePath::Visibility`, or ends with `..Default::default()`.
+- `AwsmError` has the variant `ForwardUnsupported`: a `match` that lists every variant
+  needs it.
 - Internals that happen to be public: `Materials::new`, `geometry_kind`, `TransparentMeshPipelineRequest`,
-  `ShaderCacheKeyMaterialTransparent` and `drop_edge_shadow` take more.
+  `ShaderCacheKeyMaterialTransparent`, `drop_edge_shadow` and the setter for a single mesh's
+  transparent pipeline take more. `ShaderCacheKeyRenderPass` and `ShaderTemplateRenderPass` have the variant
+  `ForwardSky`, `RenderPasses` the field `forward_sky`.

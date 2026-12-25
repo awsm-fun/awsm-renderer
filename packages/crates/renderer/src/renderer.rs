@@ -3841,7 +3841,9 @@ impl AwsmRenderer {
                 new_budget,
             )
         {
-            self.material_edge_layout_uniform = Some(uniform);
+            if let Some(old) = self.material_edge_layout_uniform.replace(uniform) {
+                self.gpu.retire_buffer(old);
+            }
         }
         // Stage 5b-shadow: resize the prep pass's compact edge-shadow texture to
         // match the new budget (else cs_prep_edge writes / cs_edge reads beyond

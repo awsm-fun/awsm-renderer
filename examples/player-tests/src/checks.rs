@@ -296,6 +296,20 @@ pub async fn run_all() {
     set_hud("player-tests: startup-census");
     report.emit_result("startup-census", startup_census().await);
 
+    // ── 28. a running scene outgrows its buffers. ───────────────────────────
+    if filter
+        .as_ref()
+        .is_none_or(|f| f.iter().any(|f| f == "live-buffer-growth"))
+    {
+        for (name, forward) in [
+            ("live-buffer-growth", false),
+            ("live-buffer-growth:forward", true),
+        ] {
+            set_hud(&format!("player-tests: {name}"));
+            report.emit_result(name, live_buffer_growth(forward).await);
+        }
+    }
+
     // ── 27. what is replaced or not needed takes no GPU memory. ─────────────
     if filter
         .as_ref()
@@ -3917,6 +3931,136 @@ async fn large_canvas_bucket_is_shaded(msaa: bool) -> Result<String> {
         large.len(),
         SMALL.0,
         SMALL.1
+    ))
+}
+
+/// Check 28 — `live-buffer-growth`. A buffer that has to grow is replaced, and
+/// the old one is destroyed a few submits later. A bind group that isn't
+/// rebuilt then makes every following frame fail. Grows the buffers a running
+/// scene can grow one at a time, with an opaque mesh, a transparent one and (on the
+/// default path) a decal in view, and draws enough frames after each.
+async fn live_buffer_growth(forward: bool) -> Result<String> {
+    use awsm_renderer::features::OpaquePath;
+    use awsm_renderer::materials::pbr::PbrMaterial;
+    use awsm_renderer::materials::{Material, MaterialAlphaMode, MaterialKey};
+    use awsm_renderer::raw_mesh::RawMeshData;
+    use awsm_renderer::textures::TextureTransform;
+    use awsm_renderer::transforms::Transform;
+    use glam::{Mat4, Vec3};
+
+    fn pbr(renderer: &mut AwsmRenderer, mode: MaterialAlphaMode) -> MaterialKey {
+        let mut material = PbrMaterial::new(mode, true);
+        material.base_color_factor = [0.2, 0.8, 0.2, 0.5];
+        renderer.materials.insert(
+            Material::Pbr(Box::new(material)),
+            &renderer.textures,
+            &renderer.dynamic_materials,
+            &renderer.extras_pool,
+        )
+    }
+    let quad = || RawMeshData {
+        positions: vec![
+            [-1.0, -1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+        ],
+        normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
+        indices: vec![0, 1, 2, 0, 2, 3],
+        ..Default::default()
+    };
+    let at = |x: f32, z: f32| Transform {
+        translation: Vec3::new(x, 0.0, z),
+        ..Transform::IDENTITY
+    };
+
+    let features = RendererFeatures {
+        opaque_path: if forward {
+            OpaquePath::Forward
+        } else {
+            OpaquePath::Visibility
+        },
+        decals: !forward,
+        ..Default::default()
+    };
+    let (mut renderer, _canvas) = create_renderer(features).await?;
+    push_validation_scope(&renderer)?;
+    const STEPS: [&str; 5] = [
+        "the first load",
+        "transforms",
+        "texture transforms",
+        "materials",
+        "meshes",
+    ];
+    let outcome: Result<()> = async {
+        let r = &mut renderer;
+        let mut opaque = None;
+        for step in STEPS {
+            match step {
+                "the first load" => {
+                    for (mode, z) in [
+                        (MaterialAlphaMode::Opaque, 0.0),
+                        (MaterialAlphaMode::Blend, 0.5),
+                    ] {
+                        let material = pbr(r, mode);
+                        let transform = r.transforms.insert(at(0.0, z), None);
+                        let mesh = r
+                            .add_raw_mesh(quad(), transform, material)
+                            .map_err(|e| anyhow!("add_raw_mesh: {e}"))?;
+                        opaque.get_or_insert(mesh);
+                    }
+                    if !forward {
+                        r.insert_decal(Mat4::IDENTITY, 0, 1.0)
+                            .map_err(|e| anyhow!("insert_decal: {e}"))?;
+                    }
+                    r.commit_load(|_| {})
+                        .await
+                        .map_err(|e| anyhow!("commit_load: {e}"))?;
+                }
+                "transforms" => {
+                    for _ in 0..100 {
+                        r.transforms.insert(Transform::IDENTITY, None);
+                    }
+                }
+                "texture transforms" => {
+                    for _ in 0..100 {
+                        r.textures
+                            .insert_texture_transform(&TextureTransform::identity());
+                    }
+                }
+                "materials" => {
+                    for _ in 0..200 {
+                        pbr(r, MaterialAlphaMode::Opaque);
+                    }
+                }
+                _ => {
+                    let mesh = opaque.ok_or_else(|| anyhow!("no first mesh"))?;
+                    for i in 0..600 {
+                        let transform = r.transforms.insert(at(0.0, -0.01 * i as f32), None);
+                        r.duplicate_mesh_with_transform(mesh, transform)
+                            .map_err(|e| anyhow!("duplicate_mesh_with_transform: {e}"))?;
+                    }
+                }
+            }
+            run_frames(r, Vec3::ZERO, 1.0, 8, |_| Vec3::new(0.0, 0.0, 4.0)).await?;
+            if let Some(message) = pop_validation_scope(r).await? {
+                push_validation_scope(r)?;
+                return Err(anyhow!("{step}: GPU validation error: {message}"));
+            }
+            push_validation_scope(r)?;
+        }
+        Ok(())
+    }
+    .await;
+    let error = pop_validation_scope(&renderer).await;
+    destroy_renderer(renderer);
+    outcome?;
+    if let Some(message) = error? {
+        return Err(anyhow!("GPU validation error: {message}"));
+    }
+    Ok(format!(
+        "{}: 8 frames after each, no GPU validation error",
+        STEPS.join(", ")
     ))
 }
 

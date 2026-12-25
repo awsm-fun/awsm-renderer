@@ -486,7 +486,9 @@ impl AwsmRenderer {
             let (uniform, _bytes) =
                 build_edge_layout_uniform(&self.gpu, bucket_count, max_edge_budget)?;
             self.material_edge_buffers = Some(edge_buffers);
-            self.material_edge_layout_uniform = Some(uniform);
+            if let Some(old) = self.material_edge_layout_uniform.replace(uniform) {
+                self.gpu.retire_buffer(old);
+            }
         }
 
         // MSAA on → off transition: tear the edge buffers back down, mirroring
@@ -508,7 +510,9 @@ impl AwsmRenderer {
             if let Some(edge_buffers) = self.material_edge_buffers.take() {
                 edge_buffers.retire(&self.gpu);
             }
-            self.material_edge_layout_uniform = None;
+            if let Some(uniform) = self.material_edge_layout_uniform.take() {
+                self.gpu.retire_buffer(uniform);
+            }
         }
 
         // The prep pass's compact edge-shadow texture (~8 MB) follows the

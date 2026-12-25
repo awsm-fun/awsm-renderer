@@ -650,7 +650,10 @@ impl MaterialPrepRenderPass {
             return Ok(false);
         }
         let layers = existing.layers;
-        self.edge_shadow = Some(EdgeShadowBuffer::new(gpu, new_budget, layers)?);
+        let new = EdgeShadowBuffer::new(gpu, new_budget, layers)?;
+        if let Some(old) = self.edge_shadow.replace(new) {
+            gpu.retire_texture(old.texture);
+        }
         Ok(true)
     }
 

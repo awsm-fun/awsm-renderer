@@ -346,6 +346,10 @@ impl BindGroups {
 
         let mut functions_to_call = HashSet::new();
 
+        // A buffer that is replaced is destroyed soon after. Every group that
+        // binds it has to be listed here: one that keeps the old buffer makes
+        // every later submit fail. The live-buffer-growth check in player-tests
+        // covers the ones a running scene can grow.
         for create in create_list {
             match create {
                 BindGroupCreate::CameraHud => {
@@ -371,6 +375,7 @@ impl BindGroups {
                     functions_to_call.insert(FunctionToCall::MaterialPrep);
                 }
                 BindGroupCreate::TransformsResize => {
+                    functions_to_call.insert(FunctionToCall::OpaqueMain);
                     functions_to_call.insert(FunctionToCall::GeometryTransformMaterials);
                     functions_to_call.insert(FunctionToCall::TransparentMain);
                     functions_to_call.insert(FunctionToCall::TransparentMeshMaterial);
@@ -378,6 +383,7 @@ impl BindGroups {
                     functions_to_call.insert(FunctionToCall::MaterialPrep);
                 }
                 BindGroupCreate::MaterialResize => {
+                    functions_to_call.insert(FunctionToCall::TransparentMain);
                     functions_to_call.insert(FunctionToCall::GeometryTransformMaterials);
                     functions_to_call.insert(FunctionToCall::GeometryMasked);
                     functions_to_call.insert(FunctionToCall::ShadowMasked);
@@ -474,6 +480,8 @@ impl BindGroups {
                     functions_to_call.insert(FunctionToCall::ShadowMasked);
                 }
                 BindGroupCreate::TextureTransformsResize => {
+                    functions_to_call.insert(FunctionToCall::OpaqueMain);
+                    functions_to_call.insert(FunctionToCall::TransparentMain);
                     functions_to_call.insert(FunctionToCall::OpaqueTextures);
                     functions_to_call.insert(FunctionToCall::TransparentTextures);
                     functions_to_call.insert(FunctionToCall::GeometryMasked);
@@ -515,6 +523,8 @@ impl BindGroups {
                     functions_to_call.insert(FunctionToCall::TransparentMain);
                 }
                 BindGroupCreate::MaterialMeshMetaResize => {
+                    functions_to_call.insert(FunctionToCall::MaterialDecalMain);
+                    functions_to_call.insert(FunctionToCall::TransparentMeshMaterial);
                     // The TAA reactive seed reads the material meta (no-op
                     // while TAA is off); the overlay's debug counters are
                     // sized to it.
