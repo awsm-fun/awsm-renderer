@@ -55,6 +55,7 @@ paths.
 | | |
 | --- | --- |
 | `gpu_culling`, `decals`, `coverage_lod`, `picking`, `virtual_geometry`, TAA | They need the visibility buffer or motion vectors. Asking for one is an error: `AwsmError::ForwardUnsupported` |
+| TAA in the settings menu | An app that uses awsm-renderer-kit starts from `SettingsConfig::forward()` (kit 0.1.15), which leaves TAA out. The kit's default settings pick it on a desktop, and the app wouldn't start |
 | SSR | Stays off, with a warning. The rest of the post-processing works |
 | Hooks before the world pass | They run, but there is no scene depth yet, and `begin_world_geometry_extension_pass` is an error |
 | Turning on `cast_shadows` after the load | No shadow, with a warning: the mesh needs geometry that is only made while loading |
