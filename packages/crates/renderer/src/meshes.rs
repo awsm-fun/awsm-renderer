@@ -517,7 +517,7 @@ impl AwsmRenderer {
         // matching guard in `add_raw_mesh`): an opaque dynamic material's
         // author WGSL targets the opaque contract and can't compile against
         // the transparent fragment.
-        if !self.materials.is_transparency_pass(mesh.material_key) {
+        if !self.materials.wants_forward_pipeline(mesh.material_key) {
             return Ok(());
         }
         let writes_depth = self.materials.transparent_writes_depth(mesh.material_key);
@@ -553,6 +553,7 @@ impl AwsmRenderer {
                 self.features.depth().compare(),
                 self.features.reverse_z,
                 writes_depth,
+                self.materials.is_forward_opaque(mesh.material_key),
                 mat_base,
                 mat_pbr_features,
                 dynamic_shader_id,
@@ -926,7 +927,18 @@ impl Meshes {
         + Self::ATTRIBUTE_DATA_INITIAL_SIZE;
 
     /// Creates mesh storage and GPU buffers.
-    pub fn new(gpu: &AwsmRendererWebGpu) -> Result<Self> {
+    pub fn new(gpu: &AwsmRendererWebGpu, forward: bool) -> Result<Self> {
+        // The forward path is for small scenes: start small and let the
+        // buffers grow. Powers of two, so the first write doesn't replace them.
+        let (pool_size, indices_size, transparency_size) = if forward {
+            (1 << 16, 1 << 16, 1 << 20)
+        } else {
+            (
+                Self::MESH_GEOMETRY_POOL_INITIAL_SIZE,
+                Self::INDICES_INITIAL_SIZE,
+                Self::TRANSPARENCY_GEOMETRY_INITIAL_SIZE,
+            )
+        };
         let deform_data = deform_data::DeformData::new(gpu, "Mesh Deform Data")?;
 
         Ok(Self {
@@ -942,13 +954,13 @@ impl Meshes {
             buffer_infos: MeshBufferInfos::new(),
             // Merged geometry pool: vis_data + attr_index + attr_data per mesh.
             mesh_geometry_pool_buffers: DynamicStorageBuffer::new(
-                Self::MESH_GEOMETRY_POOL_INITIAL_SIZE,
+                pool_size,
                 Some("MeshGeometryPool".to_string()),
             ),
             mesh_geometry_pool_gpu_buffer: gpu.create_buffer(
                 &BufferDescriptor::new(
                     Some("MeshGeometryPool"),
-                    Self::MESH_GEOMETRY_POOL_INITIAL_SIZE,
+                    pool_size,
                     BufferUsage::new()
                         .with_copy_dst()
                         .with_vertex()
@@ -960,13 +972,13 @@ impl Meshes {
             mesh_geometry_pool_dirty: true,
             // visibility index
             visibility_geometry_index_buffers: DynamicStorageBuffer::new(
-                Self::INDICES_INITIAL_SIZE,
+                indices_size,
                 Some("MeshVisibilityIndex".to_string()),
             ),
             visibility_geometry_index_gpu_buffer: gpu.create_buffer(
                 &BufferDescriptor::new(
                     Some("MeshVisibilityIndex"),
-                    Self::INDICES_INITIAL_SIZE,
+                    indices_size,
                     BufferUsage::new().with_copy_dst().with_index(),
                 )
                 .into(),
@@ -974,13 +986,13 @@ impl Meshes {
             visibility_geometry_index_dirty: true,
             // transparency geometry
             transparency_geometry_data_buffers: DynamicStorageBuffer::new(
-                Self::TRANSPARENCY_GEOMETRY_INITIAL_SIZE,
+                transparency_size,
                 Some("MeshTransparencyData".to_string()),
             ),
             transparency_geometry_data_gpu_buffer: gpu.create_buffer(
                 &BufferDescriptor::new(
                     Some("MeshTransparencyData"),
-                    Self::TRANSPARENCY_GEOMETRY_INITIAL_SIZE,
+                    transparency_size,
                     BufferUsage::new().with_copy_dst().with_vertex(),
                 )
                 .into(),
@@ -1254,7 +1266,12 @@ impl Meshes {
             let reps = GeometryReps::from_kinds(bound.iter().filter_map(|&mk| {
                 let mesh = self.list.get(mk)?;
                 let material = materials.get(mesh.material_key).ok()?;
-                Some(geometry_kind(material, mesh.hud))
+                Some(geometry_kind(
+                    material,
+                    mesh.hud,
+                    materials.forward_opaque(),
+                    mesh.cast_shadows,
+                ))
             }));
             let want_visibility = reps.visibility;
             let want_transparency = reps.transparency;

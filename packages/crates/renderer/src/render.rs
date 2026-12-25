@@ -1013,14 +1013,19 @@ impl AwsmRenderer {
         // tile count. The grow-with-2x path keeps the reallocation
         // away from the steady-state per-frame work. Reset the header
         // every frame so the atomic counters start at 0.
-        if self
-            .material_classify_buffers
-            .ensure_capacity(&self.gpu, tile_count)?
+        // The forward path has no visibility buffer to classify.
+        let forward = self.features.opaque_path.is_forward();
+        if !forward
+            && self
+                .material_classify_buffers
+                .ensure_capacity(&self.gpu, tile_count)?
         {
             self.bind_groups
                 .mark_create(BindGroupCreate::MaterialClassifyBuffersResize);
         }
-        self.material_classify_buffers.reset_header(&self.gpu)?;
+        if !forward {
+            self.material_classify_buffers.reset_header(&self.gpu)?;
+        }
 
         // (Light-culling per-frame setup runs earlier, before the cull
         // dispatch writes into `light_culling_buffers.storage_buffer`.)
@@ -1423,7 +1428,7 @@ impl AwsmRenderer {
             }
         }
 
-        {
+        if !forward {
             let _maybe_span_guard =
                 crate::profiling::cpu_scope(&self.logging, "Geometry RenderPass", true);
 
@@ -1446,7 +1451,7 @@ impl AwsmRenderer {
         // forward-shaded (transparent-pipeline) HUD pass moves after the
         // resolve (03 §5.4, below).
         let hud_after_taa = ctx.anti_aliasing.taa.is_some() && self.render_passes.taa.is_some();
-        if !renderables.hud.is_empty() {
+        if !forward && !renderables.hud.is_empty() {
             let _maybe_span_guard =
                 crate::profiling::cpu_scope(&self.logging, "HUD Geometry RenderPass", true);
 
@@ -1557,7 +1562,7 @@ impl AwsmRenderer {
                 .render_passes
                 .material_opaque
                 .writes_every_pixel(&ctx, renderables.opaque);
-        if !opaque_writes_every_pixel {
+        if !forward && !opaque_writes_every_pixel {
             let _maybe_span_guard =
                 crate::profiling::cpu_scope(&self.logging, "Clear opaque", true);
 
@@ -1574,7 +1579,7 @@ impl AwsmRenderer {
         // produces the indirect-dispatch args + tile buckets the
         // opaque pipelines consume below. Runs once per frame; cheap
         // (~few hundred microseconds on a 4K viewport).
-        {
+        if !forward {
             let _maybe_span_guard =
                 crate::profiling::cpu_scope(&self.logging, "Material Classify RenderPass", true);
             // Priority 3 — reset the edge-buffer header (counters +
@@ -1617,7 +1622,7 @@ impl AwsmRenderer {
             overlay.render(&ctx, &self.render_passes.geometry, renderables.opaque)?;
         }
 
-        {
+        if !forward {
             let _maybe_span_guard =
                 crate::profiling::cpu_scope(&self.logging, "Material Opaque RenderPass", true);
 
@@ -1673,10 +1678,11 @@ impl AwsmRenderer {
         // mips for hardware-filtered background sampling at refraction
         // points instead of a multi-tap blur. Skipped entirely on frames
         // with no transmissive material — they pay zero overhead.
-        let scene_has_transmission = renderables
-            .transparent
-            .iter()
-            .any(|r| self.materials.has_transmission(r.material_key()));
+        let scene_has_transmission = !forward
+            && renderables
+                .transparent
+                .iter()
+                .any(|r| self.materials.has_transmission(r.material_key()));
         if scene_has_transmission {
             let _maybe_span_guard =
                 crate::profiling::cpu_scope(&self.logging, "Opaque Mipgen", true);
@@ -1703,7 +1709,8 @@ impl AwsmRenderer {
         // two full-screen round trips to memory at 4 x 8 bytes a pixel. The
         // decal composite and a `before_transparent_pass` hook draw in passes
         // of their own, so they still need it done first.
-        let blit_in_world_pass = ctx.anti_aliasing.msaa_sample_count == Some(4)
+        let blit_in_world_pass = !forward
+            && ctx.anti_aliasing.msaa_sample_count == Some(4)
             && hooks
                 .and_then(|h| h.before_transparent_pass.as_ref())
                 .is_none()
@@ -1713,7 +1720,9 @@ impl AwsmRenderer {
                     .as_ref()
                     .is_some_and(|decals| !decals.is_empty()));
 
-        if !blit_in_world_pass {
+        // Forward: there is no opaque image to copy, opaque meshes are drawn into
+        // the target directly.
+        if !forward && !blit_in_world_pass {
             let _maybe_span_guard =
                 crate::profiling::cpu_scope(ctx.logging, "Opaque to Transparent Blit", true);
 
@@ -2034,7 +2043,44 @@ impl AwsmRenderer {
         } else {
             None
         };
-        if let Some(hook) = before_hook {
+        if forward {
+            // One pass for everything: opaque front to back, the sky where
+            // nothing covered it, lines, then transparent back to front. A
+            // `before_transparent_pass` hook draws in passes of its own
+            // between lines and transparents, so it splits the pass in two.
+            let _maybe_span_guard =
+                crate::profiling::cpu_scope(&self.logging, "Forward RenderPass", true);
+            // Depth is only stored for whoever reads or tests it afterwards.
+            let keep_depth = hooks.is_some()
+                || ctx.post_processing.dof
+                || ctx.post_processing.atmosphere.mode != crate::post_process::AtmosphereMode::Off;
+            let render_pass =
+                ctx.begin_forward_pass_timed(keep_color || before_hook.is_some(), keep_depth)?;
+            self.render_passes
+                .material_transparent
+                .draw(&ctx, &render_pass, renderables.opaque)?;
+            if let Some(sky) = self.render_passes.forward_sky.as_ref() {
+                sky.draw(&ctx, &render_pass)?;
+            }
+            self.lines.draw(&ctx, &render_pass)?;
+            if let Some(hook) = before_hook {
+                render_pass.end();
+                hook(&ctx)?;
+                self.render_passes.material_transparent.render(
+                    &ctx,
+                    renderables.transparent,
+                    false,
+                    keep_color,
+                )?;
+            } else {
+                self.render_passes.material_transparent.draw(
+                    &ctx,
+                    &render_pass,
+                    renderables.transparent,
+                )?;
+                render_pass.end();
+            }
+        } else if let Some(hook) = before_hook {
             // The hook draws between lines and transparents in passes of its
             // own, so the seed gets a pass of its own too (first: it clears
             // the mask).
@@ -2629,7 +2675,7 @@ impl AwsmRenderer {
             .iter()
             .filter(|(mesh_key, mesh)| {
                 !mesh.hud
-                    && self.materials.is_transparency_pass(mesh.material_key)
+                    && self.materials.wants_forward_pipeline(mesh.material_key)
                     && self
                         .render_passes
                         .material_transparent
@@ -2664,7 +2710,7 @@ impl AwsmRenderer {
             // Only warm transparent pipelines for meshes that route to the
             // transparent pass — an opaque (incl. opaque-dynamic) material's
             // fragment can't compile against the transparent contract.
-            if !self.materials.is_transparency_pass(mesh.material_key) {
+            if !self.materials.wants_forward_pipeline(mesh.material_key) {
                 continue;
             }
             let unkeyed = self
@@ -2699,6 +2745,7 @@ impl AwsmRenderer {
                 mesh_key,
                 buffer_info_key,
                 writes_depth,
+                opaque: self.materials.is_forward_opaque(mesh.material_key),
                 base,
                 pbr_features,
                 dynamic_shader_id,
@@ -3278,6 +3325,48 @@ impl<'a> RenderContext<'a> {
             )?;
         }
         Ok(render_pass)
+    }
+
+    /// Begins the world pass of the forward path: the same targets as
+    /// [`Self::begin_world_transparent_pass_timed`], but cleared, because every
+    /// opaque mesh and the sky are drawn in it too. `keep_color` as there;
+    /// `keep_depth`: something reads or tests the depth afterwards.
+    pub(crate) fn begin_forward_pass_timed(
+        &'a self,
+        keep_color: bool,
+        keep_depth: bool,
+    ) -> Result<RenderPassEncoder> {
+        let msaa_on = self.anti_aliasing.msaa_sample_count.is_some();
+        let store = |keep| {
+            if keep {
+                StoreOp::Store
+            } else {
+                StoreOp::Discard
+            }
+        };
+        let mut color = ColorAttachment::new(
+            &self.render_texture_views.transparent,
+            LoadOp::Clear,
+            store(!msaa_on || keep_color),
+        );
+        if msaa_on {
+            color = color.with_resolve_target(&self.render_texture_views.composite);
+        }
+        Ok(self.command_encoder.begin_render_pass(
+            &RenderPassDescriptor {
+                label: Some("Forward Pass"),
+                color_attachments: vec![color],
+                depth_stencil_attachment: Some(
+                    DepthStencilAttachment::new(&self.render_texture_views.depth)
+                        .with_depth_load_op(LoadOp::Clear)
+                        .with_depth_clear_value(self.features.depth().clear_value())
+                        .with_depth_store_op(store(keep_depth)),
+                ),
+                timestamp_writes: self.gpu_timestamps.and_then(|t| t.writes_for("Forward")),
+                ..Default::default()
+            }
+            .into(),
+        )?)
     }
 
     /// Begins a HUD transparent pass using the shared transparent color target and HUD depth.

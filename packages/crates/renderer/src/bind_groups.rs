@@ -674,7 +674,17 @@ impl BindGroups {
         let features = ctx.features;
         let mut picker = picker;
         let picker_present = picker.is_some();
+        let visibility_path = !features.opaque_path.is_forward();
         let allow_function = |f: FunctionToCall| match f {
+            // The passes the forward path does not run.
+            FunctionToCall::GeometryMasked
+            | FunctionToCall::MaterialClassify
+            | FunctionToCall::MaterialPrep
+            | FunctionToCall::MaterialPrepEdge
+            | FunctionToCall::MaterialOpaqueEdge
+            | FunctionToCall::OpaqueLights
+            | FunctionToCall::OpaqueTextures
+            | FunctionToCall::OpaqueShadows => visibility_path,
             FunctionToCall::Hzb
             | FunctionToCall::Occlusion
             | FunctionToCall::OcclusionCompaction => features.gpu_culling,
@@ -724,10 +734,14 @@ impl BindGroups {
                     render_passes.shadow_masked.bind_group.recreate(&ctx)?;
                 }
                 FunctionToCall::OpaqueMain => {
-                    render_passes
-                        .material_opaque
-                        .bind_groups
-                        .recreate_main(&ctx)?;
+                    if let Some(sky) = render_passes.forward_sky.as_mut() {
+                        sky.recreate(&ctx)?;
+                    } else {
+                        render_passes
+                            .material_opaque
+                            .bind_groups
+                            .recreate_main(&ctx)?;
+                    }
                 }
                 FunctionToCall::OpaqueLights => {
                     render_passes

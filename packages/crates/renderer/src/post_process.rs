@@ -319,6 +319,7 @@ impl AwsmRenderer {
         if self.post_processing == pp {
             return Ok(());
         }
+        crate::renderer::check_forward_config(&self.features, &self.anti_aliasing, &pp)?;
         // Only the pipeline-VARIANT fields force a shader recompile. Exposure and
         // the bloom params are LIVE uniforms written per-frame from config, so
         // tweaking them (the common tuning case) must NOT recompile — just swap

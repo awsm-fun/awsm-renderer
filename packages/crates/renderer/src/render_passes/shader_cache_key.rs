@@ -9,6 +9,7 @@ use crate::render_passes::{
     coverage::shader::cache_key::ShaderCacheKeyCoverage,
     display::shader::cache_key::ShaderCacheKeyDisplay,
     effects::shader::cache_key::ShaderCacheKeyEffects,
+    forward_sky::shader::cache_key::ShaderCacheKeyForwardSky,
     geometry::shader::cache_key::ShaderCacheKeyGeometry,
     geometry::shader::custom_vertex_cache_key::ShaderCacheKeyGeometryCustomVertex,
     geometry::shader::masked_cache_key::ShaderCacheKeyGeometryMasked,
@@ -49,6 +50,8 @@ pub enum ShaderCacheKeyRenderPass {
     /// [`ShaderCacheKeyGeometryMaskedCustomVertex`].
     GeometryMaskedCustomVertex(ShaderCacheKeyGeometryMaskedCustomVertex),
     HzbSeed(ShaderCacheKeyHzbSeed),
+    /// The sky on the forward path.
+    ForwardSky(ShaderCacheKeyForwardSky),
     HzbReduce(ShaderCacheKeyHzbReduce),
     /// Bloom pyramid down-sample (prefilter + plain 13-tap variants).
     BloomDownsample(ShaderCacheKeyBloomDownsample),

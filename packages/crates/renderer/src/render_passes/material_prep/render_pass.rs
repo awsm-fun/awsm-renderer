@@ -80,6 +80,7 @@ pub enum PrepPipelineSlot {
 
 /// Phase-2 output of [`MaterialPrepPipelines::build_descriptors`]: the pooled
 /// compute cache keys + the slot each resolves to.
+#[derive(Default)]
 pub struct MaterialPrepPrewarmDescriptors {
     pub pipeline_cache_keys: Vec<ComputePipelineCacheKey>,
     pub slots: Vec<PrepPipelineSlot>,

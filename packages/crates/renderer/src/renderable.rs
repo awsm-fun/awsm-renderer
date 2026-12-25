@@ -141,6 +141,8 @@ impl AwsmRenderer {
             }
         }
 
+        let forward = self.features.opaque_path.is_forward();
+
         // Phase 2: build a `Renderable` per visible key (re-fetch the mesh —
         // O(1) `SlotMap` index). Index iteration keeps `pool.visible` (read)
         // disjoint from `pool.opaque`/etc (written) under the borrow checker.
@@ -260,7 +262,10 @@ impl AwsmRenderer {
                 cull_mode,
                 hud: mesh.hud,
                 material_key: routing_material,
-                geometry_render_pipeline_key: self
+                geometry_render_pipeline_key: if forward {
+                    None // no geometry pass
+                } else {
+                    self
                     .render_passes
                     .geometry
                     .pipelines
@@ -287,7 +292,8 @@ impl AwsmRenderer {
                             "geometry pipeline key lookup failed for mesh {mesh_key:?}: {err:?}"
                         );
                     })
-                    .ok(),
+                    .ok()
+                },
                 geometry_masked_render_pipeline_key,
                 geometry_custom_vertex_render_pipeline_key,
                 geometry_masked_custom_vertex_render_pipeline_key,
@@ -333,6 +339,7 @@ impl AwsmRenderer {
                 mesh.has_visibility_geometry,
                 mesh.has_transparency_geometry,
                 wants_transparency,
+                forward,
             ) {
                 RenderableRoute::Hud => pool.hud.push(renderable),
                 RenderableRoute::Opaque => pool.opaque.push(renderable),
@@ -381,7 +388,8 @@ fn geometry_sort_renderable(
             a.geometry_render_pipeline_key,
             b.geometry_render_pipeline_key,
         ) {
-            (None, None) => return std::cmp::Ordering::Equal,
+            // No pipeline to group by (the forward path): front to back.
+            (None, None) => {}
             (None, Some(_)) => return std::cmp::Ordering::Greater,
             (Some(_), None) => return std::cmp::Ordering::Less,
             (Some(key_a), Some(key_b)) => {
@@ -655,9 +663,17 @@ fn route_renderable(
     has_visibility_geometry: bool,
     has_transparency_geometry: bool,
     wants_transparency: bool,
+    forward: bool,
 ) -> RenderableRoute {
     if hud {
         RenderableRoute::Hud
+    } else if forward {
+        // Everything is drawn from the transparency geometry.
+        match (has_transparency_geometry, wants_transparency) {
+            (false, _) => RenderableRoute::Skip,
+            (true, true) => RenderableRoute::Transparent,
+            (true, false) => RenderableRoute::Opaque,
+        }
     } else if has_visibility_geometry && !(wants_transparency && has_transparency_geometry) {
         // Has visibility geometry, and isn't a both-buffer mesh that the material
         // wants drawn transparent → geometry/opaque pass.
@@ -700,37 +716,59 @@ mod tests {
 
     // (hud, has_visibility, has_transparency, wants_transparency) -> route
     #[test]
+    fn forward_routes_everything_with_transparency_geometry() {
+        use RenderableRoute::*;
+        assert_eq!(route_renderable(false, false, true, false, true), Opaque);
+        // A shadow caster also has the visibility geometry.
+        assert_eq!(route_renderable(false, true, true, false, true), Opaque);
+        assert_eq!(
+            route_renderable(false, false, true, true, true),
+            Transparent
+        );
+        assert_eq!(route_renderable(false, true, false, false, true), Skip);
+    }
+
+    #[test]
     fn routes_by_geometry_not_classification() {
         use RenderableRoute::*;
 
         // Normal opaque mesh.
-        assert_eq!(route_renderable(false, true, false, false), Opaque);
+        assert_eq!(route_renderable(false, true, false, false, false), Opaque);
         // Normal transparent mesh.
-        assert_eq!(route_renderable(false, false, true, true), Transparent);
+        assert_eq!(
+            route_renderable(false, false, true, true, false),
+            Transparent
+        );
         // HUD always wins.
-        assert_eq!(route_renderable(true, true, false, false), Hud);
-        assert_eq!(route_renderable(true, false, true, true), Hud);
+        assert_eq!(route_renderable(true, true, false, false, false), Hud);
+        assert_eq!(route_renderable(true, false, true, true, false), Hud);
 
         // THE BUG: transparency-only mesh whose material classification drifted to
         // opaque (wants_transparency=false). Must NOT go to the opaque pass (that
         // raised VisibilityGeometryBufferNotFound and killed the frame) — it has
         // transparency geometry, so route there.
-        assert_eq!(route_renderable(false, false, true, false), Transparent);
+        assert_eq!(
+            route_renderable(false, false, true, false, false),
+            Transparent
+        );
 
         // Symmetric drift: opaque-only mesh misclassified as transparent. Routing it
         // transparent would crash the transparency pass; draw it opaque instead.
-        assert_eq!(route_renderable(false, true, false, true), Opaque);
+        assert_eq!(route_renderable(false, true, false, true, false), Opaque);
 
         // No geometry yet (mid-upload): skip, don't crash a pass.
-        assert_eq!(route_renderable(false, false, false, false), Skip);
-        assert_eq!(route_renderable(false, false, false, true), Skip);
+        assert_eq!(route_renderable(false, false, false, false, false), Skip);
+        assert_eq!(route_renderable(false, false, false, true, false), Skip);
 
         // Both buffers present — the dedup case (§7): one geometry bound to both an
         // opaque and a transparent material builds both reps, and each instance
         // routes by its own material's classification. This is also the free
         // opaque↔blend live-reassignment path (set_mesh_material flips the pass
         // without a rebuild when the geometry already carries both kinds).
-        assert_eq!(route_renderable(false, true, true, true), Transparent);
-        assert_eq!(route_renderable(false, true, true, false), Opaque);
+        assert_eq!(
+            route_renderable(false, true, true, true, false),
+            Transparent
+        );
+        assert_eq!(route_renderable(false, true, true, false, false), Opaque);
     }
 }

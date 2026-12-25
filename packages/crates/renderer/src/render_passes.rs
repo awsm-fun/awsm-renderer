@@ -6,6 +6,7 @@ pub mod cluster_lod;
 pub mod coverage;
 pub mod display;
 pub mod effects;
+pub mod forward_sky;
 pub mod geometry;
 pub mod hzb;
 pub mod light_culling;
@@ -129,6 +130,9 @@ pub struct RenderPasses {
     pub material_decal: Option<MaterialDecalRenderPass>,
     pub material_opaque: MaterialOpaqueRenderPass,
     pub material_transparent: MaterialTransparentRenderPass,
+    /// The sky of the forward path. `None` on the visibility path, where the
+    /// opaque pass writes the sky.
+    pub forward_sky: Option<forward_sky::render_pass::ForwardSkyRenderPass>,
     pub effects: EffectsRenderPass,
     /// COD/Jimenez mip-pyramid bloom pass. LAZY: `None` until
     /// `post_processing.bloom` is on — built at boot only when the builder's
@@ -253,6 +257,8 @@ pub struct RenderPassesDescriptors {
     /// concatenates this onto the cross-renderer render pool.
     pub render_pipeline_cache_keys: Vec<RenderPipelineCacheKey>,
     ranges: RenderPassesRanges,
+    /// False on the forward path: no prep pass.
+    visibility_path: bool,
     per_pass_descs: RenderPassesPerPassDescs,
     /// Tiny initial HZB texture allocated against `ctx.gpu` during
     /// `describe_pipelines` so `from_resolved` doesn't need a gpu
@@ -323,6 +329,7 @@ struct RenderPassesRanges {
 /// captured in the cache keys themselves (e.g. the opaque pass's
 /// `slots`, or the decal pass's `is_msaa`).
 struct RenderPassesPerPassDescs {
+    forward_sky: Option<forward_sky::render_pass::ForwardSkyRenderPass>,
     geometry: crate::render_passes::geometry::pipeline::GeometryPrewarmDescriptors,
     light_culling: LightCullingPrewarmDescriptors,
     material_prep: MaterialPrepPrewarmDescriptors,
@@ -570,12 +577,18 @@ impl RenderPasses {
         // at cold-boot. Inactive branch fills on first
         // set_anti_aliasing flip.
         let multisampled_geometry = ctx.anti_aliasing.has_msaa_checked()?;
-        shader_cache_keys.extend(GeometryPipelines::shader_cache_keys(
-            crate::render_passes::geometry::pipeline::GeometryTargets::from_aa(
-                ctx.anti_aliasing,
-                ctx.render_texture_formats,
-            ),
-        ));
+        // The forward path has no geometry, prep, classify or opaque pass: it
+        // compiles nothing for them. (Their bind-group layouts are only
+        // registrations, and the shadow passes use the geometry ones.)
+        let visibility_path = !features.opaque_path.is_forward();
+        if visibility_path {
+            shader_cache_keys.extend(GeometryPipelines::shader_cache_keys(
+                crate::render_passes::geometry::pipeline::GeometryTargets::from_aa(
+                    ctx.anti_aliasing,
+                    ctx.render_texture_formats,
+                ),
+            ));
+        }
         // Light culling: one module, two entry points, MSAA-agnostic.
         shader_cache_keys.extend(LightCullingPipelines::shader_cache_keys(
             ctx.features.reverse_z,
@@ -583,13 +596,15 @@ impl RenderPasses {
         // Material prep: active MSAA branch only (the megashader module also
         // covers cs_prep_edge); the blur module rides along while denoise is
         // configured on.
-        shader_cache_keys.extend(MaterialPrepPipelines::shader_cache_keys(
-            multisampled_geometry,
-            ctx.prep_config,
-            ctx.features.reverse_z,
-            ctx.render_texture_formats
-                .taa_prep_velocity(ctx.anti_aliasing),
-        ));
+        if visibility_path {
+            shader_cache_keys.extend(MaterialPrepPipelines::shader_cache_keys(
+                multisampled_geometry,
+                ctx.prep_config,
+                ctx.features.reverse_z,
+                ctx.render_texture_formats
+                    .taa_prep_velocity(ctx.anti_aliasing),
+            ));
+        }
         if features.gpu_culling {
             shader_cache_keys.extend(HzbPipelines::shader_cache_keys(
                 ctx.anti_aliasing,
@@ -607,14 +622,16 @@ impl RenderPasses {
         // classify shader's cache key and triggers a recompile via the
         // same `ensure_keys` plumbing the orchestrator uses.
         let first_party_entries = crate::dynamic_materials::first_party_bucket_entries();
-        shader_cache_keys.extend(MaterialClassifyPipelines::shader_cache_keys(
-            ctx.gpu,
-            &first_party_entries,
-            ctx.anti_aliasing,
-            // Wide (SSR-descriptor) accumulator slots track ssr.enabled —
-            // same condition as the opaque write_ssr_descriptor axis.
-            ctx.post_processing.ssr.enabled,
-        ));
+        if visibility_path {
+            shader_cache_keys.extend(MaterialClassifyPipelines::shader_cache_keys(
+                ctx.gpu,
+                &first_party_entries,
+                ctx.anti_aliasing,
+                // Wide (SSR-descriptor) accumulator slots track ssr.enabled —
+                // same condition as the opaque write_ssr_descriptor axis.
+                ctx.post_processing.ssr.enabled,
+            ));
+        }
         if let Some(bg) = coverage_bg_single.as_ref() {
             shader_cache_keys.extend(CoveragePipelines::shader_cache_keys(bg));
         }
@@ -626,9 +643,11 @@ impl RenderPasses {
         // via `ensure_config_pipelines`. Only the bind groups (cheap layout
         // registrations) are built eagerly so the per-frame recreate arms and
         // the eventual lazy compile have their layouts ready.
-        shader_cache_keys.extend(MaterialOpaquePipelines::build_shader_cache_keys(
-            ctx, &opaque_bg,
-        )?);
+        if visibility_path {
+            shader_cache_keys.extend(MaterialOpaquePipelines::build_shader_cache_keys(
+                ctx, &opaque_bg,
+            )?);
+        }
 
         Ok(RenderPassesShaderPlan {
             bindings: RenderPassesBindings {
@@ -678,7 +697,7 @@ impl RenderPasses {
     pub async fn describe_pipelines<'a>(
         plan: RenderPassesShaderPlan,
         ctx: &mut RenderPassInitContext<'a>,
-        _features: &RendererFeatures,
+        features: &RendererFeatures,
     ) -> Result<RenderPassesDescriptors> {
         use crate::render_passes::coverage::pipeline::CoveragePipelines;
         use crate::render_passes::geometry::pipeline::GeometryPipelines;
@@ -692,6 +711,7 @@ impl RenderPasses {
         let mut compute_pool: Vec<ComputePipelineCacheKey> = Vec::new();
         let mut render_pool: Vec<RenderPipelineCacheKey> = Vec::new();
 
+        let visibility_path = !features.opaque_path.is_forward();
         // Geometry MSAA-lazy: only the active branch's 9 descriptors.
         let multisampled_geometry = ctx.anti_aliasing.has_msaa_checked()?;
         let geometry_descs = GeometryPipelines::build_descriptors(
@@ -736,12 +756,16 @@ impl RenderPasses {
         };
 
         let classify_first_party_entries = crate::dynamic_materials::first_party_bucket_entries();
-        let classify_descs = MaterialClassifyPipelines::build_descriptors(
-            ctx,
-            &bindings.classify_bg,
-            &classify_first_party_entries,
-        )
-        .await?;
+        let classify_descs = if visibility_path {
+            MaterialClassifyPipelines::build_descriptors(
+                ctx,
+                &bindings.classify_bg,
+                &classify_first_party_entries,
+            )
+            .await?
+        } else {
+            Default::default()
+        };
         let classify_range =
             compute_pool.len()..compute_pool.len() + classify_descs.pipeline_cache_keys.len();
         compute_pool.extend(classify_descs.pipeline_cache_keys.iter().cloned());
@@ -758,13 +782,17 @@ impl RenderPasses {
         // texture only when the MSAA edge-resolve path is actually live; the
         // blur pair only while denoise is configured on.
         let edge_resolve_enabled = multisampled_geometry && crate::edge_resolve_supported(ctx.gpu);
-        let material_prep_descs = MaterialPrepPipelines::build_descriptors_for_config(
-            ctx,
-            &bindings.material_prep_bg,
-            multisampled_geometry,
-            edge_resolve_enabled,
-        )
-        .await?;
+        let material_prep_descs = if visibility_path {
+            MaterialPrepPipelines::build_descriptors_for_config(
+                ctx,
+                &bindings.material_prep_bg,
+                multisampled_geometry,
+                edge_resolve_enabled,
+            )
+            .await?
+        } else {
+            Default::default()
+        };
         let material_prep_range =
             compute_pool.len()..compute_pool.len() + material_prep_descs.pipeline_cache_keys.len();
         compute_pool.extend(material_prep_descs.pipeline_cache_keys.iter().cloned());
@@ -773,7 +801,7 @@ impl RenderPasses {
         // opaque MSAA main bind group binds this view (binding 27)
         // unconditionally under MSAA; only the cs_prep_edge pipeline is
         // additionally support-gated. Single-sampled sessions skip the ~8 MB.
-        let prep_edge_shadow = if multisampled_geometry {
+        let prep_edge_shadow = if multisampled_geometry && visibility_path {
             Some(EdgeShadowBuffer::new(
                 ctx.gpu,
                 ctx.max_edge_budget,
@@ -806,8 +834,32 @@ impl RenderPasses {
         // see the classification comment in `describe_shaders`); they compile
         // at the first commit with a live decal via `ensure_config_pipelines`.
 
-        let opaque_descs =
-            MaterialOpaquePipelines::build_descriptors(ctx, &bindings.opaque_bg).await?;
+        let opaque_descs = if visibility_path {
+            MaterialOpaquePipelines::build_descriptors(ctx, &bindings.opaque_bg).await?
+        } else {
+            Default::default()
+        };
+
+        let forward_sky = if visibility_path {
+            None
+        } else {
+            let mut sky = forward_sky::render_pass::ForwardSkyRenderPass::new(
+                ctx.gpu,
+                ctx.bind_group_layouts,
+                ctx.pipeline_layouts,
+            )?;
+            sky.ensure_pipeline(
+                ctx.gpu,
+                ctx.shaders,
+                &mut ctx.pipelines.render,
+                ctx.pipeline_layouts,
+                ctx.render_texture_formats,
+                ctx.features.depth(),
+                ctx.anti_aliasing.msaa_sample_count,
+            )
+            .await?;
+            Some(sky)
+        };
         let opaque_range =
             compute_pool.len()..compute_pool.len() + opaque_descs.pipeline_cache_keys.len();
         compute_pool.extend(opaque_descs.pipeline_cache_keys.iter().cloned());
@@ -904,7 +956,9 @@ impl RenderPasses {
                 material_prep: material_prep_range,
                 opaque: opaque_range,
             },
+            visibility_path,
             per_pass_descs: RenderPassesPerPassDescs {
+                forward_sky,
                 geometry: geometry_descs,
                 light_culling: light_culling_descs,
                 material_prep: material_prep_descs,
@@ -947,6 +1001,7 @@ impl RenderPasses {
         let RenderPassesDescriptors {
             bindings,
             ranges,
+            visibility_path,
             per_pass_descs,
             hzb_texture,
             atmosphere_params,
@@ -1082,7 +1137,7 @@ impl RenderPasses {
             pending_clean_grid: std::cell::Cell::new(None),
         };
 
-        let material_prep = {
+        let material_prep = if visibility_path {
             let mut pipelines = MaterialPrepPipelines::default();
             pipelines.merge_resolved(
                 &per_pass_descs.material_prep,
@@ -1095,6 +1150,8 @@ impl RenderPasses {
                 pipelines,
                 per_pass_descs.prep_edge_shadow,
             ))
+        } else {
+            None
         };
 
         // Decal pass: bind groups only — the compute + classify + composite
@@ -1130,6 +1187,8 @@ impl RenderPasses {
             pipelines: transparent_pipelines,
         };
 
+        let forward_sky = per_pass_descs.forward_sky;
+
         let effects = EffectsRenderPass {
             bind_groups: effects_bg,
             pipelines: effects_pipelines,
@@ -1159,6 +1218,7 @@ impl RenderPasses {
             material_decal,
             material_opaque,
             material_transparent,
+            forward_sky,
             effects,
             bloom,
             volumetrics,

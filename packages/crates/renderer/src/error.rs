@@ -86,6 +86,11 @@ pub enum AwsmError {
     #[error("TAA is not available on this device: {0}")]
     TaaUnavailable(String),
 
+    /// [`OpaquePath::Forward`](crate::features::OpaquePath::Forward) cannot run
+    /// this feature.
+    #[error("{0} needs the visibility buffer: not available with OpaquePath::Forward")]
+    ForwardUnsupported(&'static str),
+
     #[error("TAA is not enabled: set_anti_aliasing(AntiAliasing::taa(..)) first")]
     TaaNotEnabled,
 

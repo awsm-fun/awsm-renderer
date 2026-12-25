@@ -45,6 +45,42 @@ impl FeatureToggle {
     }
 }
 
+/// How opaque (and alpha-tested) meshes are drawn.
+///
+/// Chosen when the renderer is built. Having both ready would cost the memory
+/// and the pipelines of both, which is what [`Self::Forward`] is there to save.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum OpaquePath {
+    /// Visibility buffer, then compute shading. Shades every pixel once
+    /// however much overlaps, and the cost of lights and shadows is shared.
+    #[default]
+    Visibility,
+    /// One forward pass for everything: opaque front to back, the sky, then
+    /// lines and transparent meshes, into the same target, with the GPU's own
+    /// MSAA.
+    ///
+    /// For small scenes (few draws, few lights, little overlap), above all on
+    /// phones: no visibility buffer, classify, prep or edge pass, so far less
+    /// memory traffic, memory and WGSL.
+    ///
+    /// Not available with it, because they read the visibility buffer or its
+    /// companions: `gpu_culling`, `decals`, `coverage_lod`, `picking`,
+    /// `virtual_geometry`, TAA and SSR. Asking for one is an error
+    /// ([`AwsmError::ForwardUnsupported`](crate::error::AwsmError::ForwardUnsupported)).
+    /// Transmissive materials draw, but see the environment behind them, not
+    /// the opaque meshes. The author contract of custom materials is
+    /// the same, minus the inputs that name a triangle of the visibility
+    /// buffer (see `docs/FORWARD.md`).
+    Forward,
+}
+
+impl OpaquePath {
+    /// True for [`Self::Forward`].
+    pub fn is_forward(self) -> bool {
+        self == Self::Forward
+    }
+}
+
 /// Per-renderer feature gates picked at construction time.
 ///
 /// Toggling a gate after `build()` requires a renderer rebuild — the
@@ -74,6 +110,12 @@ pub struct RendererFeatures {
     /// [`crate::depth_convention::DepthConvention`]. Shadows migrate in the
     /// stage-7 lockstep (they pin `DepthConvention::FORWARD` until then).
     pub reverse_z: bool,
+
+    /// How opaque meshes are drawn: through the visibility buffer (the
+    /// default) or forward, in the world transparent pass. See
+    /// [`OpaquePath`]. Construction-time: the path not chosen allocates and
+    /// compiles nothing.
+    pub opaque_path: OpaquePath,
 
     /// Enable projection decals. Allocates `decal_color` (~16 MB at
     /// 4K) + `decal_classify_buffers` (~17 MB at 4K) up-front and
@@ -216,6 +258,7 @@ impl Default for RendererFeatures {
         Self {
             gpu_culling: false,
             reverse_z: true,
+            opaque_path: OpaquePath::default(),
             decals: false,
             coverage_lod: false,
             picking: false,
@@ -230,6 +273,22 @@ impl Default for RendererFeatures {
 }
 
 impl RendererFeatures {
+    /// The first enabled feature that [`OpaquePath::Forward`] cannot run.
+    pub(crate) fn unsupported_in_forward(&self) -> Option<&'static str> {
+        if !self.opaque_path.is_forward() {
+            return None;
+        }
+        [
+            (self.gpu_culling, "gpu_culling"),
+            (self.decals, "decals"),
+            (self.coverage_lod, "coverage_lod"),
+            (self.picking, "picking"),
+            (self.virtual_geometry, "virtual_geometry"),
+        ]
+        .into_iter()
+        .find_map(|(on, name)| on.then_some(name))
+    }
+
     /// The active depth convention, derived from [`Self::reverse_z`].
     /// Read by every depth site — main camera AND shadows (the stage-7
     /// lockstep migration moved shadow writers/receiver/compare/clear

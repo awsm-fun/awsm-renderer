@@ -281,6 +281,10 @@ impl AwsmRenderer {
                         .has_variant(geometry_targets, id)
                 }
         });
+        // The forward path draws no masked or custom-vertex geometry variants.
+        let forward = self.features.opaque_path.is_forward();
+        let masked_builtin_missing = masked_builtin_missing && !forward;
+        let custom_vertex_missing = custom_vertex_missing && !forward;
         let was_dirty = pool_dirty || sampler_pool_dirty;
 
         if !was_dirty && !force_masked && !masked_builtin_missing && !custom_vertex_missing {
@@ -401,7 +405,7 @@ impl AwsmRenderer {
             // Only transparent-pass meshes get a transparent pipeline — an
             // opaque (incl. opaque-dynamic) material can't compile against the
             // transparent fragment contract.
-            if !self.materials.is_transparency_pass(mesh.material_key) {
+            if !self.materials.wants_forward_pipeline(mesh.material_key) {
                 continue;
             }
             let buffer_info_key = self.meshes.buffer_info_key(mesh_key)?;
@@ -427,6 +431,7 @@ impl AwsmRenderer {
                 mesh_key,
                 buffer_info_key,
                 writes_depth,
+                opaque: self.materials.is_forward_opaque(mesh.material_key),
                 base,
                 pbr_features,
                 dynamic_shader_id,
@@ -451,12 +456,14 @@ impl AwsmRenderer {
                 prep_config: &self.prep_config,
                 max_edge_budget: self.material_edge_buffers.as_ref().map(|b| b.max_edge_budget).unwrap_or(crate::render_passes::material_opaque::edge_buffers::DEFAULT_MAX_EDGE_BUDGET_DESKTOP),
             };
-            all_shader_keys.extend(
-                crate::render_passes::material_opaque::pipeline::MaterialOpaquePipelines::build_shader_cache_keys(
-                    &mut render_pass_ctx,
-                    &self.render_passes.material_opaque.bind_groups,
-                )?,
-            );
+            if !forward {
+                all_shader_keys.extend(
+                    crate::render_passes::material_opaque::pipeline::MaterialOpaquePipelines::build_shader_cache_keys(
+                        &mut render_pass_ctx,
+                        &self.render_passes.material_opaque.bind_groups,
+                    )?,
+                );
+            }
             // Content-lazy decal pipelines: only re-key when they were already
             // compiled (a decal is or was live). While `None`, the eventual
             // `ensure_config_pipelines` compile builds against the final pool.
@@ -507,11 +514,15 @@ impl AwsmRenderer {
                 prep_config: &self.prep_config,
                 max_edge_budget: self.material_edge_buffers.as_ref().map(|b| b.max_edge_budget).unwrap_or(crate::render_passes::material_opaque::edge_buffers::DEFAULT_MAX_EDGE_BUDGET_DESKTOP),
             };
-            let opaque_descs = crate::render_passes::material_opaque::pipeline::MaterialOpaquePipelines::build_descriptors(
-                &mut render_pass_ctx,
-                &self.render_passes.material_opaque.bind_groups,
-            )
-            .await?;
+            let opaque_descs = if forward {
+                Default::default()
+            } else {
+                crate::render_passes::material_opaque::pipeline::MaterialOpaquePipelines::build_descriptors(
+                    &mut render_pass_ctx,
+                    &self.render_passes.material_opaque.bind_groups,
+                )
+                .await?
+            };
             // Content-lazy gate mirrors the shader-key collection above.
             let decal_descs = if let Some(decal) = self
                 .render_passes

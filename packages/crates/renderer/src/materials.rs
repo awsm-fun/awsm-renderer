@@ -532,6 +532,9 @@ pub struct Materials {
     /// pass (Blend/Mask/transmission), kept in sync on insert/update/remove.
     /// Read by [`Self::is_transparency_pass`].
     transparency_pass_keys: SecondaryMap<MaterialKey, ()>,
+    /// The renderer was built with
+    /// [`OpaquePath::Forward`](crate::features::OpaquePath::Forward).
+    forward_opaque: bool,
     /// Per-material TAA temporal override (absent = `Auto`).
     temporal: SecondaryMap<MaterialKey, MaterialTemporal>,
     /// Membership set of the materials that resolve to reactive (see
@@ -670,7 +673,7 @@ impl Materials {
     }
 
     /// Creates material storage and GPU buffers.
-    pub fn new(gpu: &AwsmRendererWebGpu) -> Result<Self> {
+    pub fn new(gpu: &AwsmRendererWebGpu, forward_opaque: bool) -> Result<Self> {
         let gpu_buffer = gpu.create_buffer(
             &BufferDescriptor::new(Some("Materials"), INITIAL_SIZE, *BUFFER_USAGE).into(),
         )?;
@@ -685,6 +688,7 @@ impl Materials {
             resolved_shader_id: SecondaryMap::new(),
             variants_dirty: true,
             transparency_pass_keys: SecondaryMap::new(),
+            forward_opaque,
             temporal: SecondaryMap::new(),
             temporal_reactive_keys: SecondaryMap::new(),
             vertex_hook_keys: SecondaryMap::new(),
@@ -993,6 +997,24 @@ impl Materials {
         self.transparency_pass_keys.contains_key(key)
     }
 
+    /// True when the renderer draws opaque materials forward.
+    pub(crate) fn forward_opaque(&self) -> bool {
+        self.forward_opaque
+    }
+
+    /// True for an opaque or alpha-tested material that is drawn in the
+    /// forward pass (always false on the visibility path).
+    pub(crate) fn is_forward_opaque(&self, key: MaterialKey) -> bool {
+        self.forward_opaque && !self.is_transparency_pass(key)
+    }
+
+    /// True when a mesh with this material needs a pipeline of the forward
+    /// (transparent) pass: every material on the forward path, only the
+    /// transparent ones on the visibility path.
+    pub(crate) fn wants_forward_pipeline(&self, key: MaterialKey) -> bool {
+        self.forward_opaque || self.is_transparency_pass(key)
+    }
+
     /// Returns the material's `MaterialShaderId` (PBR / Unlit / Toon).
     /// `collect_renderables` passes each mesh's authored `material_key`
     /// through this to pick the matching specialized compute pipeline.
@@ -1196,7 +1218,13 @@ impl Materials {
     ///
     /// Pure alpha-*blend* surfaces (smoke, dome panes) deliberately keep
     /// depth-write OFF so layered transparents compose under the sort.
+    ///
+    /// An opaque material on the forward path writes depth like any opaque
+    /// surface.
     pub fn transparent_writes_depth(&self, key: MaterialKey) -> bool {
+        if self.is_forward_opaque(key) {
+            return true;
+        }
         self.lookup
             .get(key)
             .map(|m| m.has_transmission() || m.alpha_mask().is_some())

@@ -1665,7 +1665,7 @@ impl AwsmRenderer {
             // Only warm transparent pipelines for transparent-pass meshes — an
             // opaque (incl. opaque-dynamic) material can't compile against the
             // transparent fragment contract.
-            if !self.materials.is_transparency_pass(mesh.material_key) {
+            if !self.materials.wants_forward_pipeline(mesh.material_key) {
                 continue;
             }
             let buffer_info_key = self.meshes.buffer_info_key(mesh_key)?;
@@ -1692,6 +1692,7 @@ impl AwsmRenderer {
                     mesh_key,
                     buffer_info_key,
                     writes_depth,
+                    opaque: self.materials.is_forward_opaque(mesh.material_key),
                     base,
                     pbr_features,
                     dynamic_shader_id,
@@ -2461,6 +2462,10 @@ impl AwsmRendererBuilder {
         // Reject an unsupported AA mode before any GPU work (TAA combined with
         // MSAA / SMAA, a TAA scale outside 0.5..=1, an unsupported MSAA count).
         anti_aliasing.validate()?;
+        if let Some(name) = features.unsupported_in_forward() {
+            return Err(crate::error::AwsmError::ForwardUnsupported(name));
+        }
+        check_forward_config(&features, &anti_aliasing, &post_processing)?;
 
         // The shadow-mask resolution selects the prep pass's pipelines (see
         // `PrepPassConfig::shadow_mask_half`), so a boot-time shadow config
@@ -2737,10 +2742,11 @@ impl AwsmRendererBuilder {
             ),
             brdf_lut,
         )?;
-        let meshes = Meshes::new(&gpu)?;
+        let forward = features.opaque_path.is_forward();
+        let meshes = Meshes::new(&gpu, forward)?;
         let transforms = Transforms::new(&gpu)?;
         let instances = Instances::new(&gpu)?;
-        let materials = Materials::new(&gpu)?;
+        let materials = Materials::new(&gpu, forward)?;
         let environment =
             Environment::new(Skybox::register(&gpu, &mut textures, skybox_resources)?);
 
@@ -2810,7 +2816,8 @@ impl AwsmRendererBuilder {
         // since the group(4) → extended-shadows(3) fold; the only remaining
         // device-cap constraint is the storage-buffer count.
         let multisampled_geometry = anti_aliasing.has_msaa_checked()?;
-        let edge_resolve_enabled = multisampled_geometry && edge_resolve_supported(&gpu);
+        let edge_resolve_enabled =
+            multisampled_geometry && !forward && edge_resolve_supported(&gpu);
         let (material_edge_buffers, material_edge_layout_uniform) = if edge_resolve_enabled {
             use render_passes::material_opaque::edge_buffers::{
                 build_edge_layout_uniform, MaterialEdgeBuffers,
@@ -3650,6 +3657,7 @@ impl AwsmRenderer {
                     // Depth convention (003) — match the live feature set.
                     reverse_z: self.features.reverse_z,
                     base: ShadingBase::Custom,
+                    forward_opaque: false,
                     pbr_features: awsm_renderer_materials::pbr::PbrFeatures::default().bits(),
                     dispatch_hash: 0,
                     dynamic_shader_id: Some(shader_id),
@@ -4040,6 +4048,26 @@ impl AwsmRenderer {
         }
         Ok(total)
     }
+}
+
+/// Rejects the anti-aliasing and post-processing modes that need motion vectors
+/// or normals, which [`OpaquePath::Forward`](crate::features::OpaquePath::Forward)
+/// does not produce.
+pub(crate) fn check_forward_config(
+    features: &RendererFeatures,
+    anti_aliasing: &AntiAliasing,
+    post_processing: &PostProcessing,
+) -> crate::error::Result<()> {
+    if !features.opaque_path.is_forward() {
+        return Ok(());
+    }
+    if anti_aliasing.taa.is_some() {
+        return Err(crate::error::AwsmError::ForwardUnsupported("TAA"));
+    }
+    if post_processing.ssr.enabled {
+        return Err(crate::error::AwsmError::ForwardUnsupported("SSR"));
+    }
+    Ok(())
 }
 
 /// Returns true if the device can host the Stage 3 / Priority 3

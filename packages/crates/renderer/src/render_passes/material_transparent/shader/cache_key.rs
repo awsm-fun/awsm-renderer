@@ -53,6 +53,11 @@ pub struct ShaderCacheKeyMaterialTransparent {
     /// already material-homogeneous — no uber fragment, per the
     /// specialize-only design). `Custom` for a dynamic author material.
     pub base: ShadingBase,
+    /// The mesh's material is opaque and drawn in this pass
+    /// ([`OpaquePath::Forward`](crate::features::OpaquePath::Forward)): the
+    /// output is opaque, and a custom material is wrapped in the opaque author
+    /// contract.
+    pub forward_opaque: bool,
     /// PBR feature mask ([`awsm_renderer_materials::pbr::PbrFeatures::bits`]) this
     /// transparent PBR pipeline is specialized for — drives the compile-
     /// time `{% if pbr_features.<x> %}` gating in the shared brdf /

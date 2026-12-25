@@ -388,6 +388,17 @@ impl GeometryPipelines {
             ]),
         )?;
 
+        // The forward path has no geometry pass, only the layouts (which the
+        // shadow passes share).
+        if ctx.features.opaque_path.is_forward() {
+            return Ok(GeometryPrewarmDescriptors {
+                pipeline_layout_key_storage,
+                pipeline_layout_key_uniform,
+                pipeline_cache_keys: Vec::new(),
+                slots: Vec::new(),
+            });
+        }
+
         let color_targets = targets.color_targets(ctx.render_texture_formats);
         let depth_format = ctx.render_texture_formats.depth;
 

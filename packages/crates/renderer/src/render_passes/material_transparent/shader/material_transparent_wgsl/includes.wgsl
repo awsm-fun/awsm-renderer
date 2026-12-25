@@ -87,6 +87,13 @@
 /*************** END apply_lighting.wgsl ******************/
 {% endif %}
 
+{% if forward_opaque_custom && inc.light_access && !inc.apply_lighting %}
+{# apply_lighting.wgsl includes it otherwise. #}
+/*************** START froxel_walk.wgsl ******************/
+{% include "shared_wgsl/lighting/froxel_walk.wgsl" %}
+/*************** END froxel_walk.wgsl ******************/
+{% endif %}
+
 {% if inc.brdf %}
 /*************** START brdf.wgsl ******************/
 {% include "shared_wgsl/lighting/brdf.wgsl" %}

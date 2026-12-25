@@ -116,8 +116,24 @@ pub enum GeometryKind {
 /// This is the *only* place the kind is decided. The glTF decoder and the raw mesh path both produce
 /// a `GeometrySource` (added in step 2); `commit_load` calls this over the union of materials bound
 /// to each geometry to decide what to build.
-pub fn geometry_kind(material: &Material, is_hud: bool) -> GeometryKind {
-    if is_hud {
+///
+/// Under [`OpaquePath::Forward`](crate::features::OpaquePath::Forward) (`forward`)
+/// everything is drawn from the transparency geometry. An opaque mesh that
+/// casts shadows still needs the visibility geometry, which is what the shadow
+/// passes draw.
+pub fn geometry_kind(
+    material: &Material,
+    is_hud: bool,
+    forward: bool,
+    casts_shadows: bool,
+) -> GeometryKind {
+    if forward {
+        if casts_shadows && !material.is_transparency_pass() {
+            GeometryKind::Both
+        } else {
+            GeometryKind::Transparency
+        }
+    } else if is_hud {
         GeometryKind::Both
     } else if material.is_transparency_pass() {
         GeometryKind::Transparency
@@ -178,19 +194,43 @@ mod tests {
     fn opaque_and_mask_are_visibility() {
         // Mask is alpha-tested OPAQUE per glTF — visibility geometry, not transparency.
         assert_eq!(
-            geometry_kind(&pbr(MaterialAlphaMode::Opaque), false),
+            geometry_kind(&pbr(MaterialAlphaMode::Opaque), false, false, true),
             GeometryKind::Visibility
         );
         assert_eq!(
-            geometry_kind(&pbr(MaterialAlphaMode::Mask { cutoff: 0.5 }), false),
+            geometry_kind(
+                &pbr(MaterialAlphaMode::Mask { cutoff: 0.5 }),
+                false,
+                false,
+                true
+            ),
             GeometryKind::Visibility
+        );
+    }
+
+    #[test]
+    fn forward_draws_everything_from_transparency_geometry() {
+        let opaque = pbr(MaterialAlphaMode::Opaque);
+        let blend = pbr(MaterialAlphaMode::Blend);
+        assert_eq!(
+            geometry_kind(&opaque, false, true, false),
+            GeometryKind::Transparency
+        );
+        assert_eq!(
+            geometry_kind(&blend, false, true, true),
+            GeometryKind::Transparency
+        );
+        // The shadow passes draw visibility geometry.
+        assert_eq!(
+            geometry_kind(&opaque, false, true, true),
+            GeometryKind::Both
         );
     }
 
     #[test]
     fn blend_is_transparency() {
         assert_eq!(
-            geometry_kind(&pbr(MaterialAlphaMode::Blend), false),
+            geometry_kind(&pbr(MaterialAlphaMode::Blend), false, false, true),
             GeometryKind::Transparency
         );
     }
@@ -199,11 +239,11 @@ mod tests {
     fn hud_overrides_to_both_regardless_of_material() {
         // HUD wins over the material classification, both opaque and blend.
         assert_eq!(
-            geometry_kind(&pbr(MaterialAlphaMode::Opaque), true),
+            geometry_kind(&pbr(MaterialAlphaMode::Opaque), true, false, true),
             GeometryKind::Both
         );
         assert_eq!(
-            geometry_kind(&pbr(MaterialAlphaMode::Blend), true),
+            geometry_kind(&pbr(MaterialAlphaMode::Blend), true, false, true),
             GeometryKind::Both
         );
     }
@@ -225,7 +265,7 @@ mod tests {
             } else {
                 GeometryKind::Visibility
             };
-            assert_eq!(geometry_kind(&m, false), expected);
+            assert_eq!(geometry_kind(&m, false, false, true), expected);
         }
     }
 

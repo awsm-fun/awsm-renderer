@@ -4,6 +4,7 @@ dirs = [
     "src/render_passes/shared",
     "src/render_passes/bloom/shader",
     "src/render_passes/coverage/shader",
+    "src/render_passes/forward_sky/shader",
     "src/render_passes/geometry/shader",
     "src/render_passes/hzb/shader",
     "src/render_passes/light_culling/shader",

@@ -1131,6 +1131,7 @@ impl DynamicMaterials {
             mipmaps: true,
             reverse_z: false,
             base: crate::dynamic_materials::ShadingBase::Custom,
+            forward_opaque: false,
             pbr_features: awsm_renderer_materials::pbr::PbrFeatures::default().bits(),
             dispatch_hash: 1,
             dynamic_shader_id: Some(shader_id),

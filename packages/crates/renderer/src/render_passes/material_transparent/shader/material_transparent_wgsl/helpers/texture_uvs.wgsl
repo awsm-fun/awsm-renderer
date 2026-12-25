@@ -61,6 +61,33 @@ fn texture_pool_sample(info: TextureInfo, uv: vec2<f32>) -> vec4<f32> {
       return color;
   }
 
+{% if forward_opaque_custom %}
+// Opaque custom materials on the forward path sample as they do in the compute
+// kernel: with the screen-space derivatives of UV set 0, which the caller sets
+// (d/dx in xy, d/dy in zw). Explicit gradients have no uniformity rule, so one
+// sample behind a switch is enough.
+var<private> g_material_uv_derivs: vec4<f32>;
+
+fn texture_pool_sample_nu(info: TextureInfo, attribute_uv: vec2<f32>) -> vec4<f32> {
+    let uv = texture_transform_uvs(attribute_uv, info);
+    let t = texture_transforms[info.uv_transform_index].m;
+    let ddx = vec2<f32>(dot(t.xy, g_material_uv_derivs.xy), dot(t.zw, g_material_uv_derivs.xy));
+    let ddy = vec2<f32>(dot(t.xy, g_material_uv_derivs.zw), dot(t.zw, g_material_uv_derivs.zw));
+    // single-exit-switch (see texture_pool_sample).
+    var color = vec4<f32>(0.0);
+    switch info.array_index * {{ texture_pool_samplers_len }}u + info.sampler_index {
+        {% for i in 0..texture_pool_arrays_len %}
+        {% for j in 0..texture_pool_samplers_len %}
+        case {{ i * texture_pool_samplers_len + j }}u: {
+            color = textureSampleGrad(pool_tex_{{ i }}, pool_sampler_{{ j }}, uv, i32(info.layer_index), ddx, ddy);
+        }
+        {% endfor %}
+        {% endfor %}
+        default: {}
+    }
+    return color;
+}
+{% else %}
 // Uniformity-safe pool sample for DYNAMIC-material helpers. Their
 // `MaterialData` reaches the fragment through the author-facing input
 // struct, which mixes interpolated varyings — naga taints the whole value,
@@ -84,3 +111,4 @@ fn texture_pool_sample_nu(info: TextureInfo, uv: vec2<f32>) -> vec4<f32> {
     {% endfor %}
     return color;
 }
+{% endif %}

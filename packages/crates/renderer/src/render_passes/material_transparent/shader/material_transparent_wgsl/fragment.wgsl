@@ -123,6 +123,12 @@ fn sample_transmission_background_for_ior(
         }
     }
 
+    // The forward path has no opaque image to refract (the binding is a 1x1
+    // placeholder): always the environment.
+    if (screen_dims.x <= 1.0) {
+        screen_uv = vec2<f32>(-1.0);
+    }
+
     // Check if UV is outside screen bounds
     // If so, fall back to IBL environment sampling instead of clamping
     if (screen_uv.x < 0.0 || screen_uv.x > 1.0 || screen_uv.y < 0.0 || screen_uv.y > 1.0) {
@@ -155,7 +161,9 @@ fn sample_transmission_background_for_ior(
     return textureLoad(opaque_tex, mip_coord, mip_i).rgb;
 }
 
-{% if base == ShadingBase::Custom %}
+{% if base == ShadingBase::Custom && forward_opaque %}
+{% include "material_transparent_wgsl/forward_opaque_custom.wgsl" %}
+{% else if base == ShadingBase::Custom %}
 /*************** START dynamic-material wrapper ******************/
 // Auto-generated per the registered transparent material's layout,
 // implementing the
@@ -319,6 +327,12 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
             lights_info,
         );
         base_alpha = toon_material.base_color_factor.a;
+    {% else if base == ShadingBase::Custom && forward_opaque %}
+        // Opaque custom material on the forward path: the author's OPAQUE
+        // fragment, fed from the varyings (forward_opaque_custom.wgsl).
+        let dyn_out = shade_forward_opaque_custom(input, world_normal, world_tangent, surface_to_camera);
+        color = dyn_out.color;
+        base_alpha = 1.0;
     {% else if base == ShadingBase::Custom %}
         // Dynamic custom transparent material — wrapped fragment lives above.
         let dyn_material = material_data_load(material_offset);
@@ -418,6 +432,10 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
     }
 
     // Output final color with alpha
+    {% if forward_opaque %}
+    // An opaque surface: its alpha is not coverage (glTF says to ignore it).
+    base_alpha = 1.0;
+    {% endif %}
     let premult_rgb = color * base_alpha;
     out.color = vec4<f32>(premult_rgb, base_alpha);{% if reactive %}
     // TAA: see `taa_reactive` (below 1.0: exactly 1.0 means "HUD pixel,
