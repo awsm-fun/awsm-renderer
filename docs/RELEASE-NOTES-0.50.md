@@ -1,5 +1,12 @@
 # Release notes 0.50
 
+## 0.50.2
+
+- **Custom materials that declare `ibl` work on the forward path.** The forward
+  shader left the include out, so a material that called `sample_ibl`,
+  `sample_ibl_diffuse` or `sample_ibl_specular` failed to compile, and with it
+  the load. The same goes for blended custom materials, on both paths.
+
 ## 0.50.1
 
 A first visit compiles fewer pipelines, and more of them at the same time.
