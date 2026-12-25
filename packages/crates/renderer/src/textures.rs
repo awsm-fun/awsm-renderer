@@ -259,19 +259,20 @@ impl AwsmRenderer {
         // plain pipeline's un-displaced motion vectors). Also fires with TAA
         // off: it fixes a 0.45 state (custom-vertex meshes drawn un-displaced
         // after an MSAA flip), a deliberate change recorded in the TAA plan.
+        let seen_hud = self.meshes.has_seen_hud();
         let custom_vertex_missing = self.dynamic_materials.iter().any(|(id, _)| {
-            if !self.dynamic_materials.has_vertex_shader(id) {
+            let Some(passes) = self.dynamic_materials.vertex_hook_passes(id, seen_hud) else {
                 return false;
-            }
+            };
             let geometry = &self.render_passes.geometry;
             // TAA fallback: the velocity overlay's variant of a hook material.
-            let overlay_missing = self
-                .render_passes
-                .taa_overlay
-                .as_ref()
-                .is_some_and(|o| o.tier().vertex_hooks() && !o.has_custom_vertex_variant(id));
-            overlay_missing
-                || if self.dynamic_materials.alpha_info_for(id).is_some() {
+            let overlay_missing =
+                passes.shadow_and_overlay
+                    && self.render_passes.taa_overlay.as_ref().is_some_and(|o| {
+                        o.tier().vertex_hooks() && !o.has_custom_vertex_variant(id)
+                    });
+            let geometry_missing = passes.geometry
+                && if self.dynamic_materials.alpha_info_for(id).is_some() {
                     !geometry
                         .masked_custom_vertex_pipelines
                         .has_variant(geometry_targets, id)
@@ -279,7 +280,8 @@ impl AwsmRenderer {
                     !geometry
                         .custom_vertex_pipelines
                         .has_variant(geometry_targets, id)
-                }
+                };
+            overlay_missing || geometry_missing
         });
         // The forward path draws no masked or custom-vertex geometry variants.
         let forward = self.features.opaque_path.is_forward();
@@ -646,13 +648,15 @@ impl AwsmRenderer {
                 .collect();
 
             // Collect the registered CUSTOM-VERTEX materials (those whose
-            // registration carries a non-empty `wgsl_vertex`). Each gets one
-            // custom-vertex geometry variant — strictly additive + opt-in: a
+            // registration carries a non-empty `wgsl_vertex`), with the passes
+            // that draw them: a blended one is left out where nothing would
+            // draw it (`vertex_hook_passes`). Strictly additive + opt-in: a
             // material with no `wgsl_vertex` never enters this list, so the
             // shared geometry path is byte-identical for everyone else.
             let custom_vertex: Vec<(
                 awsm_renderer_materials::MaterialShaderId,
                 crate::render_passes::geometry::shader::cache_key::DynamicVertexShaderInfo,
+                crate::dynamic_materials::VertexHookPasses,
             )> = self
                 .dynamic_materials
                 .iter()
@@ -660,9 +664,12 @@ impl AwsmRenderer {
                 .collect::<Vec<_>>()
                 .into_iter()
                 .filter_map(|id| {
-                    self.dynamic_materials
-                        .vertex_shader_info_for(id)
-                        .map(|info| (id, info))
+                    let passes = self
+                        .dynamic_materials
+                        .vertex_hook_passes(id, seen_hud)
+                        .filter(|p| p.geometry || p.shadow_and_overlay)?;
+                    let info = self.dynamic_materials.vertex_shader_info_for(id)?;
+                    Some((id, info, passes))
                 })
                 .collect();
 
@@ -818,7 +825,10 @@ impl AwsmRenderer {
                     &self.render_passes.geometry.masked_bind_group,
                     &self.render_passes.geometry.bind_groups,
                 )?;
-            for (shader_id, info) in custom_vertex.iter().filter(|_| !forward) {
+            for (shader_id, info, _) in custom_vertex
+                .iter()
+                .filter(|(_, _, passes)| passes.geometry && !forward)
+            {
                 let variant =
                     crate::render_passes::geometry::custom_vertex_pipeline::CustomVertexVariant {
                         shader_id: *shader_id,
@@ -849,7 +859,10 @@ impl AwsmRenderer {
                     &self.render_passes.geometry.bind_groups,
                     &self.render_passes.geometry.masked_bind_group,
                 )?;
-                for (shader_id, info) in &custom_vertex {
+                for (shader_id, info, _) in custom_vertex
+                    .iter()
+                    .filter(|(_, _, passes)| passes.shadow_and_overlay)
+                {
                     overlay
                         .ensure_custom_vertex_variant(
                             &mut ctx,
@@ -986,7 +999,10 @@ impl AwsmRenderer {
                 &self.render_passes.shadow_masked.bind_group,
                 &self.render_passes.geometry.bind_groups,
             )?;
-            for (shader_id, info) in &custom_vertex {
+            for (shader_id, info, _) in custom_vertex
+                .iter()
+                .filter(|(_, _, passes)| passes.shadow_and_overlay)
+            {
                 let variant =
                     crate::render_passes::shadow_custom_vertex::pipeline::ShadowCustomVertexVariant {
                         shader_id: *shader_id,

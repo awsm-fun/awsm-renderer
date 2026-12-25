@@ -432,6 +432,11 @@ impl AwsmRenderer {
             self.render_passes.smaa = Some(smaa);
         } else if !self.anti_aliasing.smaa {
             if let Some(smaa) = self.render_passes.smaa.take() {
+                // Built before the first commit and never compiled: give the
+                // slots back, or the commit compiles them for nothing.
+                self.pipelines
+                    .compute
+                    .release_reserved([smaa.pipelines.edges, smaa.pipelines.weights]);
                 smaa.textures.destroy();
             }
         }
@@ -755,7 +760,7 @@ impl AwsmRenderer {
         //    left. `build()` reserved the geometry pipelines and the HZB seed
         //    for the MSAA mode the renderer was built with; an embedder that
         //    changes MSAA while loading (a phone player turning it off) would
-        //    otherwise have the commit compile both branches — nine geometry
+        //    otherwise have the commit compile both branches — six geometry
         //    pipelines and a seed that nothing has drawn with or will. On a
         //    committed scene both branches are kept, so a toggle back is a
         //    cache hit.

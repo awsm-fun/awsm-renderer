@@ -119,8 +119,11 @@ changes the compile path accordingly.
 
 ### What a cold load compiles, and when
 
-1. **`build()` compiles nothing.** It reserves a pool slot for every config
-   pipeline (the "boot pool") and leaves the pipeline caches **deferred**.
+1. **`build()` compiles next to nothing.** The pipeline caches are **deferred**
+   from the moment it creates them, so it reserves a pool slot for every config
+   pipeline (the "boot pool"), including TAA's, SMAA's, bloom's and SSR's (since
+   0.50.1). Only TAA's sharpening and its depth of field before the resolve,
+   which have pipelines of their own outside the pools, still compile there.
 2. **While no scene is committed, passes reserve.** In deferred mode
    `ensure_keys` / `get_key` hand back a reserved slot and return. Shadows (on
    the first casting light), SSR, bloom, volumetrics, effects and display (from
@@ -162,6 +165,13 @@ changes the compile path accordingly.
   (material prep after an SSCS change, effects after `set_post_processing`)
   releases the slot reserved for the boot-time config instead of leaving it to
   be compiled for nothing.
+
+- **Pipelines no draw picks** (0.50.1). The geometry pass draws with
+  `CullMode::None` and `Back` only, so its pools have no `Front` variants. A
+  blended material's vertex hook gets no shadow or velocity-overlay variants,
+  and geometry variants only once there is a HUD mesh (the HUD goes through the
+  geometry pass whatever its material is). See
+  `DynamicMaterials::vertex_hook_passes`.
 
 ### Rules this relies on
 

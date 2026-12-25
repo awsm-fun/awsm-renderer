@@ -45,7 +45,7 @@ use crate::render_passes::geometry::masked_pipeline::{
     resolve_layout_key, resolve_velocity_layout_key,
 };
 use crate::render_passes::geometry::pipeline::{
-    GeometryCullKey, GeometryTargets, VERTEX_BUFFER_LAYOUT,
+    GeometryCullKey, GeometryTargets, GEOMETRY_CULL_MODES, VERTEX_BUFFER_LAYOUT,
 };
 use crate::render_passes::geometry::shader::cache_key::DynamicVertexShaderInfo;
 use crate::render_passes::geometry::shader::masked_cache_key::DynamicAlphaShaderInfo;
@@ -79,8 +79,6 @@ pub struct GeometryMaskedCustomVertexPipelines {
     /// vertex reads `vec2(0.0)`). Owned here so the draw path can bind it.
     uv0_zero_buffer: web_sys::GpuBuffer,
 }
-
-const CULL_MODES: &[CullMode] = &[CullMode::None, CullMode::Back, CullMode::Front];
 
 impl GeometryMaskedCustomVertexPipelines {
     /// Resolves the (masked) pipeline layout + allocates the shared zero uv0
@@ -143,7 +141,7 @@ impl GeometryMaskedCustomVertexPipelines {
         Ok(())
     }
 
-    /// Compiles one combined variant (shader + the 3 cull-mode pipelines at the
+    /// Compiles one combined variant (shader + both cull-mode pipelines at the
     /// active MSAA) and folds the resolved keys into the pool. Mirrors the plain
     /// custom-vertex pool's `ensure_variant`.
     pub async fn ensure_variant(
@@ -183,9 +181,9 @@ impl GeometryMaskedCustomVertexPipelines {
         let color_targets = targets.color_targets(ctx.render_texture_formats);
         let depth_format = ctx.render_texture_formats.depth;
 
-        let mut pipeline_cache_keys = Vec::with_capacity(CULL_MODES.len());
-        let mut slots = Vec::with_capacity(CULL_MODES.len());
-        for &cull_mode in CULL_MODES {
+        let mut pipeline_cache_keys = Vec::with_capacity(GEOMETRY_CULL_MODES.len());
+        let mut slots = Vec::with_capacity(GEOMETRY_CULL_MODES.len());
+        for cull_mode in GEOMETRY_CULL_MODES {
             pipeline_cache_keys.push(build_cache_key(
                 shader_key,
                 layout_key,
