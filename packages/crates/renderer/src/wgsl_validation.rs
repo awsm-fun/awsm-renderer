@@ -4668,6 +4668,47 @@ fn forward_opaque_modules_validate() {
     }
 }
 
+/// A custom material that declares `ibl` and nothing else can call `sample_ibl`
+/// and its two halves in the forward pass: an opaque one of the forward path as
+/// in the compute kernel, and a blended one.
+#[test]
+fn forward_custom_material_ibl_include_validates() {
+    let decls = crate::render_passes::geometry::shader::variant_tests::dynamic_vertex();
+    for (forward_opaque, output) in [
+        (true, "OpaqueShadingOutput(c, 1.0)"),
+        (false, "TransparentShadingOutput(vec4<f32>(c, 0.5))"),
+    ] {
+        for msaa in [None, Some(4)] {
+            let mut key = transparent_first_party_key(ShadingBase::Custom, msaa);
+            key.forward_opaque = forward_opaque;
+            key.dispatch_hash = 1;
+            key.dynamic_shader_id = Some(MaterialShaderId::from_dynamic_raw(
+                MaterialShaderId::DYNAMIC_START,
+            ));
+            key.dynamic_shader = Some(DynamicShaderInfo {
+                shader_includes: awsm_renderer_materials::ShaderIncludes::IBL,
+                struct_decl: decls.struct_decl.clone(),
+                loader_decl: decls.loader_decl.clone(),
+                wgsl_fragment: format!(
+                    "let n = input.world_normal;
+                    let v = input.surface_to_camera;
+                    var c = sample_ibl(vec3<f32>(0.8), n, v, 0.3, 0.0);
+                    c += sample_ibl_diffuse(n) + sample_ibl_specular(reflect(-v, n), 0.3);
+                    return {output};"
+                ),
+            });
+            let src = ShaderTemplateMaterialTransparent::try_from(&key)
+                .unwrap()
+                .into_source()
+                .unwrap();
+            naga_validate(
+                &src,
+                &format!("custom ibl forward_opaque={forward_opaque} msaa={msaa:?}"),
+            );
+        }
+    }
+}
+
 #[test]
 fn forward_sky_validates() {
     use crate::render_passes::forward_sky::shader::{
