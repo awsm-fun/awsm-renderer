@@ -345,13 +345,13 @@ impl AwsmRenderer {
         }
 
         if let Some(camera_matrices) = self.camera.last_matrices.as_ref() {
-            let view_proj = camera_matrices.view_projection();
+            let view = &camera_matrices.view;
             pool.opaque
-                .sort_by(|a, b| geometry_sort_renderable(a, b, &view_proj, false));
+                .sort_by(|a, b| geometry_sort_renderable(a, b, view, false));
             pool.transparent
-                .sort_by(|a, b| geometry_sort_renderable(a, b, &view_proj, true));
+                .sort_by(|a, b| geometry_sort_renderable(a, b, view, true));
             pool.hud
-                .sort_by(|a, b| geometry_sort_renderable(a, b, &view_proj, true));
+                .sort_by(|a, b| geometry_sort_renderable(a, b, view, true));
         }
 
         // Put the populated pool back; the mutable borrow ends here.
@@ -363,7 +363,7 @@ impl AwsmRenderer {
 fn geometry_sort_renderable(
     a: &Renderable,
     b: &Renderable,
-    view_proj: &Mat4,
+    view: &Mat4,
     transparent: bool,
 ) -> std::cmp::Ordering {
     // For the OPAQUE pass we group by render_pipeline_key first so the
@@ -395,22 +395,16 @@ fn geometry_sort_renderable(
 
     match (a.world_aabb.as_ref(), b.world_aabb.as_ref()) {
         (Some(a_world_aabb), Some(b_world_aabb)) => {
-            let a_min_z = view_proj.transform_point3(a_world_aabb.min).z;
-            let a_max_z = view_proj.transform_point3(a_world_aabb.max).z;
-
-            let b_min_z = view_proj.transform_point3(b_world_aabb.min).z;
-            let b_max_z = view_proj.transform_point3(b_world_aabb.max).z;
-
-            let a_closest_depth = a_min_z.min(a_max_z);
-            let b_closest_depth = b_min_z.min(b_max_z);
+            let a_closest_depth = closest_view_depth(view, a_world_aabb);
+            let b_closest_depth = closest_view_depth(view, b_world_aabb);
 
             if transparent {
                 // Sort back-to-front for transparent objects.
-                // (larger z is further away, and we want that to come first)
+                // (a larger depth is further away, and we want that to come first)
                 b_closest_depth.total_cmp(&a_closest_depth)
             } else {
                 // Sort front-to-back for opaque objects.
-                // (smaller z is closer, and we want that to come first)
+                // (a smaller depth is closer, and we want that to come first)
                 a_closest_depth.total_cmp(&b_closest_depth)
             }
         }
@@ -418,6 +412,18 @@ fn geometry_sort_renderable(
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (None, None) => std::cmp::Ordering::Equal,
     }
+}
+
+/// Distance along the view direction to the nearest point of a world-space box.
+///
+/// Measured in view space, not in clip space: under reverse-Z the perspective
+/// projection has no far plane, and its clip-space `z` is the near distance for
+/// every point, so it orders nothing.
+fn closest_view_depth(view: &Mat4, aabb: &Aabb) -> f32 {
+    let center = (aabb.min + aabb.max) * 0.5;
+    let half = (aabb.max - aabb.min) * 0.5;
+    let forward = -view.row(2).truncate();
+    -view.transform_point3(center).z - forward.abs().dot(half)
 }
 
 /// Single renderable entity. No lifetime — all fields are owned or
@@ -669,6 +675,28 @@ fn route_renderable(
 #[cfg(test)]
 mod tests {
     use super::{route_renderable, RenderableRoute};
+
+    /// Reverse-Z with a perspective camera is the default, and used to give
+    /// every box the same depth.
+    #[test]
+    fn view_depth_orders_near_before_far() {
+        use super::closest_view_depth;
+        use crate::bounds::Aabb;
+        use glam::{Mat4, Vec3};
+        let view = Mat4::look_at_rh(Vec3::new(3.0, 2.0, 10.0), Vec3::ZERO, Vec3::Y);
+        let cube = |z: f32, half: f32| {
+            let center = Vec3::new(0.0, 0.0, z);
+            Aabb {
+                min: center - half,
+                max: center + half,
+            }
+        };
+        let near = closest_view_depth(&view, &cube(4.0, 0.5));
+        let far = closest_view_depth(&view, &cube(-4.0, 0.5));
+        assert!(near + 5.0 < far, "near {near}, far {far}");
+        // A bigger box around the same centre starts closer to the camera.
+        assert!(closest_view_depth(&view, &cube(-4.0, 2.0)) < far);
+    }
 
     // (hud, has_visibility, has_transparency, wants_transparency) -> route
     #[test]
