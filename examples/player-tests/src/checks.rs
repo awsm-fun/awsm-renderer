@@ -296,6 +296,15 @@ pub async fn run_all() {
     set_hud("player-tests: startup-census");
     report.emit_result("startup-census", startup_census().await);
 
+    // ── 27. what is replaced or not needed takes no GPU memory. ─────────────
+    if filter
+        .as_ref()
+        .is_none_or(|f| f.iter().any(|f| f == "gpu-memory"))
+    {
+        set_hud("player-tests: gpu-memory");
+        report.emit_result("gpu-memory", gpu_memory().await);
+    }
+
     // ── 26. the forward path follows changes to a running scene. ────────────
     if filter
         .as_ref()
@@ -3909,6 +3918,151 @@ async fn large_canvas_bucket_is_shaded(msaa: bool) -> Result<String> {
         SMALL.0,
         SMALL.1
     ))
+}
+
+/// Check 27 — `gpu-memory`. Two leaks this locks (issues 235 and 236):
+///
+/// - a buffer that is replaced because it has to grow is destroyed. It used to
+///   be dropped, and stayed until the garbage collector ran;
+/// - the shadow maps (576 MB at the default sizes) are made when a light first
+///   needs them. A scene without shadows used to pay for all of them.
+///
+/// Counts what `createBuffer` / `createTexture` hand out and `destroy()` takes
+/// back, by label.
+async fn gpu_memory() -> Result<String> {
+    use awsm_renderer::lights::Light;
+    use awsm_renderer::materials::unlit::UnlitMaterial;
+    use awsm_renderer::materials::{Material, MaterialAlphaMode};
+    use awsm_renderer::raw_mesh::RawMeshData;
+    use awsm_renderer::shadows::LightShadowParams;
+    use awsm_renderer::transforms::Transform;
+    use glam::Vec3;
+
+    fn js(body: &str) -> Result<wasm_bindgen::JsValue> {
+        js_sys::Function::new_no_args(body)
+            .call0(&wasm_bindgen::JsValue::NULL)
+            .map_err(|e| anyhow!("gpu memory probe: {e:?}"))
+    }
+    /// `(how many live resources, their megabytes)` whose label starts so.
+    fn live(label: &str) -> Result<(usize, f64)> {
+        let found = js(&format!(
+            "const l=[...globalThis.__gpuMemory.live.values()].filter((r)=>r.label.startsWith({label:?}));\
+             return [l.length,l.reduce((n,r)=>n+r.bytes,0)/1048576];"
+        ))?;
+        let found = js_sys::Array::from(&found);
+        Ok((
+            found.get(0).as_f64().unwrap_or(-1.0) as usize,
+            found.get(1).as_f64().unwrap_or(-1.0),
+        ))
+    }
+    /// A flat grid of `side` by `side` quads.
+    fn grid(side: u32) -> RawMeshData {
+        let at = |i: u32| i as f32 / side as f32 - 0.5;
+        let mut mesh = RawMeshData::default();
+        for y in 0..=side {
+            for x in 0..=side {
+                mesh.positions.push([at(x), at(y), 0.0]);
+            }
+        }
+        mesh.normals = Some(vec![[0.0, 0.0, 1.0]; mesh.positions.len()]);
+        for y in 0..side {
+            for x in 0..side {
+                let i = y * (side + 1) + x;
+                let up = i + side + 1;
+                mesh.indices.extend([i, i + 1, up, i + 1, up + 1, up]);
+            }
+        }
+        mesh
+    }
+
+    js("const live=new Map(), D=GPUDevice.prototype, m={live,createBuffer:D.createBuffer,createTexture:D.createTexture};
+        globalThis.__gpuMemory=m;
+        const track=(made,label,bytes)=>{live.set(made,{label:label??'',bytes});
+          const destroy=made.destroy; made.destroy=function(){live.delete(made); return destroy.call(this)}; return made};
+        D.createBuffer=function(d){return track(m.createBuffer.call(this,d),d.label,d.size)};
+        D.createTexture=function(d){const t=m.createTexture.call(this,d);
+          return track(t,d.label,t.width*t.height*t.depthOrArrayLayers*t.sampleCount*(t.format==='rgba16float'?8:4))};")?;
+
+    const POOL: &str = "MeshGeometryPool";
+    let checked = with_validated_renderer(async |renderer, _| {
+        let mut material = UnlitMaterial::new(MaterialAlphaMode::Opaque, true);
+        material.base_color_factor = [0.0, 1.0, 0.0, 1.0];
+        let material = renderer.materials.insert(
+            Material::Unlit(material),
+            &renderer.textures,
+            &renderer.dynamic_materials,
+            &renderer.extras_pool,
+        );
+        let add = |renderer: &mut AwsmRenderer, side| {
+            let transform = renderer.transforms.insert(Transform::IDENTITY, None);
+            renderer
+                .add_raw_mesh(grid(side), transform, material)
+                .map_err(|e| anyhow!("add_raw_mesh: {e}"))
+        };
+        let frames = async |renderer: &mut AwsmRenderer| {
+            run_frames(renderer, Vec3::ZERO, 1.0, 6, |_| Vec3::new(0.0, 0.0, 3.0)).await
+        };
+        add(renderer, 1)?;
+        renderer
+            .commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+        frames(renderer).await?;
+        let (_, shadows) = live("Shadow ")?;
+        if shadows > 1.0 {
+            return Err(anyhow!("{shadows:.0} MB of shadow maps without a light"));
+        }
+        let (_, before) = live(POOL)?;
+
+        // Far more than the pool starts with.
+        add(renderer, 300)?;
+        frames(renderer).await?;
+        let (pools, after) = live(POOL)?;
+        if after <= before {
+            return Err(anyhow!("the pool did not grow ({before} to {after} MB)"));
+        }
+        // The pool itself and its staging slots, all of the new size.
+        if after > before * 64.0 || pools > 4 {
+            return Err(anyhow!(
+                "{pools} buffers of the geometry pool are alive after it grew ({after:.0} MB)"
+            ));
+        }
+
+        renderer
+            .insert_light(
+                Light::Directional {
+                    color: [1.0; 3],
+                    intensity: 1.0,
+                    direction: [0.0, 0.0, -1.0],
+                    volumetric_intensity: 0.0,
+                },
+                Some(LightShadowParams {
+                    cast: true,
+                    ..Default::default()
+                }),
+            )
+            .map_err(|e| anyhow!("insert_light: {e}"))?;
+        renderer
+            .commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+        frames(renderer).await?;
+        let (_, cascades) = live("Shadow Cascade Array")?;
+        let (_, cubes) = live("Shadow Cube Pool")?;
+        if cascades < 1.0 || cubes > 1.0 {
+            return Err(anyhow!(
+                "a directional light: {cascades:.0} MB of cascades, {cubes:.0} MB of cube maps"
+            ));
+        }
+        Ok(format!(
+            "no light: {shadows:.2} MB of shadow maps; geometry pool {before:.0} to {after:.0} MB, \
+             {pools} buffers alive; a directional light: {cascades:.0} MB of cascades, no cube maps"
+        ))
+    })
+    .await;
+    js("const m=globalThis.__gpuMemory, D=GPUDevice.prototype;
+        D.createBuffer=m.createBuffer; D.createTexture=m.createTexture; delete globalThis.__gpuMemory;")?;
+    checked
 }
 
 /// Check 26 — `forward-live-changes`. On the forward path every mesh has a

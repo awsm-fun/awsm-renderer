@@ -458,6 +458,7 @@ impl AwsmRendererWebGpu {
         self.device
             .queue()
             .submit(std::slice::from_ref(command_buffer));
+        self.destroy_retired();
     }
 
     /// See [`Self::create_command_encoder`] for usage.
@@ -471,6 +472,7 @@ impl AwsmRendererWebGpu {
         let command_buffers_js: Vec<web_sys::GpuCommandBuffer> =
             command_buffers.into_iter().cloned().collect();
         self.device.queue().submit(&command_buffers_js);
+        self.destroy_retired();
     }
 
     // pretty much a direct pass-through, just a bit nicer

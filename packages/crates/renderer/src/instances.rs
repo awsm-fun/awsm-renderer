@@ -638,7 +638,8 @@ impl Instances {
 
             let mut resized = false;
             if let Some(new_size) = self.transform_buffer.take_gpu_needs_resize() {
-                self.gpu_transform_buffer = gpu_create_vertex_buffer(gpu, new_size)?;
+                let new = gpu_create_vertex_buffer(gpu, new_size)?;
+                gpu.replace_buffer(&mut self.gpu_transform_buffer, new);
                 resized = true;
             }
             self.transform_history.mark_written();
@@ -676,7 +677,8 @@ impl Instances {
 
             let mut resized = false;
             if let Some(new_size) = self.attribute_buffer.take_gpu_needs_resize() {
-                self.gpu_attribute_buffer = gpu_create_storage_buffer(gpu, new_size)?;
+                let new = gpu_create_storage_buffer(gpu, new_size)?;
+                gpu.replace_buffer(&mut self.gpu_attribute_buffer, new);
                 bind_groups.mark_create(BindGroupCreate::InstanceAttributesResize);
                 resized = true;
             }

@@ -26,10 +26,12 @@ pub struct ShadowsConfig {
     /// Max SSCS darkening for punctual (point/spot) shadow terms (0..1).
     pub sscs_punctual_darkening: f32,
     /// Width / height (square) of the 2D PCF/PCSS shadow atlas in
-    /// texels. Must be a power of two.
+    /// texels. Must be a power of two. Allocated when the first
+    /// shadow-casting spot light needs it.
     pub atlas_size: u32,
     /// Width / height of the EVSM RGBA16F atlas in texels. Allocated
-    /// lazily on the first frame an EVSM cascade is requested.
+    /// (twice: it has a ping-pong copy for the blur) on the first frame a
+    /// light asks for EVSM cascades.
     pub evsm_atlas_size: u32,
     /// Per-layer dimension (square) of the directional-cascade texture
     /// array in texels. One layer per cascade — a 2K layer covers a
@@ -44,7 +46,8 @@ pub struct ShadowsConfig {
     /// texture array. With up to 4 cascades per directional light, 16
     /// layers covers four directional shadow casters — far more than
     /// the scene usually has, but cheap (`cascade_resolution²` × 4 B
-    /// per layer).
+    /// per layer). Allocated when the first shadow-casting directional light
+    /// needs it: 256 MB at the defaults.
     pub cascade_array_max_layers: u32,
     /// Depth-warp exponent for EVSM. Higher values give better contact
     /// hardening at the cost of overflow risk in `RGBA16F`.
@@ -57,9 +60,10 @@ pub struct ShadowsConfig {
     pub max_point_shadows: u32,
     /// Per-face cube shadow map resolution in texels (square). Memory
     /// cost is `4 · res² · 6 · max_point_shadows` bytes (Depth32f). The
-    /// default (`1024`) costs ~24 MB at `max_point_shadows = 8` — sane
-    /// for desktops; mobile-class browsers may prefer `512` (6 MB) or
-    /// `256` (1.5 MB). Must be a power of two ≥ 64.
+    /// default (`1024`) costs 24 MB per light, 192 MB at
+    /// `max_point_shadows = 8` — sane for desktops; mobile-class browsers may
+    /// prefer `512` (48 MB) or `256` (12 MB). Allocated when the first
+    /// shadow-casting point light needs it. Must be a power of two ≥ 64.
     ///
     /// Changing this at runtime re-allocates the cube pool and triggers
     /// a bind-group recreate; do it sparingly.

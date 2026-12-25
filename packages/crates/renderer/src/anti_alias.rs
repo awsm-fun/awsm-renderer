@@ -500,15 +500,14 @@ impl AwsmRenderer {
         // every MSAA-off frame — and left the multisampled-only `cs_prep_edge` /
         // `cs_shade` edge bindings able to bind a single-sampled main group.
         //
-        // Safe to drop synchronously: `MaterialEdgeBuffers` has no `Drop` and
-        // never calls `.destroy()`, so this just releases the `web_sys` GPU-buffer
-        // handles to GC. WebGPU keeps the underlying memory alive for any in-flight
-        // submit, so (unlike `RenderTextures`, which destroys eagerly) no
-        // deferred-destroy is needed. Gated only on `!new_msaa_on`: on devices
+        // `retire` destroys them a few submits from now, so nothing that is
+        // still being recorded loses its buffer. Gated only on `!new_msaa_on`: on devices
         // without `edge_resolve_supported` the buffers are already `None`, so the
         // clear is an idempotent no-op.
         if !new_msaa_on {
-            self.material_edge_buffers = None;
+            if let Some(edge_buffers) = self.material_edge_buffers.take() {
+                edge_buffers.retire(&self.gpu);
+            }
             self.material_edge_layout_uniform = None;
         }
 
@@ -531,7 +530,7 @@ impl AwsmRenderer {
                     self.prep_config.shadow_visibility_layers(),
                 )?;
             } else {
-                prep.drop_edge_shadow();
+                prep.drop_edge_shadow(&self.gpu);
             }
         }
 

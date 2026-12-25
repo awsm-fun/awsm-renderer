@@ -410,7 +410,11 @@ impl MappedStagingRing {
         for _ in 0..depth {
             new_slots.push(Self::make_slot(gpu, new_capacity, &self.label)?);
         }
-        self.slots = new_slots;
+        // One that is still in flight finishes first: destroying waits for a few
+        // submits.
+        for old in std::mem::replace(&mut self.slots, new_slots) {
+            gpu.retire_buffer(old.buffer);
+        }
         self.next = 0;
         self.slot_capacity = new_capacity;
         self.stats.resize_count += 1;

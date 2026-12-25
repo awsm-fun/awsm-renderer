@@ -241,8 +241,9 @@ historical reasons; new player code should prefer the From impls.
   to 2 for low-end devices is a 2× win.
 * **`max_point_shadows` × `point_shadow_resolution`** — VRAM grows as
   `24 · res² · max_lights` bytes. The defaults (8 lights × 1024²) cost
-  ~24 MB. Mobile-class browsers usually want `512²` × `4` lights
-  (~3 MB) or smaller.
+  192 MB, from the first shadow-casting point light on. Mobile-class browsers
+  usually want `512²` × `4` lights (24 MB) or smaller. Every shadow map is
+  made when a light first needs it, so a scene without shadows pays nothing.
 * **`shadow_samples`** (per-light, default 16) — THE tap-count cost
   lever. Every shadowed pixel does `shadow_samples` (Soft) or
   `shadow_samples` + ¾·`shadow_samples` (Pcss, blocker + PCF) cube/atlas

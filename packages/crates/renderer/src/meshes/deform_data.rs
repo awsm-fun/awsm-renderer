@@ -214,7 +214,7 @@ impl DeformData {
         } = &mut *store;
         let data = &mut slices.data;
         if let Some(new_size) = data.take_gpu_needs_resize() {
-            *gpu_buffer = create_buffer(gpu, label, new_size)?;
+            gpu.replace_buffer(gpu_buffer, create_buffer(gpu, label, new_size)?);
             bind_groups.mark_create(on_resize);
             data.clear_dirty_ranges();
             gpu.write_buffer(gpu_buffer, None, data.raw_slice(), None, None)?;

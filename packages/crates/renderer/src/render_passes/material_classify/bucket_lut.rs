@@ -68,7 +68,8 @@ impl MaterialBucketLut {
         let bytes = build_lut_bytes(entries);
         let needed = (bytes.len() / 4) as u32;
         let recreated = if needed > self.capacity {
-            self.buffer = create_buffer(gpu, needed)?;
+            let new = create_buffer(gpu, needed)?;
+            gpu.replace_buffer(&mut self.buffer, new);
             self.capacity = needed;
             true
         } else {

@@ -559,8 +559,10 @@ impl MaterialPrepRenderPass {
     /// Stage 5b-shadow: drop the compact edge-shadow texture (the MSAA-off
     /// flip path — mirrors `material_edge_buffers` teardown; the ~8 MB
     /// texture is pure waste while single-sampled).
-    pub fn drop_edge_shadow(&mut self) {
-        self.edge_shadow = None;
+    pub fn drop_edge_shadow(&mut self, gpu: &awsm_renderer_core::renderer::AwsmRendererWebGpu) {
+        if let Some(edge_shadow) = self.edge_shadow.take() {
+            gpu.retire_texture(edge_shadow.texture);
+        }
     }
 
     /// Dispatches the prep shader: one workgroup per 8×8 tile of the

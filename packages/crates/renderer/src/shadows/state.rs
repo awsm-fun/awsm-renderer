@@ -325,7 +325,9 @@ pub struct Shadows {
     /// Processed at the top of the next `write_gpu` so users get a
     /// live update from the editor without having to reload the
     /// project.
-    pending_resource_recreate: PendingResourceRecreate,
+    pending_resource_recreate: ShadowMaps,
+    /// The maps that exist. The others are placeholders of one texel.
+    allocated: ShadowMaps,
     /// Scratch buffer reused across `write_gpu` calls to avoid a per-
     /// frame heap allocation for the per-mesh caster AABB list. Capacity
     /// grows monotonically to the largest scene seen so far; `clear()`
@@ -346,12 +348,12 @@ pub struct Shadows {
     views_uploader: crate::buffer::mapped_uploader::MappedUploader,
 }
 
-/// Tracks which GPU resources need to be torn down + rebuilt because a
-/// resource-shape config field changed since the last `write_gpu`. All
-/// three resources are independent: a pure EVSM-atlas size bump
-/// doesn't need to touch the PCF atlas or cube pool, and vice versa.
+/// One flag per shadow map: which are to be recreated because a
+/// resource-shape config field changed since the last `write_gpu`, and which
+/// exist at all. All are independent: a pure EVSM-atlas size bump doesn't need
+/// to touch the PCF atlas or cube pool, and vice versa.
 #[derive(Default, Copy, Clone)]
-struct PendingResourceRecreate {
+struct ShadowMaps {
     /// `config.atlas_size` differs from `self.atlas_size`. Recreates
     /// the depth atlas texture + view and the moment-write bind group
     /// (which reads from the atlas).
@@ -372,9 +374,44 @@ struct PendingResourceRecreate {
     cascade_array: bool,
 }
 
-impl PendingResourceRecreate {
+impl ShadowMaps {
     fn any(&self) -> bool {
         self.pcf_atlas || self.evsm_atlas || self.cube_pool || self.cascade_array
+    }
+
+    fn map(self, other: Self, f: impl Fn(bool, bool) -> bool) -> Self {
+        Self {
+            pcf_atlas: f(self.pcf_atlas, other.pcf_atlas),
+            evsm_atlas: f(self.evsm_atlas, other.evsm_atlas),
+            cube_pool: f(self.cube_pool, other.cube_pool),
+            cascade_array: f(self.cascade_array, other.cascade_array),
+        }
+    }
+
+    fn or(self, other: Self) -> Self {
+        self.map(other, |a, b| a || b)
+    }
+
+    fn and(self, other: Self) -> Self {
+        self.map(other, |a, b| a && b)
+    }
+
+    fn without(self, other: Self) -> Self {
+        self.map(other, |a, b| a && !b)
+    }
+
+    /// The maps one shadow-casting light draws into.
+    fn wanted_by(light: &crate::lights::Light, params: &LightShadowParams) -> Self {
+        let mut maps = Self::default();
+        match light {
+            crate::lights::Light::Directional { .. } => {
+                maps.cascade_array = true;
+                maps.evsm_atlas = !matches!(params.evsm_cutoff, EvsmCutoff::Off);
+            }
+            crate::lights::Light::Spot { .. } => maps.pcf_atlas = true,
+            crate::lights::Light::Point { .. } => maps.cube_pool = true,
+        }
+        maps
     }
 }
 
@@ -553,11 +590,15 @@ impl Shadows {
         depth: crate::depth_convention::DepthConvention,
     ) -> Result<ShadowsDescriptors, AwsmShadowError> {
         warn_view_budget(&config);
+        // Every map starts as the smallest texture its bindings accept. The real
+        // one is made when a light first needs it (`Shadows::write_gpu`):
+        // at the default sizes they are 576 MB together. The sizes kept here are
+        // the ones they will have.
         let atlas_size = config.atlas_size.max(1);
         let atlas_texture = gpu.create_texture(
             &TextureDescriptor::new(
                 TextureFormat::Depth32float,
-                Extent3d::new(atlas_size, Some(atlas_size), Some(1)),
+                Extent3d::new(1, Some(1), Some(1)),
                 TextureUsage::new()
                     .with_render_attachment()
                     .with_texture_binding(),
@@ -585,7 +626,7 @@ impl Shadows {
         let evsm_atlas_texture = gpu.create_texture(
             &TextureDescriptor::new(
                 TextureFormat::Rgba16float,
-                Extent3d::new(evsm_atlas_size, Some(evsm_atlas_size), Some(1)),
+                Extent3d::new(1, Some(1), Some(1)),
                 TextureUsage::new()
                     .with_render_attachment()
                     .with_texture_binding()
@@ -601,7 +642,7 @@ impl Shadows {
         let evsm_blur_pingpong_texture = gpu.create_texture(
             &TextureDescriptor::new(
                 TextureFormat::Rgba16float,
-                Extent3d::new(evsm_atlas_size, Some(evsm_atlas_size), Some(1)),
+                Extent3d::new(1, Some(1), Some(1)),
                 TextureUsage::new()
                     .with_texture_binding()
                     .with_storage_binding(),
@@ -627,11 +668,7 @@ impl Shadows {
         let cascade_array_texture = gpu.create_texture(
             &TextureDescriptor::new(
                 TextureFormat::Depth32float,
-                Extent3d::new(
-                    cascade_resolution,
-                    Some(cascade_resolution),
-                    Some(cascade_max_layers),
-                ),
+                Extent3d::new(1, Some(1), Some(1)),
                 TextureUsage::new()
                     .with_render_attachment()
                     .with_texture_binding(),
@@ -640,20 +677,14 @@ impl Shadows {
             .into(),
         )?;
         let cascade_array_view = create_cascade_array_view(&cascade_array_texture)?;
-        let cascade_layer_views =
-            build_cascade_layer_views(&cascade_array_texture, cascade_max_layers)?;
+        let cascade_layer_views = build_cascade_layer_views(&cascade_array_texture, 1)?;
 
         let cube_slot_count = config.max_point_shadows.max(1);
-        let cube_layer_count = cube_slot_count * 6;
         let cube_resolution = clamp_point_shadow_resolution(config.point_shadow_resolution);
         let cube_array_texture = gpu.create_texture(
             &TextureDescriptor::new(
                 TextureFormat::Depth32float,
-                Extent3d::new(
-                    cube_resolution,
-                    Some(cube_resolution),
-                    Some(cube_layer_count),
-                ),
+                Extent3d::new(1, Some(1), Some(6)),
                 TextureUsage::new()
                     .with_render_attachment()
                     .with_texture_binding(),
@@ -663,7 +694,7 @@ impl Shadows {
         )?;
         let cube_array_view = create_cube_array_view(&cube_array_texture)?;
         let cube_2d_array_view = create_cube_2d_array_view(&cube_array_texture)?;
-        let cube_face_views = build_cube_face_views(&cube_array_texture, cube_layer_count)?;
+        let cube_face_views = build_cube_face_views(&cube_array_texture, 6)?;
 
         let descriptors_buffer = gpu.create_buffer(
             &BufferDescriptor::new(
@@ -1095,7 +1126,8 @@ impl Shadows {
             pending_atlas_grow: false,
             pending_evsm_grow: false,
             warned_evsm_overflow: false,
-            pending_resource_recreate: PendingResourceRecreate::default(),
+            pending_resource_recreate: ShadowMaps::default(),
+            allocated: ShadowMaps::default(),
             caster_aabbs_scratch: Vec::new(),
             descriptor_bytes_scratch: vec![0u8; *SHADOW_DESCRIPTOR_UNIFORM_BYTES],
             view_bytes_scratch: vec![0u8; SHADOW_VIEW_STRIDE * MAX_SHADOW_VIEWS as usize],
@@ -1206,7 +1238,27 @@ impl Shadows {
         gpu: &AwsmRendererWebGpu,
         bind_groups: &mut BindGroups,
     ) -> Result<(), AwsmShadowError> {
-        let recreate = std::mem::take(&mut self.pending_resource_recreate);
+        // A map no light has needed yet stays a placeholder: only the sizes it
+        // will have follow the config.
+        let pending = std::mem::take(&mut self.pending_resource_recreate);
+        let recreate = pending.and(self.allocated);
+        let resized = pending.without(self.allocated);
+        if resized.pcf_atlas {
+            self.atlas_size = self.config.atlas_size.max(1);
+        }
+        if resized.evsm_atlas {
+            self.evsm_atlas_size = self.config.evsm_atlas_size.max(1);
+        }
+        if resized.cube_pool {
+            self.cube_resolution =
+                clamp_point_shadow_resolution(self.config.point_shadow_resolution);
+            self.cube_slots = vec![None; self.config.max_point_shadows.max(1) as usize];
+            self.cube_slot_for_light.clear();
+        }
+        if resized.cascade_array {
+            self.cascade_resolution = self.config.cascade_resolution.max(16);
+            self.cascade_max_layers = self.config.cascade_array_max_layers.max(1);
+        }
 
         if recreate.pcf_atlas {
             let new_size = self.config.atlas_size.max(1);
@@ -1216,7 +1268,7 @@ impl Shadows {
                 new_size
             );
             self.atlas_size = new_size;
-            self.atlas_texture = gpu.create_texture(
+            let new = gpu.create_texture(
                 &TextureDescriptor::new(
                     TextureFormat::Depth32float,
                     Extent3d::new(self.atlas_size, Some(self.atlas_size), Some(1)),
@@ -1227,6 +1279,7 @@ impl Shadows {
                 .with_label("Shadow Atlas")
                 .into(),
             )?;
+            gpu.replace_texture(&mut self.atlas_texture, new);
             self.atlas_view = self
                 .atlas_texture
                 .create_view()
@@ -1245,7 +1298,7 @@ impl Shadows {
                 new_size
             );
             self.evsm_atlas_size = new_size;
-            self.evsm_atlas_texture = gpu.create_texture(
+            let new = gpu.create_texture(
                 &TextureDescriptor::new(
                     TextureFormat::Rgba16float,
                     Extent3d::new(new_size, Some(new_size), Some(1)),
@@ -1257,11 +1310,12 @@ impl Shadows {
                 .with_label("Shadow EVSM Atlas")
                 .into(),
             )?;
+            gpu.replace_texture(&mut self.evsm_atlas_texture, new);
             self.evsm_atlas_view = self
                 .evsm_atlas_texture
                 .create_view()
                 .map_err(AwsmCoreError::create_texture_view)?;
-            self.evsm_blur_pingpong_texture = gpu.create_texture(
+            let new = gpu.create_texture(
                 &TextureDescriptor::new(
                     TextureFormat::Rgba16float,
                     Extent3d::new(new_size, Some(new_size), Some(1)),
@@ -1272,6 +1326,7 @@ impl Shadows {
                 .with_label("Shadow EVSM Blur Ping-pong")
                 .into(),
             )?;
+            gpu.replace_texture(&mut self.evsm_blur_pingpong_texture, new);
             self.evsm_blur_pingpong_view = self
                 .evsm_blur_pingpong_texture
                 .create_view()
@@ -1294,7 +1349,7 @@ impl Shadows {
                 new_res,
             );
             let new_layers = new_count * 6;
-            self.cube_array_texture = gpu.create_texture(
+            let new = gpu.create_texture(
                 &TextureDescriptor::new(
                     TextureFormat::Depth32float,
                     Extent3d::new(new_res, Some(new_res), Some(new_layers)),
@@ -1305,6 +1360,7 @@ impl Shadows {
                 .with_label("Shadow Cube Pool")
                 .into(),
             )?;
+            gpu.replace_texture(&mut self.cube_array_texture, new);
             self.cube_array_view = create_cube_array_view(&self.cube_array_texture)?;
             self.cube_2d_array_view = create_cube_2d_array_view(&self.cube_array_texture)?;
             self.cube_face_views = build_cube_face_views(&self.cube_array_texture, new_layers)?;
@@ -1332,7 +1388,7 @@ impl Shadows {
             );
             self.cascade_resolution = new_res;
             self.cascade_max_layers = new_layers;
-            self.cascade_array_texture = gpu.create_texture(
+            let new = gpu.create_texture(
                 &TextureDescriptor::new(
                     TextureFormat::Depth32float,
                     Extent3d::new(new_res, Some(new_res), Some(new_layers)),
@@ -1343,6 +1399,7 @@ impl Shadows {
                 .with_label("Shadow Cascade Array")
                 .into(),
             )?;
+            gpu.replace_texture(&mut self.cascade_array_texture, new);
             self.cascade_array_view =
                 crate::shadows::helpers::create_cascade_array_view(&self.cascade_array_texture)?;
             self.cascade_layer_views = crate::shadows::helpers::build_cascade_layer_views(
@@ -1710,6 +1767,19 @@ impl Shadows {
             }
         }
 
+        // A map is made when a light first needs it, and kept from then on.
+        let wanted = self
+            .params
+            .iter()
+            .filter(|(_, params)| params.cast)
+            .filter_map(|(key, params)| Some(ShadowMaps::wanted_by(lights.get(key)?, params)))
+            .fold(ShadowMaps::default(), ShadowMaps::or)
+            .without(self.allocated);
+        if wanted.any() {
+            self.allocated = self.allocated.or(wanted);
+            self.pending_resource_recreate = self.pending_resource_recreate.or(wanted);
+        }
+
         // User-driven resource recreates land first so a fresh
         // `set_config` from the editor takes effect immediately. The
         // auto-grow path below operates on whatever size landed here.
@@ -1732,7 +1802,7 @@ impl Shadows {
                     new_size
                 );
                 self.atlas_size = new_size;
-                self.atlas_texture = gpu.create_texture(
+                let new = gpu.create_texture(
                     &TextureDescriptor::new(
                         TextureFormat::Depth32float,
                         Extent3d::new(self.atlas_size, Some(self.atlas_size), Some(1)),
@@ -1743,6 +1813,7 @@ impl Shadows {
                     .with_label("Shadow Atlas")
                     .into(),
                 )?;
+                gpu.replace_texture(&mut self.atlas_texture, new);
                 self.atlas_view = self
                     .atlas_texture
                     .create_view()

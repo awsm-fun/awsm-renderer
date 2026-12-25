@@ -46,6 +46,12 @@ pub struct CoverageBuffers {
 }
 
 impl CoverageBuffers {
+    /// Gives the GPU memory back once the buffers have been replaced. (A small
+    /// readback buffer may still be mapped, and is left to the browser.)
+    pub(crate) fn retire(self, gpu: &AwsmRendererWebGpu) {
+        gpu.retire_buffer(self.counts_buffer);
+    }
+
     pub fn new(gpu: &AwsmRendererWebGpu) -> Result<Self, AwsmCoreError> {
         Self::with_capacity(gpu, INITIAL_CAPACITY)
     }
@@ -92,7 +98,8 @@ impl CoverageBuffers {
             return Ok(false);
         }
         let new_capacity = needed.saturating_mul(2).max(needed);
-        *self = Self::with_capacity(gpu, new_capacity)?;
+        let new = Self::with_capacity(gpu, new_capacity)?;
+        std::mem::replace(self, new).retire(gpu);
         Ok(true)
     }
 

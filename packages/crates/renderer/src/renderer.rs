@@ -2746,7 +2746,7 @@ impl AwsmRendererBuilder {
             brdf_lut,
         )?;
         let forward = features.opaque_path.is_forward();
-        let meshes = Meshes::new(&gpu, forward)?;
+        let meshes = Meshes::new(&gpu)?;
         let transforms = Transforms::new(&gpu)?;
         let instances = Instances::new(&gpu)?;
         let materials = Materials::new(&gpu, forward)?;

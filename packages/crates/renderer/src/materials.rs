@@ -1278,9 +1278,10 @@ impl Materials {
 
             let mut resized = false;
             if let Some(new_size) = self.buffer.take_gpu_needs_resize() {
-                self.gpu_buffer = gpu.create_buffer(
+                let new = gpu.create_buffer(
                     &BufferDescriptor::new(Some("Material"), new_size, *BUFFER_USAGE).into(),
                 )?;
+                gpu.replace_buffer(&mut self.gpu_buffer, new);
 
                 bind_groups.mark_create(BindGroupCreate::MaterialResize);
                 resized = true;

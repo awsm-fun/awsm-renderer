@@ -144,6 +144,9 @@ pub struct AwsmRendererWebGpu {
     /// the *same* pending encoder so the clone that renders flushes the
     /// copies the clone that uploaded recorded.
     pub(crate) upload_encoder: Rc<RefCell<Option<CommandEncoder>>>,
+    /// Buffers and textures that were replaced, until they are destroyed (see
+    /// [`Self::retire_buffer`]). Shared across clones like `upload_encoder`.
+    pub(crate) retired: Rc<RefCell<crate::retire::Retired>>,
     /// Monotonic counter of how many times `upload_encoder` has been
     /// flushed (finished + submitted). A staging-ring slot records the
     /// epoch it was made `Submitted` in; the ring only kicks `mapAsync`
@@ -508,6 +511,7 @@ impl AwsmRendererWebGpuBuilder {
             context,
             canvas_kind: self.canvas,
             upload_encoder: Rc::new(RefCell::new(None)),
+            retired: Rc::default(),
             upload_flush_epoch: Rc::new(Cell::new(0)),
         })
     }

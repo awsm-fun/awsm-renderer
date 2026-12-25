@@ -80,6 +80,14 @@ pub struct OcclusionBuffers {
 }
 
 impl OcclusionBuffers {
+    /// Gives the GPU memory back once the buffers have been replaced. (A small
+    /// readback buffer may still be mapped, and is left to the browser.)
+    pub(crate) fn retire(self, gpu: &AwsmRendererWebGpu) {
+        gpu.retire_buffer(self.instances_buffer);
+        gpu.retire_buffer(self.visible_buffer);
+        gpu.retire_buffer(self.params_buffer);
+    }
+
     /// Allocates both buffers at `INITIAL_CAPACITY`.
     pub fn new(gpu: &AwsmRendererWebGpu) -> Result<Self, AwsmCoreError> {
         Self::with_capacity(gpu, INITIAL_CAPACITY)
@@ -158,7 +166,8 @@ impl OcclusionBuffers {
             return Ok(false);
         }
         let new_capacity = needed.saturating_mul(2).max(needed);
-        *self = Self::with_capacity(gpu, new_capacity)?;
+        let new = Self::with_capacity(gpu, new_capacity)?;
+        std::mem::replace(self, new).retire(gpu);
         Ok(true)
     }
 

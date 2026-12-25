@@ -77,6 +77,12 @@ fn grid_change(current: (u32, u32), capacity_tiles: u32, needed: (u32, u32)) -> 
 }
 
 impl DecalClassifyBuffers {
+    /// Gives the GPU memory back once the buffers have been replaced. (A small
+    /// readback buffer may still be mapped, and is left to the browser.)
+    pub(crate) fn retire(self, gpu: &AwsmRendererWebGpu) {
+        gpu.retire_buffer(self.buffer);
+    }
+
     /// Creates a buffer sized for a 1×1 tile grid; `ensure_capacity`
     /// resizes on the first frame against the real viewport.
     pub fn new(gpu: &AwsmRendererWebGpu) -> Result<Self, AwsmCoreError> {
@@ -145,7 +151,8 @@ impl DecalClassifyBuffers {
                 Ok(false)
             }
             GridChange::Reallocate => {
-                *self = Self::with_tile_count(gpu, needed_x, needed_y, self.capacity_tiles)?;
+                let new = Self::with_tile_count(gpu, needed_x, needed_y, self.capacity_tiles)?;
+                std::mem::replace(self, new).retire(gpu);
                 Ok(true)
             }
         }

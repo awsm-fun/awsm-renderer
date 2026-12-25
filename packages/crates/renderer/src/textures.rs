@@ -2003,7 +2003,7 @@ impl Textures {
 
             let mut resized = false;
             if let Some(new_size) = self.texture_transforms_buffer.take_gpu_needs_resize() {
-                self.texture_transforms_gpu_buffer = gpu.create_buffer(
+                let new = gpu.create_buffer(
                     &BufferDescriptor::new(
                         Some("Texture Transforms"),
                         new_size,
@@ -2011,6 +2011,7 @@ impl Textures {
                     )
                     .into(),
                 )?;
+                gpu.replace_buffer(&mut self.texture_transforms_gpu_buffer, new);
 
                 bind_groups.mark_create(BindGroupCreate::TextureTransformsResize);
                 resized = true;
