@@ -51,11 +51,11 @@ Three binary tools ship as prebuilt binaries on **GitHub Releases**, driven by
 - `awsm-renderer-lod-bake` — the offline LOD/nanite pre-bake CLI.
 - `awsm-renderer-env-bake` — the environment pre-bake CLI.
 
-Both opt in via `[package.metadata.dist] dist = true` in their `Cargo.toml`
+All opt in via `[package.metadata.dist] dist = true` in their `Cargo.toml`
 (they're `publish = false`, so dist needs the explicit opt-in); `precise-builds`
 in the root `Cargo.toml` keeps dist off the rest of the (wasm-only) workspace. A
 release is triggered by pushing a **version git tag**; CI builds every platform and
-publishes both binaries plus their `curl`/PowerShell installers. After editing the
+publishes all three binaries plus their `curl`/PowerShell installers. After editing the
 dist config or adding a dist-able package, regenerate the workflow with `dist
 generate`.
 

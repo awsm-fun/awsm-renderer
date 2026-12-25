@@ -23,10 +23,13 @@ transparent meshes that used to blend in the wrong order.
   default, and a perspective camera, every mesh got the same distance, so they
   blended in any order. Opaque meshes are drawn front to back again too, which
   saves shading.
-- **Replaced GPU buffers are destroyed** (#235). They stayed until the garbage collector
-  ran, 165 MB of them right after start-up. (One is still
-  left to it: TAA's copy of the previous frame's state, when it grows.) An app that replaces buffers of its
-  own can use `AwsmRendererWebGpu::retire_buffer` and `replace_buffer`.
+- **Replaced GPU buffers are destroyed** (#235). They stayed until the garbage
+  collector ran, 165 MB of them right after start-up. (Left to it: TAA's copy of
+  the previous frame, and a few tiny readback buffers.) An app that replaces
+  buffers of its own can use `AwsmRendererWebGpu::retire_buffer` and
+  `replace_buffer`.
+- **A running scene can outgrow every buffer.** Some passes kept reading the old one
+  after too many transforms, texture transforms or materials were added.
 - **Shadow maps are made when a light first needs them** (#236), each kind for itself. All
   of them together are 576 MB at the default sizes, and a scene without shadows
   paid for them. The first frame with a new kind of shadow-casting light
