@@ -72,6 +72,12 @@ pub struct CompactionBuffers {
 }
 
 impl CompactionBuffers {
+    /// Gives the GPU memory back once the buffers have been replaced. (A small
+    /// readback buffer may still be mapped, and is left to the browser.)
+    pub(crate) fn retire(self, gpu: &AwsmRendererWebGpu) {
+        gpu.retire_buffer(self.args_buffer);
+    }
+
     pub fn new(gpu: &AwsmRendererWebGpu) -> Result<Self> {
         Self::with_capacity(gpu, INITIAL_CAPACITY)
     }
@@ -104,7 +110,8 @@ impl CompactionBuffers {
             return Ok(false);
         }
         let new_capacity = needed.saturating_mul(2).max(needed);
-        *self = Self::with_capacity(gpu, new_capacity)?;
+        let new = Self::with_capacity(gpu, new_capacity)?;
+        std::mem::replace(self, new).retire(gpu);
         Ok(true)
     }
 }

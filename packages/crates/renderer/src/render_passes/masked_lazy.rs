@@ -92,7 +92,9 @@ impl AwsmRenderer {
         let mut shadow_variants = Vec::new();
         let mut families = Vec::new();
         for (shader_id, base) in self.materials.masked_builtin().families() {
-            let needs_geometry = !geometry_pool.has_variant(geometry_targets, shader_id);
+            // The forward path has no geometry pass, only shadows.
+            let needs_geometry = !self.features.opaque_path.is_forward()
+                && !geometry_pool.has_variant(geometry_targets, shader_id);
             let needs_shadow = !shadow_pool.has_variant(shader_id);
             if needs_geometry {
                 geometry_variants.push(MaskedVariant {

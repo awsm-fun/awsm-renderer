@@ -783,9 +783,10 @@ impl Transforms {
 
             let mut transform_resized = false;
             if let Some(new_size) = self.buffer.take_gpu_needs_resize() {
-                self.gpu_buffer = gpu.create_buffer(
+                let new = gpu.create_buffer(
                     &BufferDescriptor::new(Some("Transforms"), new_size, *BUFFER_USAGE).into(),
                 )?;
+                gpu.replace_buffer(&mut self.gpu_buffer, new);
 
                 bind_groups.mark_create(BindGroupCreate::TransformsResize);
                 transform_resized = true;

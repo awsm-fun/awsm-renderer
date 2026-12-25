@@ -386,10 +386,11 @@ impl<Key: slotmap::Key, Info: MorphInfo> MorphData<Key, Info> {
 
             let mut resized = false;
             if let Some(new_size) = self.weights.take_gpu_needs_resize() {
-                self.gpu_buffer_weights = gpu.create_buffer(
+                let new = gpu.create_buffer(
                     &BufferDescriptor::new(Some("Morph Weights"), new_size, *BUFFER_USAGE_WEIGHTS)
                         .into(),
                 )?;
+                gpu.replace_buffer(&mut self.gpu_buffer_weights, new);
 
                 bind_groups.mark_create(bind_group_create_weight_kind);
                 resized = true;

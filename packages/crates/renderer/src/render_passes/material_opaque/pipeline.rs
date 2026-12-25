@@ -86,6 +86,7 @@ pub enum OpaquePipelineSlot {
 /// [`MaterialOpaquePipelines::from_resolved`]. The pooled
 /// finalize-textures path hands these between the cross-pass
 /// `ensure_keys` batches and the per-pass assembly.
+#[derive(Default)]
 pub struct MaterialOpaquePipelineDescriptors {
     pub shader_cache_keys: Vec<crate::shaders::ShaderCacheKey>,
     pub pipeline_cache_keys: Vec<ComputePipelineCacheKey>,

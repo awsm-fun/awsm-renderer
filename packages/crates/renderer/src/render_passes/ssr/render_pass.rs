@@ -260,7 +260,7 @@ impl SsrTlas {
             while new_cap < self.scratch.len() {
                 new_cap *= 2;
             }
-            self.gpu_buffer = Self::create(gpu, new_cap)?;
+            gpu.replace_buffer(&mut self.gpu_buffer, Self::create(gpu, new_cap)?);
             self.capacity = new_cap;
             self.recreated = true;
         }

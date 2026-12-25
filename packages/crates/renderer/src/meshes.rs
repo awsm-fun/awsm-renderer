@@ -27,7 +27,7 @@ use crate::meshes::buffer_info::MeshBufferVertexInfo;
 use crate::transforms::{Transform, TransformKey, Transforms};
 use crate::{AwsmRenderer, AwsmRendererLogging};
 use buffer_info::{MeshBufferInfoKey, MeshBufferInfos};
-use meta::{MeshMeta, MESH_META_INITIAL_CAPACITY};
+use meta::MeshMeta;
 use skins::{SkinKey, Skins};
 
 use error::{AwsmMeshError, Result};
@@ -290,6 +290,7 @@ impl AwsmRenderer {
         // actually flipped, bump the caster-set revision so cached per-view
         // shadow caster lists rebuild (same contract as a cast-flag flip in
         // `set_mesh_shadow_flags`).
+        self.drop_forward_pipeline(mesh_key);
         let blend_changed = self.materials.is_transparency_pass(old_material_key)
             != self.materials.is_transparency_pass(new_material_key);
         self.sync_spatial_for_mesh(mesh_key);
@@ -387,6 +388,7 @@ impl AwsmRenderer {
                 .material_transparent
                 .pipelines
                 .remove_render_pipeline_key(*mesh_key);
+            self.hud_resolve.forget(*mesh_key);
             self.drop_spatial_for_mesh(*mesh_key);
             self.drop_cluster_lod_for_mesh(*mesh_key);
         }
@@ -403,6 +405,7 @@ impl AwsmRenderer {
                 .material_transparent
                 .pipelines
                 .remove_render_pipeline_key(mesh_key);
+            self.hud_resolve.forget(mesh_key);
             self.drop_spatial_for_mesh(mesh_key);
             self.drop_cluster_lod_for_mesh(mesh_key);
         }
@@ -469,7 +472,8 @@ impl AwsmRenderer {
 
     /// Enables GPU instancing for an opaque mesh — sync because the
     /// transparent pipeline rebuild is unnecessary when the mesh doesn't
-    /// flow through the transparent pass. Use `enable_mesh_instancing` for
+    /// flow through the transparent pass (and on the forward path the
+    /// per-frame resolve does it). Use `enable_mesh_instancing` for
     /// meshes that may also render via the transparent pipeline.
     pub fn enable_mesh_instancing_opaque(
         &mut self,
@@ -487,8 +491,24 @@ impl AwsmRenderer {
             }
             mesh.instanced = true;
         }
+        self.drop_forward_pipeline(mesh_key);
         self.instances.transform_insert(transform_key, transforms)?;
         Ok(())
+    }
+
+    /// Forward path: forgets the mesh's pipeline because what it was made for
+    /// has changed (its material, or that it is instanced). The per-frame
+    /// resolve makes the right one; until then the mesh isn't drawn, which is
+    /// better than drawn with the wrong shader or vertex layout. On the
+    /// visibility path an opaque mesh has no pipeline of its own.
+    pub(crate) fn drop_forward_pipeline(&mut self, mesh_key: MeshKey) {
+        if self.features.opaque_path.is_forward() {
+            self.render_passes
+                .material_transparent
+                .pipelines
+                .remove_render_pipeline_key(mesh_key);
+            self.hud_resolve.forget(mesh_key);
+        }
     }
 
     /// Enables GPU instancing for a mesh with explicit instance transforms.
@@ -509,6 +529,7 @@ impl AwsmRenderer {
             }
             mesh.instanced = true;
         }
+        self.drop_forward_pipeline(mesh_key);
 
         self.instances.transform_insert(transform_key, transforms)?;
 
@@ -517,7 +538,7 @@ impl AwsmRenderer {
         // matching guard in `add_raw_mesh`): an opaque dynamic material's
         // author WGSL targets the opaque contract and can't compile against
         // the transparent fragment.
-        if !self.materials.is_transparency_pass(mesh.material_key) {
+        if !self.materials.wants_forward_pipeline(mesh.material_key) {
             return Ok(());
         }
         let writes_depth = self.materials.transparent_writes_depth(mesh.material_key);
@@ -553,6 +574,7 @@ impl AwsmRenderer {
                 self.features.depth().compare(),
                 self.features.reverse_z,
                 writes_depth,
+                self.materials.is_forward_opaque(mesh.material_key),
                 mat_base,
                 mat_pbr_features,
                 dynamic_shader_id,
@@ -806,14 +828,17 @@ pub struct Meshes {
     mesh_geometry_pool_buffers: DynamicStorageBuffer<MeshResourceKey>,
     mesh_geometry_pool_gpu_buffer: web_sys::GpuBuffer,
     mesh_geometry_pool_dirty: bool,
+    mesh_geometry_pool_first_upload: bool,
     // visibility geometry index buffers (position, triangle-id, barycentric, etc.)
     visibility_geometry_index_buffers: DynamicStorageBuffer<MeshResourceKey>,
     visibility_geometry_index_gpu_buffer: web_sys::GpuBuffer,
     visibility_geometry_index_dirty: bool,
+    visibility_geometry_index_first_upload: bool,
     // transparency geometry data buffers (position, etc.)
     transparency_geometry_data_buffers: DynamicStorageBuffer<MeshResourceKey>,
     transparency_geometry_data_gpu_buffer: web_sys::GpuBuffer,
     transparency_geometry_data_dirty: bool,
+    transparency_geometry_data_first_upload: bool,
     mesh_geometry_pool_uploader: crate::buffer::mapped_uploader::MappedUploader,
     visibility_geometry_index_uploader: crate::buffer::mapped_uploader::MappedUploader,
     transparency_geometry_data_uploader: crate::buffer::mapped_uploader::MappedUploader,
@@ -903,30 +928,53 @@ pub struct Meshes {
     /// nothing.
     hud_revision: u64,
 }
+/// Uploads what is new without the staging ring, which takes three times the
+/// size of the buffer. For the first upload: a game that loads once never needs
+/// the ring. Returns whether there was anything to upload.
+fn write_directly(
+    gpu: &AwsmRendererWebGpu,
+    gpu_buffer: &web_sys::GpuBuffer,
+    buffers: &mut DynamicStorageBuffer<MeshResourceKey>,
+) -> Result<bool> {
+    let ranges = buffers.take_dirty_ranges();
+    let span = direct_span(&ranges, buffers.raw_slice().len());
+    buffers.recycle_dirty_ranges(ranges);
+    let Some((start, end)) = span else {
+        return Ok(false);
+    };
+    gpu.write_buffer(
+        gpu_buffer,
+        Some(start),
+        &buffers.raw_slice()[start..end],
+        None,
+        None,
+    )?;
+    Ok(true)
+}
+
+/// From the first to the last changed byte of `(offset, length)` ranges, with
+/// the ends moved to what WebGPU can copy.
+fn direct_span(ranges: &[(usize, usize)], len: usize) -> Option<(usize, usize)> {
+    let changed = ranges.iter().filter(|(_, size)| *size > 0);
+    let start = changed.clone().map(|(offset, _)| *offset).min()?;
+    let end = changed.map(|(offset, size)| offset + size).max()?;
+    Some((start & !3, end.next_multiple_of(4).min(len)))
+}
+
 impl Meshes {
-    // Initial sizes assume ~1000 vertices per mesh
-    // but this is just an allocation, can be divided many ways
-    const INDICES_INITIAL_SIZE: usize = MESH_META_INITIAL_CAPACITY * 3 * 1000;
-
-    const VISIBILITY_GEOMETRY_INITIAL_SIZE: usize =
-        Self::INDICES_INITIAL_SIZE * MeshBufferVertexInfo::VISIBILITY_GEOMETRY_BYTE_SIZE;
-
-    const TRANSPARENCY_GEOMETRY_INITIAL_SIZE: usize =
-        Self::INDICES_INITIAL_SIZE * MeshBufferVertexInfo::TRANSPARENCY_GEOMETRY_BYTE_SIZE;
-
-    // Attribute data is much smaller - only custom attributes (UVs, colors, joints, weights).
-    // Estimate: 2 UV sets (8 bytes each) = 16 bytes per vertex as a reasonable starting point.
-    // For textureless models this will be 0, but buffer will grow as needed.
-    const ATTRIBUTE_DATA_INITIAL_SIZE: usize = Self::INDICES_INITIAL_SIZE * 16;
-
-    // Merged pool capacity = vis_data + attr_index + attr_data
-    // (visibility-byte stride 56 + index stride 4 + attr stride 16).
-    const MESH_GEOMETRY_POOL_INITIAL_SIZE: usize = Self::VISIBILITY_GEOMETRY_INITIAL_SIZE
-        + Self::INDICES_INITIAL_SIZE
-        + Self::ATTRIBUTE_DATA_INITIAL_SIZE;
-
     /// Creates mesh storage and GPU buffers.
-    pub fn new(gpu: &AwsmRendererWebGpu) -> Result<Self> {
+    pub fn new(
+        gpu: &AwsmRendererWebGpu,
+        preallocation: &crate::preallocation::Preallocation,
+    ) -> Result<Self> {
+        let limits = gpu.device.limits();
+        // The pool is bound as storage too, which has a limit of its own.
+        let max_buffer = limits.max_buffer_size() as usize;
+        let max_pool = max_buffer.min(limits.max_storage_buffer_binding_size() as usize);
+        let start = crate::preallocation::starting_size;
+        let pool_size = start(preallocation.mesh_geometry_bytes, max_pool);
+        let indices_size = start(preallocation.mesh_index_bytes, max_buffer);
+        let transparency_size = start(preallocation.transparent_geometry_bytes, max_buffer);
         let deform_data = deform_data::DeformData::new(gpu, "Mesh Deform Data")?;
 
         Ok(Self {
@@ -942,13 +990,13 @@ impl Meshes {
             buffer_infos: MeshBufferInfos::new(),
             // Merged geometry pool: vis_data + attr_index + attr_data per mesh.
             mesh_geometry_pool_buffers: DynamicStorageBuffer::new(
-                Self::MESH_GEOMETRY_POOL_INITIAL_SIZE,
+                pool_size,
                 Some("MeshGeometryPool".to_string()),
             ),
             mesh_geometry_pool_gpu_buffer: gpu.create_buffer(
                 &BufferDescriptor::new(
                     Some("MeshGeometryPool"),
-                    Self::MESH_GEOMETRY_POOL_INITIAL_SIZE,
+                    pool_size,
                     BufferUsage::new()
                         .with_copy_dst()
                         .with_vertex()
@@ -958,34 +1006,40 @@ impl Meshes {
                 .into(),
             )?,
             mesh_geometry_pool_dirty: true,
+            mesh_geometry_pool_first_upload: true,
             // visibility index
             visibility_geometry_index_buffers: DynamicStorageBuffer::new(
-                Self::INDICES_INITIAL_SIZE,
+                indices_size,
                 Some("MeshVisibilityIndex".to_string()),
             ),
             visibility_geometry_index_gpu_buffer: gpu.create_buffer(
                 &BufferDescriptor::new(
                     Some("MeshVisibilityIndex"),
-                    Self::INDICES_INITIAL_SIZE,
+                    indices_size,
                     BufferUsage::new().with_copy_dst().with_index(),
                 )
                 .into(),
             )?,
             visibility_geometry_index_dirty: true,
+            visibility_geometry_index_first_upload: true,
             // transparency geometry
             transparency_geometry_data_buffers: DynamicStorageBuffer::new(
-                Self::TRANSPARENCY_GEOMETRY_INITIAL_SIZE,
+                transparency_size,
                 Some("MeshTransparencyData".to_string()),
             ),
             transparency_geometry_data_gpu_buffer: gpu.create_buffer(
                 &BufferDescriptor::new(
                     Some("MeshTransparencyData"),
-                    Self::TRANSPARENCY_GEOMETRY_INITIAL_SIZE,
-                    BufferUsage::new().with_copy_dst().with_vertex(),
+                    transparency_size,
+                    BufferUsage::new()
+                        .with_copy_dst()
+                        .with_vertex()
+                        .with_storage(),
                 )
                 .into(),
             )?,
             transparency_geometry_data_dirty: true,
+            transparency_geometry_data_first_upload: true,
             mesh_geometry_pool_uploader: crate::buffer::mapped_uploader::MappedUploader::new(
                 "MeshGeometryPool",
             ),
@@ -1254,7 +1308,12 @@ impl Meshes {
             let reps = GeometryReps::from_kinds(bound.iter().filter_map(|&mk| {
                 let mesh = self.list.get(mk)?;
                 let material = materials.get(mesh.material_key).ok()?;
-                Some(geometry_kind(material, mesh.hud))
+                Some(geometry_kind(
+                    material,
+                    mesh.hud,
+                    materials.forward_opaque(),
+                    mesh.cast_shadows,
+                ))
             }));
             let want_visibility = reps.visibility;
             let want_transparency = reps.transparency;
@@ -3057,7 +3116,7 @@ impl Meshes {
             if self.mesh_geometry_pool_dirty {
                 let mut resized = false;
                 if let Some(new_size) = self.mesh_geometry_pool_buffers.take_gpu_needs_resize() {
-                    self.mesh_geometry_pool_gpu_buffer = gpu.create_buffer(
+                    let new = gpu.create_buffer(
                         &BufferDescriptor::new(
                             Some("MeshGeometryPool"),
                             new_size,
@@ -3069,6 +3128,7 @@ impl Meshes {
                         )
                         .into(),
                     )?;
+                    gpu.replace_buffer(&mut self.mesh_geometry_pool_gpu_buffer, new);
                     bind_groups.mark_create(BindGroupCreate::MeshGeometryPoolResize);
                     resized = true;
                 }
@@ -3080,6 +3140,13 @@ impl Meshes {
                         self.mesh_geometry_pool_buffers.raw_slice(),
                         None,
                         None,
+                    )?;
+                    self.mesh_geometry_pool_first_upload = false;
+                } else if self.mesh_geometry_pool_first_upload {
+                    self.mesh_geometry_pool_first_upload = !write_directly(
+                        gpu,
+                        &self.mesh_geometry_pool_gpu_buffer,
+                        &mut self.mesh_geometry_pool_buffers,
                     )?;
                 } else {
                     let ranges = self.mesh_geometry_pool_buffers.take_dirty_ranges();
@@ -3100,7 +3167,7 @@ impl Meshes {
                     .visibility_geometry_index_buffers
                     .take_gpu_needs_resize()
                 {
-                    self.visibility_geometry_index_gpu_buffer = gpu.create_buffer(
+                    let new = gpu.create_buffer(
                         &BufferDescriptor::new(
                             Some("MeshVisibilityIndex"),
                             new_size,
@@ -3108,6 +3175,7 @@ impl Meshes {
                         )
                         .into(),
                     )?;
+                    gpu.replace_buffer(&mut self.visibility_geometry_index_gpu_buffer, new);
                     resized = true;
                 }
                 if resized {
@@ -3118,6 +3186,13 @@ impl Meshes {
                         self.visibility_geometry_index_buffers.raw_slice(),
                         None,
                         None,
+                    )?;
+                    self.visibility_geometry_index_first_upload = false;
+                } else if self.visibility_geometry_index_first_upload {
+                    self.visibility_geometry_index_first_upload = !write_directly(
+                        gpu,
+                        &self.visibility_geometry_index_gpu_buffer,
+                        &mut self.visibility_geometry_index_buffers,
                     )?;
                 } else {
                     let ranges = self.visibility_geometry_index_buffers.take_dirty_ranges();
@@ -3139,7 +3214,7 @@ impl Meshes {
                     .transparency_geometry_data_buffers
                     .take_gpu_needs_resize()
                 {
-                    self.transparency_geometry_data_gpu_buffer = gpu.create_buffer(
+                    let new = gpu.create_buffer(
                         &BufferDescriptor::new(
                             Some("MeshTransparencyGeometryData"),
                             new_size,
@@ -3150,6 +3225,7 @@ impl Meshes {
                         )
                         .into(),
                     )?;
+                    gpu.replace_buffer(&mut self.transparency_geometry_data_gpu_buffer, new);
                     resized = true;
                 }
                 if resized {
@@ -3160,6 +3236,13 @@ impl Meshes {
                         self.transparency_geometry_data_buffers.raw_slice(),
                         None,
                         None,
+                    )?;
+                    self.transparency_geometry_data_first_upload = false;
+                } else if self.transparency_geometry_data_first_upload {
+                    self.transparency_geometry_data_first_upload = !write_directly(
+                        gpu,
+                        &self.transparency_geometry_data_gpu_buffer,
+                        &mut self.transparency_geometry_data_buffers,
                     )?;
                 } else {
                     let ranges = self.transparency_geometry_data_buffers.take_dirty_ranges();
@@ -3198,4 +3281,17 @@ new_key_type! {
     pub struct MeshKey;
     /// Opaque key for shared mesh resources.
     pub struct MeshResourceKey;
+}
+
+#[cfg(test)]
+mod direct_upload_tests {
+    use super::direct_span;
+
+    #[test]
+    fn a_direct_upload_covers_every_change_and_is_aligned() {
+        assert_eq!(direct_span(&[], 1024), None);
+        assert_eq!(direct_span(&[(8, 0)], 1024), None);
+        assert_eq!(direct_span(&[(513, 6), (258, 3)], 1024), Some((256, 520)));
+        assert_eq!(direct_span(&[(0, 1024)], 1024), Some((0, 1024)));
+    }
 }

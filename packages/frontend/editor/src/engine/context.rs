@@ -264,6 +264,8 @@ fn editor_features() -> RendererFeatures {
         // default since the 003 rollout completed; `?noreversez` = forward-Z
         // rollback/A-B for one release.
         reverse_z: reverse_z_flag(),
+        // Picking and decals read the visibility buffer.
+        opaque_path: awsm_renderer::features::OpaquePath::Visibility,
         indirect_first_instance: FeatureToggle::Auto,
     }
 }

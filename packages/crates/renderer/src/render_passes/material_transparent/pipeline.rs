@@ -107,6 +107,7 @@ impl MaterialTransparentPipelines {
         depth_compare: CompareFunction,
         reverse_z: bool,
         material_writes_depth: bool,
+        material_opaque: bool,
         material_base: crate::dynamic_materials::ShadingBase,
         material_pbr_features: u32,
         dynamic_shader_id: Option<MaterialShaderId>,
@@ -125,6 +126,7 @@ impl MaterialTransparentPipelines {
                     mesh_key,
                     buffer_info_key,
                     writes_depth: material_writes_depth,
+                    opaque: material_opaque,
                     base: material_base,
                     pbr_features: material_pbr_features,
                     dynamic_shader_id,
@@ -197,6 +199,7 @@ impl MaterialTransparentPipelines {
                 mipmaps: anti_aliasing.mipmap,
                 reverse_z,
                 base: req.base,
+                forward_opaque: req.opaque,
                 pbr_features: req.pbr_features,
                 dispatch_hash: 0,
                 dynamic_shader_id: req.dynamic_shader_id,
@@ -247,6 +250,7 @@ impl MaterialTransparentPipelines {
                 mipmaps: anti_aliasing.mipmap,
                 reverse_z,
                 base: req.base,
+                forward_opaque: req.opaque,
                 pbr_features: req.pbr_features,
                 dispatch_hash: 0,
                 dynamic_shader_id: req.dynamic_shader_id,
@@ -268,7 +272,7 @@ impl MaterialTransparentPipelines {
                 self.pipeline_layout_key,
                 shader_key,
                 vbo_layouts,
-                &color_targets(render_texture_formats, reactive),
+                &color_targets(render_texture_formats, reactive, req.opaque),
                 anti_aliasing.msaa_sample_count,
                 cull_mode,
                 req.writes_depth,
@@ -345,6 +349,7 @@ impl MaterialTransparentPipelines {
                 mipmaps: anti_aliasing.mipmap,
                 reverse_z,
                 base: req.base,
+                forward_opaque: req.opaque,
                 pbr_features: req.pbr_features,
                 dispatch_hash: 0,
                 dynamic_shader_id: req.dynamic_shader_id,
@@ -383,7 +388,11 @@ impl MaterialTransparentPipelines {
                 self.pipeline_layout_key,
                 shader_key,
                 vbo_layouts,
-                &color_targets(render_texture_formats, shader_cache_key.reactive),
+                &color_targets(
+                    render_texture_formats,
+                    shader_cache_key.reactive,
+                    req.opaque,
+                ),
                 anti_aliasing.msaa_sample_count,
                 cull_mode,
                 req.writes_depth,
@@ -450,8 +459,15 @@ pub fn hud_post(anti_aliasing: &AntiAliasing, mesh: &Mesh) -> bool {
 /// The transparent pass's colour targets: premultiplied-alpha colour, plus
 /// under TAA the reactive mask blended with MAX (03 §5.1: the strongest
 /// distrust of any layer wins, independent of draw order).
-fn color_targets(formats: &RenderTextureFormats, reactive: bool) -> Vec<ColorTargetState> {
-    let mut targets = vec![
+/// `opaque`: an opaque mesh on the forward path, written without blending.
+fn color_targets(
+    formats: &RenderTextureFormats,
+    reactive: bool,
+    opaque: bool,
+) -> Vec<ColorTargetState> {
+    let mut targets = vec![if opaque {
+        ColorTargetState::new(formats.color)
+    } else {
         ColorTargetState::new(formats.color).with_blend(BlendState::new(
             BlendComponent::new()
                 .with_src_factor(BlendFactor::One)
@@ -461,8 +477,8 @@ fn color_targets(formats: &RenderTextureFormats, reactive: bool) -> Vec<ColorTar
                 .with_src_factor(BlendFactor::One)
                 .with_dst_factor(BlendFactor::OneMinusSrcAlpha)
                 .with_operation(BlendOperation::Add),
-        )),
-    ];
+        ))
+    }];
     if reactive {
         targets.push(reactive_target(formats));
     }
@@ -565,6 +581,9 @@ pub struct TransparentMeshPipelineRequest<'a> {
     /// of the pipeline cache key so depth-writing and non-depth-writing
     /// transparents get distinct pipelines.
     pub writes_depth: bool,
+    /// An opaque material on the forward path (`Materials::is_forward_opaque`):
+    /// drawn without blending, with the opaque author contract.
+    pub opaque: bool,
     /// Shading family of this mesh's material — the transparent fragment
     /// specializes its body at compile time on it (no uber runtime
     /// branch). Derive via `Materials::transparent_variant`.

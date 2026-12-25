@@ -646,6 +646,7 @@ mod stale_dynamic_set_tests {
             mipmaps: true,
             reverse_z: false,
             base,
+            forward_opaque: false,
             pbr_features: 0,
             // What the transparent pass really passes: always 0.
             dispatch_hash: 0,

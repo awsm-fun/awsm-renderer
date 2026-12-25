@@ -1292,6 +1292,7 @@ pub(crate) fn transparent_first_party_key(
         mipmaps: true,
         reverse_z: false,
         base,
+        forward_opaque: false,
         pbr_features: awsm_renderer_materials::pbr::PbrFeatures::default().bits(),
         dispatch_hash: 0,
         dynamic_shader_id: None,
@@ -4605,4 +4606,78 @@ fn normals_and_tangents_survive_the_gbuffer() {
         encode_wgsl.contains("select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0))"),
         "encode_octahedral must fold with a sign that is never 0"
     );
+}
+
+/// Every material family compiles as an opaque mesh of the forward path, and a
+/// custom material does so with its opaque author contract unchanged.
+#[test]
+fn forward_opaque_modules_validate() {
+    for base in [
+        ShadingBase::Pbr,
+        ShadingBase::Unlit,
+        ShadingBase::Toon,
+        ShadingBase::Flipbook,
+    ] {
+        for msaa in [None, Some(4)] {
+            let mut key = transparent_first_party_key(base, msaa);
+            key.forward_opaque = true;
+            let src = ShaderTemplateMaterialTransparent::try_from(&key)
+                .unwrap()
+                .into_source()
+                .unwrap();
+            naga_validate(&src, &format!("forward opaque {base:?} msaa={msaa:?}"));
+        }
+    }
+
+    let decls = crate::render_passes::geometry::shader::variant_tests::dynamic_vertex();
+    for (sets, pools) in [(0, 1), (2, 3)] {
+        let mut key = transparent_first_party_key(ShadingBase::Custom, Some(4));
+        key.forward_opaque = true;
+        key.attributes.uv_sets = Some(sets);
+        key.attributes.color_sets = (sets > 0).then_some(sets);
+        key.texture_pool_arrays_len = pools;
+        key.texture_pool_samplers_len = pools;
+        key.dispatch_hash = 1;
+        key.dynamic_shader_id = Some(MaterialShaderId::from_dynamic_raw(
+            MaterialShaderId::DYNAMIC_START,
+        ));
+        key.dynamic_shader = Some(DynamicShaderInfo {
+            shader_includes: awsm_renderer_materials::ShaderIncludes::all()
+                .union(awsm_renderer_materials::ShaderIncludes::NORMAL_MAP),
+            struct_decl: decls.struct_decl.clone(),
+            loader_decl: decls.loader_decl.clone(),
+            // Samples in non-uniform control flow, as a compute kernel may.
+            wgsl_fragment: "
+                var c = material_vertex_color(input, 0u).rgb * input.material.amp;
+                if (input.world_position.x > 0.0) {
+                    c += texture_pool_sample_nu(TextureInfo(), material_uv(input, 0u)).rgb;
+                }
+                c += apply_normal_map(input, vec3<f32>(0.5, 0.5, 1.0)) * material_uv_derivs(input).x;
+                for (var i = 0u; i < material_pixel_light_count(input); i = i + 1u) {
+                    let s = light_sample(material_pixel_light(input, i), input.world_normal, input.world_position);
+                    c += s.radiance * s.n_dot_l * material_pixel_light_shadow(input, i);
+                }
+                return OpaqueShadingOutput(c, 1.0);"
+                .to_string(),
+        });
+        let src = ShaderTemplateMaterialTransparent::try_from(&key)
+            .unwrap()
+            .into_source()
+            .unwrap();
+        naga_validate(&src, &format!("forward opaque custom, {sets} sets"));
+    }
+}
+
+#[test]
+fn forward_sky_validates() {
+    use crate::render_passes::forward_sky::shader::{
+        cache_key::ShaderCacheKeyForwardSky, template::ShaderTemplateForwardSky,
+    };
+    for reverse_z in [false, true] {
+        let src = ShaderTemplateForwardSky::try_from(&ShaderCacheKeyForwardSky { reverse_z })
+            .unwrap()
+            .into_source()
+            .unwrap();
+        naga_validate(&src, "forward sky");
+    }
 }

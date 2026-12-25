@@ -509,9 +509,10 @@ impl Skins {
 
             let mut resized = false;
             if let Some(new_size) = self.skin_matrices.take_gpu_needs_resize() {
-                self.matrices_gpu_buffer = gpu.create_buffer(
+                let new = gpu.create_buffer(
                     &BufferDescriptor::new(Some("Skins"), new_size, *BUFFER_USAGE).into(),
                 )?;
+                gpu.replace_buffer(&mut self.matrices_gpu_buffer, new);
 
                 bind_groups.mark_create(BindGroupCreate::SkinJointMatricesResize);
                 resized = true;

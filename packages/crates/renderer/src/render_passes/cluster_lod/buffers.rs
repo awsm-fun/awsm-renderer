@@ -60,6 +60,20 @@ pub struct ClusterLodBuffers {
 }
 
 impl ClusterLodBuffers {
+    /// Gives the GPU memory back once the buffers have been replaced. (A small
+    /// readback buffer may still be mapped, and is left to the browser.)
+    pub(crate) fn retire(self, gpu: &AwsmRendererWebGpu) {
+        gpu.retire_buffer(self.pages_buffer);
+        gpu.retire_buffer(self.selected_buffer);
+        gpu.retire_buffer(self.params_buffer);
+        gpu.retire_buffer(self.source_indices_buffer);
+        gpu.retire_buffer(self.compacted_indices_buffer);
+        gpu.retire_buffer(self.draw_args_buffer);
+        if let Some(buffer) = self.resident_buffer {
+            gpu.retire_buffer(buffer);
+        }
+    }
+
     pub fn with_capacity(
         gpu: &AwsmRendererWebGpu,
         capacity: u32,
@@ -169,16 +183,17 @@ impl ClusterLodBuffers {
             None => true,
         };
         if needs_alloc {
-            self.resident_buffer = Some(
-                gpu.create_buffer(
-                    &BufferDescriptor::new(
-                        Some("ClusterLodResident"),
-                        bytes_len,
-                        BufferUsage::new().with_storage().with_copy_dst(),
-                    )
-                    .into(),
-                )?,
-            );
+            let new = gpu.create_buffer(
+                &BufferDescriptor::new(
+                    Some("ClusterLodResident"),
+                    bytes_len,
+                    BufferUsage::new().with_storage().with_copy_dst(),
+                )
+                .into(),
+            )?;
+            if let Some(old) = self.resident_buffer.replace(new) {
+                gpu.retire_buffer(old);
+            }
         }
         let mut bytes = Vec::with_capacity(bytes_len);
         for &r in resident {
@@ -292,7 +307,8 @@ impl ClusterLodBuffers {
             .saturating_mul(2)
             .max(needed_indices)
             .max(self.index_capacity);
-        *self = Self::with_capacity(gpu, new_capacity, new_index_capacity)?;
+        let new = Self::with_capacity(gpu, new_capacity, new_index_capacity)?;
+        std::mem::replace(self, new).retire(gpu);
         Ok(true)
     }
 

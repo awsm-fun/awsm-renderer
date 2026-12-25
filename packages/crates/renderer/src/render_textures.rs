@@ -886,11 +886,24 @@ impl RenderTexturesInner {
         } else {
             (refl_w, refl_h)
         };
+        // The forward path never writes or reads the visibility buffer, its
+        // companions or the opaque image. The bind groups still name them, so
+        // they are 1x1 placeholders.
+        let (vis_w, vis_h) = if features.opaque_path.is_forward() {
+            (1u32, 1u32)
+        } else {
+            (render_w, render_h)
+        };
         let maybe_multisample_texture =
             |format: TextureFormat, label: &'static str| -> TextureDescriptor<'static> {
+                let (w, h) = if format == render_texture_formats.depth {
+                    (render_w, render_h)
+                } else {
+                    (vis_w, vis_h)
+                };
                 let mut descriptor = TextureDescriptor::new(
                     format,
-                    Extent3d::new(render_w, Some(render_h), Some(1)),
+                    Extent3d::new(w, Some(h), Some(1)),
                     TextureUsage::new()
                         .with_render_attachment()
                         .with_texture_binding(),
@@ -1044,7 +1057,7 @@ impl RenderTexturesInner {
         // material registration flips that flag and reallocates with the
         // full chain on the next `views()` call.
         let opaque_mip_count = if needs_opaque_mip_chain {
-            mip_levels_for(render_w, render_h)
+            mip_levels_for(vis_w, vis_h)
         } else {
             1
         };
@@ -1052,7 +1065,7 @@ impl RenderTexturesInner {
             .create_texture(
                 &TextureDescriptor::new(
                     render_texture_formats.color,
-                    Extent3d::new(render_w, Some(render_h), Some(1)),
+                    Extent3d::new(vis_w, Some(vis_h), Some(1)),
                     TextureUsage::new()
                         .with_storage_binding()
                         .with_texture_binding()
@@ -1448,8 +1461,8 @@ impl RenderTexturesInner {
                 &TextureDescriptor::new(
                     TextureFormat::Rg32float,
                     Extent3d::new(
-                        render_w,
-                        Some(render_h),
+                        vis_w,
+                        Some(vis_h),
                         Some(crate::render_passes::material_prep::MAX_PREP_UV_SETS),
                     ),
                     TextureUsage::new()
@@ -1482,8 +1495,8 @@ impl RenderTexturesInner {
                 &TextureDescriptor::new(
                     TextureFormat::Rgba32float,
                     Extent3d::new(
-                        render_w,
-                        Some(render_h),
+                        vis_w,
+                        Some(vis_h),
                         Some(crate::render_passes::material_prep::MAX_PREP_COLOR_SETS),
                     ),
                     TextureUsage::new()
@@ -1518,7 +1531,7 @@ impl RenderTexturesInner {
             gpu.create_texture(
                 &TextureDescriptor::new(
                     TextureFormat::Rgba8unorm,
-                    Extent3d::new(render_w, Some(render_h), Some(prep_shadow_layers.max(1))),
+                    Extent3d::new(vis_w, Some(vis_h), Some(prep_shadow_layers.max(1))),
                     TextureUsage::new()
                         .with_storage_binding()
                         .with_texture_binding(),
@@ -1557,7 +1570,7 @@ impl RenderTexturesInner {
             gpu.create_texture(
                 &TextureDescriptor::new(
                     TextureFormat::Rgba8unorm,
-                    Extent3d::new(render_w, Some(render_h), Some(prep_shadow_layers.max(1))),
+                    Extent3d::new(vis_w, Some(vis_h), Some(prep_shadow_layers.max(1))),
                     TextureUsage::new()
                         .with_storage_binding()
                         .with_texture_binding(),
@@ -1598,7 +1611,7 @@ impl RenderTexturesInner {
                 gpu.create_texture(
                     &TextureDescriptor::new(
                         TextureFormat::R32uint,
-                        Extent3d::new(render_w, Some(render_h), Some(1)),
+                        Extent3d::new(vis_w, Some(vis_h), Some(1)),
                         TextureUsage::new()
                             .with_storage_binding()
                             .with_texture_binding(),

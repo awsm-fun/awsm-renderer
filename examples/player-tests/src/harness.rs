@@ -61,7 +61,17 @@ pub async fn create_renderer_sized(
     features: RendererFeatures,
     msaa: bool,
     specialization: awsm_renderer::materials::pbr::PbrSpecialization,
+    size: (u32, u32),
+) -> Result<(AwsmRenderer, web_sys::HtmlCanvasElement)> {
+    create_renderer_with(features, msaa, specialization, size, Default::default()).await
+}
+
+async fn create_renderer_with(
+    features: RendererFeatures,
+    msaa: bool,
+    specialization: awsm_renderer::materials::pbr::PbrSpecialization,
     (canvas_width, canvas_height): (u32, u32),
+    preallocation: awsm_renderer::preallocation::Preallocation,
 ) -> Result<(AwsmRenderer, web_sys::HtmlCanvasElement)> {
     let window = web_sys::window().ok_or_else(|| anyhow!("no window"))?;
     let document = window.document().ok_or_else(|| anyhow!("no document"))?;
@@ -93,6 +103,7 @@ pub async fn create_renderer_sized(
     };
     let renderer = awsm_renderer::AwsmRendererBuilder::new(gpu_builder)
         .with_features(features)
+        .with_preallocation(preallocation)
         .with_optimization_policy(policy)
         .with_pbr_specialization(specialization)
         // Explicit constructors, never `..Default::default()`: the default AA
@@ -107,6 +118,20 @@ pub async fn create_renderer_sized(
         .await
         .map_err(|e| anyhow!("renderer build: {e}"))?;
     Ok((renderer, canvas))
+}
+
+/// A renderer that takes some of its memory at the start.
+pub async fn create_renderer_preallocated(
+    preallocation: awsm_renderer::preallocation::Preallocation,
+) -> Result<(AwsmRenderer, web_sys::HtmlCanvasElement)> {
+    create_renderer_with(
+        crate::checks::base_features(),
+        true,
+        Default::default(),
+        (CANVAS_WIDTH, CANVAS_HEIGHT),
+        preallocation,
+    )
+    .await
 }
 
 /// Release the renderer's GPU device explicitly (dropping alone leaves the

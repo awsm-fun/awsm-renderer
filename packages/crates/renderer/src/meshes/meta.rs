@@ -631,7 +631,7 @@ impl MeshMeta {
         if self.geometry_dirty {
             let mut resized = false;
             if let Some(new_size) = self.geometry_buffers.take_gpu_needs_resize() {
-                self.geometry_gpu_buffer = gpu.create_buffer(
+                let new = gpu.create_buffer(
                     &BufferDescriptor::new(
                         Some("GeometryMeshMetaData"),
                         new_size,
@@ -639,6 +639,7 @@ impl MeshMeta {
                     )
                     .into(),
                 )?;
+                gpu.replace_buffer(&mut self.geometry_gpu_buffer, new);
                 bind_groups.mark_create(BindGroupCreate::GeometryMeshMetaResize);
                 resized = true;
             }
@@ -670,7 +671,7 @@ impl MeshMeta {
         if self.material_dirty {
             let mut resized = false;
             if let Some(new_size) = self.material_buffers.take_gpu_needs_resize() {
-                self.material_gpu_buffer = gpu.create_buffer(
+                let new = gpu.create_buffer(
                     &BufferDescriptor::new(
                         Some("MaterialMeshMetaData"),
                         new_size,
@@ -678,6 +679,7 @@ impl MeshMeta {
                     )
                     .into(),
                 )?;
+                gpu.replace_buffer(&mut self.material_gpu_buffer, new);
                 bind_groups.mark_create(BindGroupCreate::MaterialMeshMetaResize);
                 resized = true;
             }

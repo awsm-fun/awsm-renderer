@@ -156,7 +156,8 @@ impl AwsmRenderer {
         }
         let new_bytes = segments_byte_size(segment_count);
         if new_bytes > entry.segment_capacity_bytes {
-            entry.segment_buffer = create_segment_buffer(&self.gpu, new_bytes)?;
+            let new = create_segment_buffer(&self.gpu, new_bytes)?;
+            self.gpu.replace_buffer(&mut entry.segment_buffer, new);
             entry.segment_capacity_bytes = new_bytes;
             entry.bind_group = create_bind_group(
                 &self.gpu,
@@ -195,7 +196,10 @@ impl AwsmRenderer {
 
     /// Removes a registered line strip. Subsequent frames will not draw it.
     pub fn remove_line(&mut self, key: LineKey) {
-        self.lines.entries.remove(key);
+        if let Some(entry) = self.lines.entries.remove(key) {
+            self.gpu.retire_buffer(entry.segment_buffer);
+            self.gpu.retire_buffer(entry.uniform_buffer);
+        }
     }
 
     /// Number of registered line strips.

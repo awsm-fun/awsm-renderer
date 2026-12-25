@@ -308,6 +308,9 @@ impl AwsmRenderer {
             return Ok(());
         }
         aa.validate()?;
+        if aa.taa.is_some() && self.features.opaque_path.is_forward() {
+            return Err(crate::error::AwsmError::ForwardUnsupported("TAA"));
+        }
         if aa.taa.is_some() {
             // Supersampling (`set_render_scale` > 1) with TAA is not supported
             // in v1 (plan 04, "keep out of v1").
@@ -379,6 +382,7 @@ impl AwsmRenderer {
         if !self.pipelines.is_deferred() {
             self.compile_pending_pipelines().await?.into_result()?;
         }
+        self.hud_resolve.forget_all();
         let prev_msaa_on = self.anti_aliasing.has_msaa_checked()?;
         let prev_geometry_targets =
             crate::render_passes::geometry::pipeline::GeometryTargets::from_aa(
@@ -466,6 +470,7 @@ impl AwsmRenderer {
         if !prev_msaa_on
             && new_msaa_on
             && self.material_edge_buffers.is_none()
+            && !self.features.opaque_path.is_forward()
             && crate::edge_resolve_supported(&self.gpu)
         {
             let bucket_count = self.dynamic_materials.bucket_entries_cached().len() as u32;
@@ -481,7 +486,9 @@ impl AwsmRenderer {
             let (uniform, _bytes) =
                 build_edge_layout_uniform(&self.gpu, bucket_count, max_edge_budget)?;
             self.material_edge_buffers = Some(edge_buffers);
-            self.material_edge_layout_uniform = Some(uniform);
+            if let Some(old) = self.material_edge_layout_uniform.replace(uniform) {
+                self.gpu.retire_buffer(old);
+            }
         }
 
         // MSAA on → off transition: tear the edge buffers back down, mirroring
@@ -495,16 +502,17 @@ impl AwsmRenderer {
         // every MSAA-off frame — and left the multisampled-only `cs_prep_edge` /
         // `cs_shade` edge bindings able to bind a single-sampled main group.
         //
-        // Safe to drop synchronously: `MaterialEdgeBuffers` has no `Drop` and
-        // never calls `.destroy()`, so this just releases the `web_sys` GPU-buffer
-        // handles to GC. WebGPU keeps the underlying memory alive for any in-flight
-        // submit, so (unlike `RenderTextures`, which destroys eagerly) no
-        // deferred-destroy is needed. Gated only on `!new_msaa_on`: on devices
+        // `retire` destroys them a few submits from now, so nothing that is
+        // still being recorded loses its buffer. Gated only on `!new_msaa_on`: on devices
         // without `edge_resolve_supported` the buffers are already `None`, so the
         // clear is an idempotent no-op.
         if !new_msaa_on {
-            self.material_edge_buffers = None;
-            self.material_edge_layout_uniform = None;
+            if let Some(edge_buffers) = self.material_edge_buffers.take() {
+                edge_buffers.retire(&self.gpu);
+            }
+            if let Some(uniform) = self.material_edge_layout_uniform.take() {
+                self.gpu.retire_buffer(uniform);
+            }
         }
 
         // The prep pass's compact edge-shadow texture (~8 MB) follows the
@@ -526,7 +534,7 @@ impl AwsmRenderer {
                     self.prep_config.shadow_visibility_layers(),
                 )?;
             } else {
-                prep.drop_edge_shadow();
+                prep.drop_edge_shadow(&self.gpu);
             }
         }
 
@@ -642,11 +650,13 @@ impl AwsmRenderer {
         //    new, build 9 render pipelines + 3 shaders for just the
         //    new branch and fold into the existing nested struct.
         let multisampled_geometry = self.anti_aliasing.has_msaa_checked()?;
-        if !self
-            .render_passes
-            .geometry
-            .pipelines
-            .has_branch_for(&self.anti_aliasing, &self.render_textures.formats)
+        let visibility_path = !self.features.opaque_path.is_forward();
+        if visibility_path
+            && !self
+                .render_passes
+                .geometry
+                .pipelines
+                .has_branch_for(&self.anti_aliasing, &self.render_textures.formats)
         {
             // Phase 4b.i: shader compile batch for the new branch's 3 keys.
             let geometry_shader_keys_needed =
@@ -856,6 +866,19 @@ impl AwsmRenderer {
             }
         }
 
+        if let Some(sky) = self.render_passes.forward_sky.as_mut() {
+            sky.ensure_pipeline(
+                &self.gpu,
+                &mut self.shaders,
+                &mut self.pipelines.render,
+                &self.pipeline_layouts,
+                &self.render_textures.formats,
+                self.features.depth(),
+                self.anti_aliasing.msaa_sample_count,
+            )
+            .await?;
+        }
+
         // ── Phase 5: transparent pipelines depend on per-mesh
         //    attributes AND AA settings — recompile every live
         //    mesh's variant. Batched inside `set_render_pipeline_keys_batched`.
@@ -866,7 +889,7 @@ impl AwsmRenderer {
             // Only transparent-pass meshes get a transparent pipeline — an
             // opaque (incl. opaque-dynamic) material can't compile against the
             // transparent fragment contract.
-            if !self.materials.is_transparency_pass(mesh.material_key) {
+            if !self.materials.wants_forward_pipeline(mesh.material_key) {
                 continue;
             }
             // A mesh added during an open load (`begin_load`, before
@@ -902,6 +925,7 @@ impl AwsmRenderer {
                     mesh_key,
                     buffer_info_key,
                     writes_depth,
+                    opaque: self.materials.is_forward_opaque(mesh.material_key),
                     base,
                     pbr_features,
                     dynamic_shader_id,

@@ -72,6 +72,9 @@ Your fragment **must end with `return OpaqueShadingOutput(...)`**. It is a
 function body, so it cannot declare functions, structs or module-scope
 constants: WGSL has no nested functions.
 
+The same fragment also runs on the [forward path](../FORWARD.md), minus the
+inputs that name a triangle of the visibility buffer (listed there).
+
 ### Helper functions — `wgsl_helpers`
 
 Put those in `MaterialRegistration::wgsl_helpers`. It is module-scope WGSL,

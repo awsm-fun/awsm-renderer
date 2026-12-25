@@ -346,6 +346,10 @@ impl BindGroups {
 
         let mut functions_to_call = HashSet::new();
 
+        // A buffer that is replaced is destroyed soon after. Every group that
+        // binds it has to be listed here: one that keeps the old buffer makes
+        // every later submit fail. The live-buffer-growth check in player-tests
+        // covers the ones a running scene can grow.
         for create in create_list {
             match create {
                 BindGroupCreate::CameraHud => {
@@ -371,6 +375,7 @@ impl BindGroups {
                     functions_to_call.insert(FunctionToCall::MaterialPrep);
                 }
                 BindGroupCreate::TransformsResize => {
+                    functions_to_call.insert(FunctionToCall::OpaqueMain);
                     functions_to_call.insert(FunctionToCall::GeometryTransformMaterials);
                     functions_to_call.insert(FunctionToCall::TransparentMain);
                     functions_to_call.insert(FunctionToCall::TransparentMeshMaterial);
@@ -378,6 +383,7 @@ impl BindGroups {
                     functions_to_call.insert(FunctionToCall::MaterialPrep);
                 }
                 BindGroupCreate::MaterialResize => {
+                    functions_to_call.insert(FunctionToCall::TransparentMain);
                     functions_to_call.insert(FunctionToCall::GeometryTransformMaterials);
                     functions_to_call.insert(FunctionToCall::GeometryMasked);
                     functions_to_call.insert(FunctionToCall::ShadowMasked);
@@ -474,6 +480,8 @@ impl BindGroups {
                     functions_to_call.insert(FunctionToCall::ShadowMasked);
                 }
                 BindGroupCreate::TextureTransformsResize => {
+                    functions_to_call.insert(FunctionToCall::OpaqueMain);
+                    functions_to_call.insert(FunctionToCall::TransparentMain);
                     functions_to_call.insert(FunctionToCall::OpaqueTextures);
                     functions_to_call.insert(FunctionToCall::TransparentTextures);
                     functions_to_call.insert(FunctionToCall::GeometryMasked);
@@ -515,6 +523,8 @@ impl BindGroups {
                     functions_to_call.insert(FunctionToCall::TransparentMain);
                 }
                 BindGroupCreate::MaterialMeshMetaResize => {
+                    functions_to_call.insert(FunctionToCall::MaterialDecalMain);
+                    functions_to_call.insert(FunctionToCall::TransparentMeshMaterial);
                     // The TAA reactive seed reads the material meta (no-op
                     // while TAA is off); the overlay's debug counters are
                     // sized to it.
@@ -674,7 +684,17 @@ impl BindGroups {
         let features = ctx.features;
         let mut picker = picker;
         let picker_present = picker.is_some();
+        let visibility_path = !features.opaque_path.is_forward();
         let allow_function = |f: FunctionToCall| match f {
+            // The passes the forward path does not run.
+            FunctionToCall::GeometryMasked
+            | FunctionToCall::MaterialClassify
+            | FunctionToCall::MaterialPrep
+            | FunctionToCall::MaterialPrepEdge
+            | FunctionToCall::MaterialOpaqueEdge
+            | FunctionToCall::OpaqueLights
+            | FunctionToCall::OpaqueTextures
+            | FunctionToCall::OpaqueShadows => visibility_path,
             FunctionToCall::Hzb
             | FunctionToCall::Occlusion
             | FunctionToCall::OcclusionCompaction => features.gpu_culling,
@@ -724,10 +744,14 @@ impl BindGroups {
                     render_passes.shadow_masked.bind_group.recreate(&ctx)?;
                 }
                 FunctionToCall::OpaqueMain => {
-                    render_passes
-                        .material_opaque
-                        .bind_groups
-                        .recreate_main(&ctx)?;
+                    if let Some(sky) = render_passes.forward_sky.as_mut() {
+                        sky.recreate(&ctx)?;
+                    } else {
+                        render_passes
+                            .material_opaque
+                            .bind_groups
+                            .recreate_main(&ctx)?;
+                    }
                 }
                 FunctionToCall::OpaqueLights => {
                     render_passes

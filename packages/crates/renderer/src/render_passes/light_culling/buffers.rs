@@ -203,6 +203,15 @@ pub struct LightCullingBuffers {
 }
 
 impl LightCullingBuffers {
+    /// Gives the GPU memory back once the buffers have been replaced. (A small
+    /// readback buffer may still be mapped, and is left to the browser.)
+    pub(crate) fn retire(self, gpu: &AwsmRendererWebGpu) {
+        gpu.retire_buffer(self.params_buffer);
+        gpu.retire_buffer(self.storage_buffer);
+        gpu.retire_buffer(self.tile_lights_buffer);
+        gpu.retire_buffer(self.overflow_buffer);
+    }
+
     /// Allocates the buffers sized for the given viewport + slice/capacity
     /// settings. The mesh region is sized to `mesh_indices_capacity_u32`
     /// u32 entries; the froxel region follows immediately after.
@@ -344,7 +353,7 @@ impl LightCullingBuffers {
             self.viewport_h = viewport_h;
             return Ok(false);
         }
-        *self = Self::new(
+        let new = Self::new(
             gpu,
             viewport_w,
             viewport_h,
@@ -353,6 +362,7 @@ impl LightCullingBuffers {
             self.mesh_indices_capacity_u32,
             self.tile_light_capacity,
         )?;
+        std::mem::replace(self, new).retire(gpu);
         Ok(true)
     }
 
@@ -366,7 +376,7 @@ impl LightCullingBuffers {
         if new_capacity == self.max_per_froxel_capacity {
             return Ok(false);
         }
-        *self = Self::new(
+        let new = Self::new(
             gpu,
             self.viewport_w,
             self.viewport_h,
@@ -375,6 +385,7 @@ impl LightCullingBuffers {
             self.mesh_indices_capacity_u32,
             self.tile_light_capacity,
         )?;
+        std::mem::replace(self, new).retire(gpu);
         Ok(true)
     }
 
@@ -415,7 +426,7 @@ impl LightCullingBuffers {
         let entries = tile_count
             .saturating_mul(new_capacity.saturating_add(1))
             .max(1);
-        self.tile_lights_buffer = gpu.create_buffer(
+        let new = gpu.create_buffer(
             &BufferDescriptor::new(
                 Some("LightCullingTileLights"),
                 entries as usize * STORAGE_ENTRY_BYTE_SIZE,
@@ -423,6 +434,7 @@ impl LightCullingBuffers {
             )
             .into(),
         )?;
+        gpu.replace_buffer(&mut self.tile_lights_buffer, new);
         self.tile_light_capacity = new_capacity;
         Ok(true)
     }

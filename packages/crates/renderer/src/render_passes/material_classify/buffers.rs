@@ -109,6 +109,12 @@ pub struct ClassifyBuffers {
 }
 
 impl ClassifyBuffers {
+    /// Gives the GPU memory back once the buffers have been replaced. (A small
+    /// readback buffer may still be mapped, and is left to the browser.)
+    pub(crate) fn retire(self, gpu: &AwsmRendererWebGpu) {
+        gpu.retire_buffer(self.buffer);
+    }
+
     /// Creates the classify buffer sized to `(bucket_capacity, bucket_count)`.
     /// Cheap on small scenes — the upfront allocation amortizes vs
     /// growing on first frame.
@@ -172,7 +178,8 @@ impl ClassifyBuffers {
         if target <= self.bucket_capacity {
             return Ok(false);
         }
-        *self = Self::new(gpu, target, self.bucket_count)?;
+        let new = Self::new(gpu, target, self.bucket_count)?;
+        std::mem::replace(self, new).retire(gpu);
         Ok(true)
     }
 
@@ -189,7 +196,8 @@ impl ClassifyBuffers {
         if needed_bucket_count <= self.bucket_count {
             return Ok(false);
         }
-        *self = Self::new(gpu, self.bucket_capacity, needed_bucket_count)?;
+        let new = Self::new(gpu, self.bucket_capacity, needed_bucket_count)?;
+        std::mem::replace(self, new).retire(gpu);
         Ok(true)
     }
 

@@ -171,6 +171,7 @@ fn transparent_defines_every_called_loader_per_base() {
             mipmaps: true,
             reverse_z: false,
             base,
+            forward_opaque: false,
             pbr_features: 0,
             dispatch_hash: 0,
             dynamic_shader_id: None,

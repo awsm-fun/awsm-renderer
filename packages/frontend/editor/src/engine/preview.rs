@@ -264,6 +264,8 @@ pub(super) async fn build_renderer(
         .with_features(RendererFeatures {
             // Follows the main viewport's staged reverse-Z rollout (003).
             reverse_z: super::context::reverse_z_flag(),
+            // The same path as the main viewport.
+            opaque_path: awsm_renderer::features::OpaquePath::Visibility,
             gpu_culling: false,
             decals: false,
             coverage_lod: false,

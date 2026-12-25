@@ -101,6 +101,8 @@ pub struct ShaderTemplateTransparentMaterialIncludes {
     /// untouched. The field exists because the shared `brdf_pbr.wgsl` gates
     /// the SSR IBL-specular suppression (`ssr-spread-gate`) on it.
     pub write_ssr_descriptor: bool,
+    /// An opaque custom material on the forward path.
+    pub forward_opaque_custom: bool,
     /// TAA (03 §7): sample textures with the LOD bias (camera
     /// `prev_position.w`). Set for the world transparent pass under TAA (the
     /// cache key's `reactive`; the HUD after the resolve renders at output
@@ -180,6 +182,7 @@ impl ShaderTemplateTransparentMaterialIncludes {
             // Transparent never writes the SSR descriptor — SSR is an opaque
             // feature; keep the IBL specular suppression compiled out.
             write_ssr_descriptor: false,
+            forward_opaque_custom: is_forward_opaque_custom(cache_key),
         }
     }
 
@@ -262,7 +265,8 @@ impl ShaderTemplateTransparentMaterialBindGroups {
             shadow_force_hard: false,
             sscs_available: false,
             sscs_step_count: 1,
-            needs_shadow_sampling: inc.apply_lighting,
+            needs_shadow_sampling: inc.apply_lighting
+                || (is_forward_opaque_custom(cache_key) && inc.light_access),
             needs_cascade_debug: inc.apply_lighting,
             reverse_z: cache_key.reverse_z,
         }
@@ -369,6 +373,10 @@ pub struct ShaderTemplateTransparentMaterialFragment {
     /// render pixels for the transmission sample and the light-cull lookup.
     /// See [`ShaderCacheKeyMaterialTransparent::hud_post`].
     pub hud_post: bool,
+    /// See `ShaderCacheKeyMaterialTransparent::forward_opaque`.
+    pub forward_opaque: bool,
+    /// The optional modules a custom material declared.
+    pub inc: crate::dynamic_materials::ShaderIncludeFlags,
 }
 
 impl ShaderTemplateTransparentMaterialFragment {
@@ -410,6 +418,8 @@ impl ShaderTemplateTransparentMaterialFragment {
                 .unwrap_or_default(),
             reactive: cache_key.reactive,
             hud_post: cache_key.hud_post,
+            forward_opaque: cache_key.forward_opaque,
+            inc: include_flags(cache_key),
         }
     }
 
@@ -430,6 +440,19 @@ impl ShaderTemplateTransparentMaterialFragment {
             ShaderTemplateMaterialTransparentDebugLighting::PunctualOnly => true,
         }
     }
+}
+
+fn include_flags(
+    cache_key: &ShaderCacheKeyMaterialTransparent,
+) -> crate::dynamic_materials::ShaderIncludeFlags {
+    match cache_key.dynamic_shader.as_ref() {
+        Some(d) => crate::dynamic_materials::ShaderIncludeFlags::for_custom(d.shader_includes),
+        None => crate::dynamic_materials::ShaderIncludeFlags::for_base(cache_key.base),
+    }
+}
+
+fn is_forward_opaque_custom(cache_key: &ShaderCacheKeyMaterialTransparent) -> bool {
+    cache_key.forward_opaque && cache_key.base == ShadingBase::Custom
 }
 
 impl TryFrom<&ShaderCacheKeyMaterialTransparent> for ShaderTemplateMaterialTransparent {

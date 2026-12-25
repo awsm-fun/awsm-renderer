@@ -222,7 +222,7 @@ fn flush(
     recreated: &mut bool,
 ) -> Result<()> {
     if let Some(new_size) = cpu.take_gpu_needs_resize() {
-        *gpu_buffer = create_storage_buffer(gpu, label, new_size)?;
+        gpu.replace_buffer(gpu_buffer, create_storage_buffer(gpu, label, new_size)?);
         *recreated = true;
         cpu.clear_dirty_ranges();
         gpu.write_buffer(gpu_buffer, None, cpu.raw_slice(), None, None)?;

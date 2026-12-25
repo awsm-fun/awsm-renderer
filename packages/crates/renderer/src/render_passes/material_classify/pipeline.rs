@@ -27,6 +27,7 @@ pub struct MaterialClassifyPipelines;
 /// Output of [`MaterialClassifyPipelines::build_descriptors`]. `slot_msaa`
 /// records which MSAA (Some(4) / None) each entry in `pipeline_cache_keys`
 /// belongs to, so the scheduler install path can key the cache by msaa.
+#[derive(Default)]
 pub struct MaterialClassifyPrewarmDescriptors {
     pub pipeline_cache_keys: Vec<ComputePipelineCacheKey>,
     pub slot_msaa: Vec<Option<u32>>,

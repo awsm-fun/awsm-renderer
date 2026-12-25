@@ -80,6 +80,7 @@ pub enum PrepPipelineSlot {
 
 /// Phase-2 output of [`MaterialPrepPipelines::build_descriptors`]: the pooled
 /// compute cache keys + the slot each resolves to.
+#[derive(Default)]
 pub struct MaterialPrepPrewarmDescriptors {
     pub pipeline_cache_keys: Vec<ComputePipelineCacheKey>,
     pub slots: Vec<PrepPipelineSlot>,
@@ -558,8 +559,10 @@ impl MaterialPrepRenderPass {
     /// Stage 5b-shadow: drop the compact edge-shadow texture (the MSAA-off
     /// flip path — mirrors `material_edge_buffers` teardown; the ~8 MB
     /// texture is pure waste while single-sampled).
-    pub fn drop_edge_shadow(&mut self) {
-        self.edge_shadow = None;
+    pub fn drop_edge_shadow(&mut self, gpu: &awsm_renderer_core::renderer::AwsmRendererWebGpu) {
+        if let Some(edge_shadow) = self.edge_shadow.take() {
+            gpu.retire_texture(edge_shadow.texture);
+        }
     }
 
     /// Dispatches the prep shader: one workgroup per 8×8 tile of the
@@ -647,7 +650,10 @@ impl MaterialPrepRenderPass {
             return Ok(false);
         }
         let layers = existing.layers;
-        self.edge_shadow = Some(EdgeShadowBuffer::new(gpu, new_budget, layers)?);
+        let new = EdgeShadowBuffer::new(gpu, new_budget, layers)?;
+        if let Some(old) = self.edge_shadow.replace(new) {
+            gpu.retire_texture(old.texture);
+        }
         Ok(true)
     }
 

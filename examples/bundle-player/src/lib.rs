@@ -25,6 +25,11 @@
 //!   listing the scene's cameras.
 //! - `?bundles=<origin>` — bundle server origin (default `http://localhost:9084`).
 //!
+//! - `?opaque=forward` — draw opaque meshes forward (`OpaquePath::Forward`)
+//!   instead of through the visibility buffer. The picture must be the same.
+//! - `?eye=x,y,z` — look at the origin from here instead of through a camera
+//!   node, for scenes that have none.
+//!
 //! The `#hud` element (positioned BELOW the 800×600 capture area) reports:
 //! `bundle-player: <scene> camera=<name> (<projection>) READY frames=<n>`
 //! or `bundle-player: FAIL — <why>`.
@@ -34,7 +39,7 @@ use std::rc::Rc;
 
 use anyhow::{anyhow, Result};
 use awsm_renderer::camera::view_from_world;
-use awsm_renderer::features::RendererFeatures;
+use awsm_renderer::features::{OpaquePath, RendererFeatures};
 use awsm_renderer::AwsmRenderer;
 use awsm_renderer_core::renderer::{AwsmRendererWebGpuBuilder, DeviceRequestLimits};
 use awsm_renderer_scene::{EditorNode, NodeKind};
@@ -81,7 +86,14 @@ async fn run() -> Result<()> {
 
     // ── Renderer: PLAYER DEFAULTS (RendererFeatures::default() — reverse-Z on,
     // everything optional off), a fixed 800×600 canvas. ──
-    let mut renderer = create_renderer(RendererFeatures::default()).await?;
+    let mut renderer = create_renderer(RendererFeatures {
+        opaque_path: match url_flag_value("opaque").as_deref() {
+            Some("forward") => OpaquePath::Forward,
+            _ => OpaquePath::Visibility,
+        },
+        ..Default::default()
+    })
+    .await?;
 
     // ── The bundle, through the real player path. ──
     let bundle_base = format!("{origin}/{scene_name}/bundle");
@@ -95,31 +107,43 @@ async fn run() -> Result<()> {
 
     // ── Pick the authored camera. ──
     let cameras = collect_cameras(&scene.nodes);
-    if cameras.is_empty() {
+    let eye = url_flag_value("eye").and_then(|v| parse_vec3(&v));
+    if cameras.is_empty() && eye.is_none() {
         return Err(anyhow!(
             "scene `{scene_name}` has no Camera node — bundle-player renders \
              through authored cameras (add one in the editor and re-export)"
         ));
     }
     let wanted = url_flag_value("camera");
-    let (cam_name, cam_id) = match &wanted {
-        Some(name) => cameras
-            .iter()
-            .find(|(n, _)| n == name)
-            .cloned()
-            .ok_or_else(|| {
-                let names: Vec<&str> = cameras.iter().map(|(n, _)| n.as_str()).collect();
-                anyhow!("no camera named `{name}` — scene cameras: {names:?}")
-            })?,
-        None => cameras[0].clone(),
+    let (cam_name, view) = if let Some(eye) = eye {
+        (format!("{eye}"), View::Fixed(eye))
+    } else {
+        let (cam_name, cam_id) = match &wanted {
+            Some(name) => cameras
+                .iter()
+                .find(|(n, _)| n == name)
+                .cloned()
+                .ok_or_else(|| {
+                    let names: Vec<&str> = cameras.iter().map(|(n, _)| n.as_str()).collect();
+                    anyhow!("no camera named `{name}` — scene cameras: {names:?}")
+                })?,
+            None => cameras[0].clone(),
+        };
+        let handles = loaded
+            .nodes
+            .get(&cam_id)
+            .ok_or_else(|| anyhow!("camera node `{cam_name}` was not materialized"))?;
+        let view = View::Node(
+            handles.transform,
+            handles.camera,
+            handles.camera_config.clone(),
+        );
+        (cam_name, view)
     };
-    let handles = loaded
-        .nodes
-        .get(&cam_id)
-        .ok_or_else(|| anyhow!("camera node `{cam_name}` was not materialized"))?;
-    let cam_tk = handles.transform;
-    let cam_key = handles.camera;
-    let cam_cfg = handles.camera_config.clone();
+    let cam_cfg = match &view {
+        View::Node(_, _, config) => config.clone(),
+        View::Fixed(_) => None,
+    };
 
     // The loader builds particle emitters; the host ticks them (as it does
     // clips). Without this the scene shows no particles at all.
@@ -142,7 +166,14 @@ async fn run() -> Result<()> {
             // Transforms first: the camera view comes off the node's WORLD
             // matrix, which an animated/driven camera changes every frame.
             r.update_transforms();
-            let (view, params) = match camera_from_node(&r, cam_tk, cam_key, cam_cfg.as_ref()) {
+            let view_and_params = match &view {
+                View::Node(tk, key, config) => camera_from_node(&r, *tk, *key, config.as_ref()),
+                View::Fixed(eye) => Ok((
+                    glam::Mat4::look_at_rh(*eye, glam::Vec3::ZERO, glam::Vec3::Y),
+                    default_camera_params(),
+                )),
+            };
+            let (view, params) = match view_and_params {
                 Ok(vp) => vp,
                 Err(e) => {
                     set_hud(&format!("bundle-player: FAIL — camera: {e:#}"));
@@ -205,6 +236,36 @@ fn camera_from_node(
         .or_else(|| cfg.map(awsm_renderer_scene_loader::camera::camera_params_from_config))
         .ok_or_else(|| anyhow!("camera node has neither a store slot nor a config"))?;
     Ok((view, params))
+}
+
+/// What the picture is taken through.
+enum View {
+    /// A camera node: its transform, its slot in the store, its config.
+    Node(
+        awsm_renderer::transforms::TransformKey,
+        Option<awsm_renderer::camera::CameraKey>,
+        Option<awsm_renderer_scene::CameraConfig>,
+    ),
+    /// `?eye=`: from here, towards the origin.
+    Fixed(glam::Vec3),
+}
+
+fn default_camera_params() -> awsm_renderer::camera::CameraParams {
+    use awsm_renderer::camera::{CameraParams, CameraProjectionParams};
+    CameraParams {
+        projection: CameraProjectionParams::Perspective { fov_y_rad: 0.8 },
+        near: 0.1,
+        far: 1000.0,
+        aperture: CameraParams::DEFAULT_APERTURE,
+        focus_distance: CameraParams::DEFAULT_FOCUS_DISTANCE,
+    }
+}
+
+/// `x,y,z`.
+fn parse_vec3(text: &str) -> Option<glam::Vec3> {
+    let mut parts = text.split(',').map(|part| part.trim().parse().ok());
+    let mut next = || parts.next().flatten();
+    Some(glam::Vec3::new(next()?, next()?, next()?))
 }
 
 /// `(name, id)` of every Camera node, authored (DFS) order.

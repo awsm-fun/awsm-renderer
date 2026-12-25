@@ -25,4 +25,5 @@ let alpha = mix(input.material.face_alpha, input.material.edge_alpha, edge);
 // the glass reads as catching light along its silhouette.
 let rgb = input.material.tint * (1.0 + 0.3 * edge);
 
-return TransparentShadingOutput(vec4<f32>(rgb, alpha));
+// Premultiplied, as the transparent contract asks.
+return TransparentShadingOutput(vec4<f32>(rgb * alpha, alpha));

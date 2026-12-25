@@ -281,6 +281,10 @@ impl AwsmRenderer {
                         .has_variant(geometry_targets, id)
                 }
         });
+        // The forward path draws no masked or custom-vertex geometry variants.
+        let forward = self.features.opaque_path.is_forward();
+        let masked_builtin_missing = masked_builtin_missing && !forward;
+        let custom_vertex_missing = custom_vertex_missing && !forward;
         let was_dirty = pool_dirty || sampler_pool_dirty;
 
         if !was_dirty && !force_masked && !masked_builtin_missing && !custom_vertex_missing {
@@ -288,6 +292,7 @@ impl AwsmRenderer {
         }
 
         self.bind_groups.mark_create(BindGroupCreate::TexturePool);
+        self.hud_resolve.forget_all();
         self.textures.pool.destroy_replaced();
 
         // -----------------------------------------------------------
@@ -401,7 +406,7 @@ impl AwsmRenderer {
             // Only transparent-pass meshes get a transparent pipeline — an
             // opaque (incl. opaque-dynamic) material can't compile against the
             // transparent fragment contract.
-            if !self.materials.is_transparency_pass(mesh.material_key) {
+            if !self.materials.wants_forward_pipeline(mesh.material_key) {
                 continue;
             }
             let buffer_info_key = self.meshes.buffer_info_key(mesh_key)?;
@@ -427,6 +432,7 @@ impl AwsmRenderer {
                 mesh_key,
                 buffer_info_key,
                 writes_depth,
+                opaque: self.materials.is_forward_opaque(mesh.material_key),
                 base,
                 pbr_features,
                 dynamic_shader_id,
@@ -451,12 +457,14 @@ impl AwsmRenderer {
                 prep_config: &self.prep_config,
                 max_edge_budget: self.material_edge_buffers.as_ref().map(|b| b.max_edge_budget).unwrap_or(crate::render_passes::material_opaque::edge_buffers::DEFAULT_MAX_EDGE_BUDGET_DESKTOP),
             };
-            all_shader_keys.extend(
-                crate::render_passes::material_opaque::pipeline::MaterialOpaquePipelines::build_shader_cache_keys(
-                    &mut render_pass_ctx,
-                    &self.render_passes.material_opaque.bind_groups,
-                )?,
-            );
+            if !forward {
+                all_shader_keys.extend(
+                    crate::render_passes::material_opaque::pipeline::MaterialOpaquePipelines::build_shader_cache_keys(
+                        &mut render_pass_ctx,
+                        &self.render_passes.material_opaque.bind_groups,
+                    )?,
+                );
+            }
             // Content-lazy decal pipelines: only re-key when they were already
             // compiled (a decal is or was live). While `None`, the eventual
             // `ensure_config_pipelines` compile builds against the final pool.
@@ -507,11 +515,15 @@ impl AwsmRenderer {
                 prep_config: &self.prep_config,
                 max_edge_budget: self.material_edge_buffers.as_ref().map(|b| b.max_edge_budget).unwrap_or(crate::render_passes::material_opaque::edge_buffers::DEFAULT_MAX_EDGE_BUDGET_DESKTOP),
             };
-            let opaque_descs = crate::render_passes::material_opaque::pipeline::MaterialOpaquePipelines::build_descriptors(
-                &mut render_pass_ctx,
-                &self.render_passes.material_opaque.bind_groups,
-            )
-            .await?;
+            let opaque_descs = if forward {
+                Default::default()
+            } else {
+                crate::render_passes::material_opaque::pipeline::MaterialOpaquePipelines::build_descriptors(
+                    &mut render_pass_ctx,
+                    &self.render_passes.material_opaque.bind_groups,
+                )
+                .await?
+            };
             // Content-lazy gate mirrors the shader-key collection above.
             let decal_descs = if let Some(decal) = self
                 .render_passes
@@ -736,8 +748,12 @@ impl AwsmRenderer {
             // `masked_builtin_families`), and those as ONE batch (they are
             // independent; awaited one at a time they were serial waves of a
             // cold load).
+            //
+            // The forward path draws no geometry variants, only the shadow
+            // ones further down.
             let builtin_masked: Vec<_> = masked_builtin_families
                 .iter()
+                .filter(|_| !forward)
                 .copied()
                 .map(|(shader_id, base)| {
                     crate::render_passes::geometry::masked_pipeline::MaskedVariant {
@@ -764,6 +780,7 @@ impl AwsmRenderer {
             // fails this batch without taking the built-in variants with it.
             let custom_masked_variants: Vec<_> = custom_masked
                 .iter()
+                .filter(|_| !forward)
                 .map(|(shader_id, info)| {
                     crate::render_passes::geometry::masked_pipeline::MaskedVariant {
                         shader_id: *shader_id,
@@ -801,7 +818,7 @@ impl AwsmRenderer {
                     &self.render_passes.geometry.masked_bind_group,
                     &self.render_passes.geometry.bind_groups,
                 )?;
-            for (shader_id, info) in &custom_vertex {
+            for (shader_id, info) in custom_vertex.iter().filter(|_| !forward) {
                 let variant =
                     crate::render_passes::geometry::custom_vertex_pipeline::CustomVertexVariant {
                         shader_id: *shader_id,
@@ -862,7 +879,9 @@ impl AwsmRenderer {
                     &self.render_passes.geometry.masked_bind_group,
                     &self.render_passes.geometry.bind_groups,
                 )?;
-            for (shader_id, vertex_info, alpha_info) in &custom_masked_vertex {
+            for (shader_id, vertex_info, alpha_info) in
+                custom_masked_vertex.iter().filter(|_| !forward)
+            {
                 let variant =
                     crate::render_passes::geometry::masked_custom_vertex_pipeline::MaskedCustomVertexVariant {
                         shader_id: *shader_id,
@@ -1984,7 +2003,7 @@ impl Textures {
 
             let mut resized = false;
             if let Some(new_size) = self.texture_transforms_buffer.take_gpu_needs_resize() {
-                self.texture_transforms_gpu_buffer = gpu.create_buffer(
+                let new = gpu.create_buffer(
                     &BufferDescriptor::new(
                         Some("Texture Transforms"),
                         new_size,
@@ -1992,6 +2011,7 @@ impl Textures {
                     )
                     .into(),
                 )?;
+                gpu.replace_buffer(&mut self.texture_transforms_gpu_buffer, new);
 
                 bind_groups.mark_create(BindGroupCreate::TextureTransformsResize);
                 resized = true;

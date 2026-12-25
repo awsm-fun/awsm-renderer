@@ -1665,7 +1665,7 @@ impl AwsmRenderer {
             // Only warm transparent pipelines for transparent-pass meshes — an
             // opaque (incl. opaque-dynamic) material can't compile against the
             // transparent fragment contract.
-            if !self.materials.is_transparency_pass(mesh.material_key) {
+            if !self.materials.wants_forward_pipeline(mesh.material_key) {
                 continue;
             }
             let buffer_info_key = self.meshes.buffer_info_key(mesh_key)?;
@@ -1692,6 +1692,7 @@ impl AwsmRenderer {
                     mesh_key,
                     buffer_info_key,
                     writes_depth,
+                    opaque: self.materials.is_forward_opaque(mesh.material_key),
                     base,
                     pbr_features,
                     dynamic_shader_id,
@@ -1887,6 +1888,7 @@ pub struct RendererConfigSpec {
     post_processing: PostProcessing,
     shadows_config: Option<shadows::ShadowsConfig>,
     features: RendererFeatures,
+    preallocation: crate::preallocation::Preallocation,
     max_edge_budget: Option<u32>,
     bucket_config: Option<crate::dynamic_materials::BucketConfig>,
     pbr_specialization: awsm_renderer_materials::pbr::PbrSpecialization,
@@ -1956,6 +1958,8 @@ pub struct AwsmRendererBuilder {
     /// consumers pay zero cost for unused GPU-driven culling / decal
     /// infrastructure.
     features: RendererFeatures,
+    /// Memory to take at the start. See [`Self::with_preallocation`].
+    preallocation: crate::preallocation::Preallocation,
     /// Block C.2: optional override for the
     /// [`MaterialEdgeBuffers`](crate::render_passes::material_opaque::edge_buffers::MaterialEdgeBuffers)
     /// `MAX_EDGE_BUDGET`. `None` → platform default (desktop). Set
@@ -2076,6 +2080,7 @@ impl AwsmRendererBuilder {
             post_processing: PostProcessing::default(),
             shadows_config: None,
             features: RendererFeatures::default(),
+            preallocation: Default::default(),
             max_edge_budget: None,
             bucket_config: None,
             pbr_specialization: awsm_renderer_materials::pbr::PbrSpecialization::default(),
@@ -2104,6 +2109,7 @@ impl AwsmRendererBuilder {
             post_processing: self.post_processing.clone(),
             shadows_config: self.shadows_config.clone(),
             features: self.features.clone(),
+            preallocation: self.preallocation,
             max_edge_budget: self.max_edge_budget,
             bucket_config: self.bucket_config,
             pbr_specialization: self.pbr_specialization,
@@ -2132,6 +2138,7 @@ impl AwsmRendererBuilder {
             post_processing: spec.post_processing,
             shadows_config: spec.shadows_config,
             features: spec.features,
+            preallocation: spec.preallocation,
             max_edge_budget: spec.max_edge_budget,
             bucket_config: spec.bucket_config,
             pbr_specialization: spec.pbr_specialization,
@@ -2314,6 +2321,17 @@ impl AwsmRendererBuilder {
         self
     }
 
+    /// Allocates geometry buffers and shadow maps at the start that would
+    /// otherwise grow, or be made, when they are first needed. For games that know
+    /// what they will use. [`AwsmRenderer::remove_all`] keeps the setting.
+    pub fn with_preallocation(
+        mut self,
+        preallocation: crate::preallocation::Preallocation,
+    ) -> Self {
+        self.preallocation = preallocation;
+        self
+    }
+
     /// Sets the adaptive runtime policy. Independent of
     /// `with_features`: features gate **allocation** (does the HZB
     /// texture exist?), policy gates **engagement** (do we build it
@@ -2447,6 +2465,7 @@ impl AwsmRendererBuilder {
             post_processing,
             shadows_config,
             mut features,
+            preallocation,
             max_edge_budget,
             bucket_config,
             pbr_specialization,
@@ -2461,6 +2480,13 @@ impl AwsmRendererBuilder {
         // Reject an unsupported AA mode before any GPU work (TAA combined with
         // MSAA / SMAA, a TAA scale outside 0.5..=1, an unsupported MSAA count).
         anti_aliasing.validate()?;
+        if let Some(name) = features.unsupported_in_forward() {
+            return Err(crate::error::AwsmError::ForwardUnsupported(name));
+        }
+        if features.opaque_path.is_forward() && anti_aliasing.taa.is_some() {
+            return Err(crate::error::AwsmError::ForwardUnsupported("TAA"));
+        }
+        let post_processing = forward_post_processing(&features, post_processing);
 
         // The shadow-mask resolution selects the prep pass's pipelines (see
         // `PrepPassConfig::shadow_mask_half`), so a boot-time shadow config
@@ -2737,10 +2763,11 @@ impl AwsmRendererBuilder {
             ),
             brdf_lut,
         )?;
-        let meshes = Meshes::new(&gpu)?;
+        let forward = features.opaque_path.is_forward();
+        let meshes = Meshes::new(&gpu, &preallocation)?;
         let transforms = Transforms::new(&gpu)?;
         let instances = Instances::new(&gpu)?;
-        let materials = Materials::new(&gpu)?;
+        let materials = Materials::new(&gpu, forward)?;
         let environment =
             Environment::new(Skybox::register(&gpu, &mut textures, skybox_resources)?);
 
@@ -2810,7 +2837,8 @@ impl AwsmRendererBuilder {
         // since the group(4) → extended-shadows(3) fold; the only remaining
         // device-cap constraint is the storage-buffer count.
         let multisampled_geometry = anti_aliasing.has_msaa_checked()?;
-        let edge_resolve_enabled = multisampled_geometry && edge_resolve_supported(&gpu);
+        let edge_resolve_enabled =
+            multisampled_geometry && !forward && edge_resolve_supported(&gpu);
         let (material_edge_buffers, material_edge_layout_uniform) = if edge_resolve_enabled {
             use render_passes::material_opaque::edge_buffers::{
                 build_edge_layout_uniform, MaterialEdgeBuffers,
@@ -3100,7 +3128,7 @@ impl AwsmRendererBuilder {
         // triggered by `Shadows::ensure_pipelines_compiled` on the
         // first shadow-casting light. Non-pipeline GPU resources
         // (atlases, bind groups, buffers) still materialise here.
-        let shadows = shadows::Shadows::from_resolved(
+        let mut shadows = shadows::Shadows::from_resolved(
             &gpu,
             &bind_group_layouts,
             shadows_descs,
@@ -3109,6 +3137,7 @@ impl AwsmRendererBuilder {
             caster_pipeline_cache_keys,
             evsm_pipeline_cache_keys,
         )?;
+        shadows.preallocate(preallocation.shadow_maps);
         render_passes.effects.pipelines.install_resolved(
             &anti_aliasing,
             &post_processing,
@@ -3650,6 +3679,7 @@ impl AwsmRenderer {
                     // Depth convention (003) — match the live feature set.
                     reverse_z: self.features.reverse_z,
                     base: ShadingBase::Custom,
+                    forward_opaque: false,
                     pbr_features: awsm_renderer_materials::pbr::PbrFeatures::default().bits(),
                     dispatch_hash: 0,
                     dynamic_shader_id: Some(shader_id),
@@ -3830,7 +3860,9 @@ impl AwsmRenderer {
                 new_budget,
             )
         {
-            self.material_edge_layout_uniform = Some(uniform);
+            if let Some(old) = self.material_edge_layout_uniform.replace(uniform) {
+                self.gpu.retire_buffer(old);
+            }
         }
         // Stage 5b-shadow: resize the prep pass's compact edge-shadow texture to
         // match the new budget (else cs_prep_edge writes / cs_edge reads beyond
@@ -4040,6 +4072,20 @@ impl AwsmRenderer {
         }
         Ok(total)
     }
+}
+
+/// The post-processing [`OpaquePath::Forward`](crate::features::OpaquePath::Forward)
+/// can run: SSR needs normals, so it is turned off, and the rest stays. (An
+/// error would cost a scene that asks for SSR its bloom and tone mapping too.)
+pub(crate) fn forward_post_processing(
+    features: &RendererFeatures,
+    mut post_processing: PostProcessing,
+) -> PostProcessing {
+    if features.opaque_path.is_forward() && post_processing.ssr.enabled {
+        tracing::warn!("SSR is off: it needs the visibility path");
+        post_processing.ssr.enabled = false;
+    }
+    post_processing
 }
 
 /// Returns true if the device can host the Stage 3 / Priority 3

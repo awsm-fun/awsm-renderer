@@ -7,7 +7,7 @@ releasing one doesn't touch the others:
 |---|----------|---------|-------------|
 | 1 | **Frontend editor** | `task editor:deploy` | Cloudflare Pages (`awsm-scene-editor` → scene.awsm.fun) |
 | 2 | **Library crates** (`awsm-renderer-scene`, `awsm-renderer`, …) | `task crates-publish` | crates.io |
-| 3 | **Native binaries** (`awsm-renderer-scene-mcp`, `awsm-renderer-lod-bake`) | push a `v<version>` git tag | GitHub Releases |
+| 3 | **Native binaries** (`awsm-renderer-scene-mcp`, `awsm-renderer-lod-bake`, `awsm-renderer-env-bake`) | push a `v<version>` git tag | GitHub Releases |
 
 Versions across the workspace move in lockstep (`version` under
 `[workspace.package]` in the root `Cargo.toml`, mirrored into the internal
@@ -39,22 +39,23 @@ task crates-publish             # publish for real
 
 `cargo publish --workspace` publishes every member in dependency order and skips
 the `publish = false` members (the frontends, `awsm-renderer-web-shared`, `debugging`,
-the MCP server, and the `awsm-renderer-lod-bake-cli` package). Those two binaries are **not**
+the MCP server, and the `awsm-renderer-lod-bake-cli` and `awsm-renderer-env-bake-cli` packages). Those three binaries are **not**
 crates.io crates — they ship as native binaries (track 3).
 
 ## 3. Native binaries → GitHub Releases
 
-Two binary tools ship as prebuilt binaries on **GitHub Releases**, driven by
+Three binary tools ship as prebuilt binaries on **GitHub Releases**, driven by
 [cargo-dist](https://opensource.axo.dev/cargo-dist/) (the `dist` CLI):
 
 - `awsm-renderer-scene-mcp` — the native MCP server.
 - `awsm-renderer-lod-bake` — the offline LOD/nanite pre-bake CLI.
+- `awsm-renderer-env-bake` — the environment pre-bake CLI.
 
-Both opt in via `[package.metadata.dist] dist = true` in their `Cargo.toml`
+All opt in via `[package.metadata.dist] dist = true` in their `Cargo.toml`
 (they're `publish = false`, so dist needs the explicit opt-in); `precise-builds`
 in the root `Cargo.toml` keeps dist off the rest of the (wasm-only) workspace. A
 release is triggered by pushing a **version git tag**; CI builds every platform and
-publishes both binaries plus their `curl`/PowerShell installers. After editing the
+publishes all three binaries plus their `curl`/PowerShell installers. After editing the
 dist config or adding a dist-able package, regenerate the workflow with `dist
 generate`.
 
@@ -123,9 +124,10 @@ keep working across versions with no edits.
   (targets, installers, `precise-builds`). **`precise-builds = true`** is
   important: it builds only the dist-opted-in packages, so dist never tries to
   host-compile the wasm-only editor crate. Each shipped crate opts in with
-  `[package.metadata.dist] dist = true` (both are `publish = false`, which dist
-  otherwise treats as "don't ship"): `awsm-renderer-scene-mcp` (the server) and
-  `awsm-renderer-lod-bake-cli` (the LOD/nanite pre-bake CLI).
+  `[package.metadata.dist] dist = true` (all are `publish = false`, which dist
+  otherwise treats as "don't ship"): `awsm-renderer-scene-mcp` (the server),
+  `awsm-renderer-lod-bake-cli` (the LOD/nanite pre-bake CLI) and
+  `awsm-renderer-env-bake-cli` (the environment pre-bake CLI).
 
 - **`global-artifacts-jobs`** adds a job of our own to the release:
   [`editor-archive.yml`](../.github/workflows/editor-archive.yml) builds and packs

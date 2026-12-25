@@ -123,6 +123,12 @@ fn sample_transmission_background_for_ior(
         }
     }
 
+    // The forward path has no opaque image to refract (the binding is a 1x1
+    // placeholder): always the environment.
+    if (screen_dims.x <= 1.0) {
+        screen_uv = vec2<f32>(-1.0);
+    }
+
     // Check if UV is outside screen bounds
     // If so, fall back to IBL environment sampling instead of clamping
     if (screen_uv.x < 0.0 || screen_uv.x > 1.0 || screen_uv.y < 0.0 || screen_uv.y > 1.0) {
@@ -155,7 +161,9 @@ fn sample_transmission_background_for_ior(
     return textureLoad(opaque_tex, mip_coord, mip_i).rgb;
 }
 
-{% if base == ShadingBase::Custom %}
+{% if base == ShadingBase::Custom && forward_opaque %}
+{% include "material_transparent_wgsl/forward_opaque_custom.wgsl" %}
+{% else if base == ShadingBase::Custom %}
 /*************** START dynamic-material wrapper ******************/
 // Auto-generated per the registered transparent material's layout,
 // implementing the
@@ -303,6 +311,12 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
             }
         }
         let fb_result = flipbook_finalize_color(fb, fb_sampled, frame_globals.time);
+        {% if forward_opaque %}
+        // A sprite that has played to its end.
+        if (fb.alpha_mode == ALPHA_MODE_MASK && fb_result.a <= 0.0) {
+            discard;
+        }
+        {% endif %}
         color = fb_result.rgb;
         // For mask materials past the cutoff, force alpha = 1 (we
         // already passed the discard above).
@@ -310,6 +324,21 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
     {% else if base == ShadingBase::Toon %}
         // Toon material path
         let toon_material = toon_get_material(material_offset);
+        {% if forward_opaque %}
+        // Cut out like the masked raster of the visibility path does.
+        if (toon_material.alpha_mode == ALPHA_MODE_MASK) {
+            var toon_alpha = toon_material.base_color_factor.a;
+            if (toon_material.base_color_tex_info.exists) {
+                toon_alpha *= texture_pool_sample(
+                    toon_material.base_color_tex_info,
+                    texture_uv(toon_material.base_color_tex_info, input),
+                ).a;
+            }
+            if (toon_alpha < toon_material.alpha_cutoff) {
+                discard;
+            }
+        }
+        {% endif %}
         let lights_info = get_lights_info();
         color = compute_toon_lit_color(
             toon_material,
@@ -319,6 +348,12 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
             lights_info,
         );
         base_alpha = toon_material.base_color_factor.a;
+    {% else if base == ShadingBase::Custom && forward_opaque %}
+        // Opaque custom material on the forward path: the author's OPAQUE
+        // fragment, fed from the varyings (forward_opaque_custom.wgsl).
+        let dyn_out = shade_forward_opaque_custom(input, world_normal, world_tangent, surface_to_camera);
+        color = dyn_out.color;
+        base_alpha = 1.0;
     {% else if base == ShadingBase::Custom %}
         // Dynamic custom transparent material — wrapped fragment lives above.
         let dyn_material = material_data_load(material_offset);
@@ -418,6 +453,10 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
     }
 
     // Output final color with alpha
+    {% if forward_opaque %}
+    // An opaque surface: its alpha is not coverage (glTF says to ignore it).
+    base_alpha = 1.0;
+    {% endif %}
     let premult_rgb = color * base_alpha;
     out.color = vec4<f32>(premult_rgb, base_alpha);{% if reactive %}
     // TAA: see `taa_reactive` (below 1.0: exactly 1.0 means "HUD pixel,

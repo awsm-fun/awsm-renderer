@@ -2,8 +2,8 @@
 //!
 //! The `Shadows` struct sits on [`AwsmRenderer`](crate::AwsmRenderer)
 //! and owns every GPU resource needed for shadow generation and
-//! sampling: a 2D PCF/PCSS atlas, an RGBA16F EVSM atlas (allocated
-//! lazily), a depth cubemap-array slot pool for point lights, the
+//! sampling (each map allocated when a light first needs it): a 2D PCF/PCSS
+//! atlas, an RGBA16F EVSM atlas, a depth cubemap-array slot pool for point lights, the
 //! descriptor uniform buffer that the material-opaque shading pass
 //! reads at sample time, and the depth-only render pipeline used for
 //! shadow generation.

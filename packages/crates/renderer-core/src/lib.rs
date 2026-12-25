@@ -19,6 +19,7 @@ pub mod methods;
 pub mod pass_stats;
 pub mod pipeline;
 pub mod renderer;
+mod retire;
 pub mod sampler;
 pub mod shaders;
 pub mod texture;

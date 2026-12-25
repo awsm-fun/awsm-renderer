@@ -125,6 +125,11 @@ impl crate::AwsmRenderer {
     pub fn ensure_scene_pipelines(&mut self) -> Result<(), crate::error::AwsmError> {
         // This pass compiles for everything the live materials shade through.
         self.materials.clear_kernel_demand_dirty();
+        // The forward path has no kernels: a material's pipeline is the one of
+        // its meshes in the forward pass (`prewarm_pipelines`).
+        if self.features.opaque_path.is_forward() {
+            return self.mark_all_materials_ready();
+        }
         let active_msaa = self.anti_aliasing.msaa_sample_count;
         let active_mipmaps = self.anti_aliasing.mipmap;
 
@@ -256,6 +261,30 @@ impl crate::AwsmRenderer {
         Ok(())
     }
 
+    /// The forward path's [`Self::ensure_scene_pipelines`]: every bucket gets its
+    /// scheduler group, and no group has a kernel to wait for.
+    fn mark_all_materials_ready(&mut self) -> Result<(), crate::error::AwsmError> {
+        let ids: Vec<MaterialShaderId> = self
+            .dynamic_materials
+            .bucket_entries_cached()
+            .iter()
+            .map(|e| e.shader_id)
+            .collect();
+        for id in ids {
+            self.submit_to_scheduler_for_shader_id(id)?;
+            if self.dynamic_materials.alpha_info_for(id).is_some() {
+                tracing::warn!(
+                    "custom material {id:?}: AlphaMode::Mask is not cut out on the forward path"
+                );
+            }
+            if let Some(mid) = self.pipeline_scheduler.find_material_by_shader_id(id) {
+                self.pipeline_scheduler
+                    .mark_ready(PipelineGroupId::Material(mid));
+            }
+        }
+        Ok(())
+    }
+
     /// Render-loop auto-drive: compile the kernel of a bucket that came into
     /// use since the last ensure pass, with no commit after it.
     ///
@@ -356,7 +385,9 @@ impl crate::AwsmRenderer {
                         max_edge_budget,
                     )
                 {
-                    self.material_edge_layout_uniform = Some(uniform);
+                    if let Some(old) = self.material_edge_layout_uniform.replace(uniform) {
+                        self.gpu.retire_buffer(old);
+                    }
                 }
             }
         }

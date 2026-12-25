@@ -312,6 +312,7 @@ impl AwsmRenderer {
         if !self.build_complete {
             return Err(crate::error::AwsmError::NotReady);
         }
+        let pp = crate::renderer::forward_post_processing(&self.features, pp);
         // No-op fast path — caller asked for the state we're
         // already in. Saves a redundant batched ensure on UI
         // double-fire (common when sliders re-emit on every focus

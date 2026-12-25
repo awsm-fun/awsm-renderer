@@ -296,6 +296,43 @@ pub async fn run_all() {
     set_hud("player-tests: startup-census");
     report.emit_result("startup-census", startup_census().await);
 
+    // ── 28. a running scene outgrows its buffers. ───────────────────────────
+    if filter
+        .as_ref()
+        .is_none_or(|f| f.iter().any(|f| f == "live-buffer-growth"))
+    {
+        for (name, forward) in [
+            ("live-buffer-growth", false),
+            ("live-buffer-growth:forward", true),
+        ] {
+            set_hud(&format!("player-tests: {name}"));
+            report.emit_result(name, live_buffer_growth(forward).await);
+        }
+    }
+
+    // ── 27. what is replaced or not needed takes no GPU memory. ─────────────
+    if filter
+        .as_ref()
+        .is_none_or(|f| f.iter().any(|f| f == "gpu-memory"))
+    {
+        set_hud("player-tests: gpu-memory");
+        report.emit_result("gpu-memory", gpu_memory().await);
+    }
+
+    // ── 26. the forward path follows changes to a running scene. ────────────
+    if filter
+        .as_ref()
+        .is_none_or(|f| f.iter().any(|f| f == "forward-live-changes"))
+    {
+        for (name, msaa) in [
+            ("forward-live-changes", true),
+            ("forward-live-changes:no-msaa", false),
+        ] {
+            set_hud(&format!("player-tests: {name}"));
+            report.emit_result(name, forward_live_changes(msaa).await);
+        }
+    }
+
     // ── 1..4, 7. per-scene: load-transaction, counts, + extras. ─────────────
     for spec in SCENES {
         if let Some(filter) = &filter {
@@ -3895,6 +3932,616 @@ async fn large_canvas_bucket_is_shaded(msaa: bool) -> Result<String> {
         SMALL.0,
         SMALL.1
     ))
+}
+
+/// Check 28 — `live-buffer-growth`. A buffer that has to grow is replaced, and
+/// the old one is destroyed a few submits later. A bind group that isn't
+/// rebuilt then makes every following frame fail. Grows the buffers a running
+/// scene can grow one at a time, with an opaque mesh, a transparent one and (on the
+/// default path) a decal in view, and draws enough frames after each.
+async fn live_buffer_growth(forward: bool) -> Result<String> {
+    use awsm_renderer::features::OpaquePath;
+    use awsm_renderer::materials::pbr::PbrMaterial;
+    use awsm_renderer::materials::{Material, MaterialAlphaMode, MaterialKey};
+    use awsm_renderer::raw_mesh::RawMeshData;
+    use awsm_renderer::textures::TextureTransform;
+    use awsm_renderer::transforms::Transform;
+    use glam::{Mat4, Vec3};
+
+    fn pbr(renderer: &mut AwsmRenderer, mode: MaterialAlphaMode) -> MaterialKey {
+        let mut material = PbrMaterial::new(mode, true);
+        material.base_color_factor = [0.2, 0.8, 0.2, 0.5];
+        renderer.materials.insert(
+            Material::Pbr(Box::new(material)),
+            &renderer.textures,
+            &renderer.dynamic_materials,
+            &renderer.extras_pool,
+        )
+    }
+    let quad = || RawMeshData {
+        positions: vec![
+            [-1.0, -1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+        ],
+        normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
+        indices: vec![0, 1, 2, 0, 2, 3],
+        ..Default::default()
+    };
+    let at = |x: f32, z: f32| Transform {
+        translation: Vec3::new(x, 0.0, z),
+        ..Transform::IDENTITY
+    };
+
+    let features = RendererFeatures {
+        opaque_path: if forward {
+            OpaquePath::Forward
+        } else {
+            OpaquePath::Visibility
+        },
+        decals: !forward,
+        ..Default::default()
+    };
+    let (mut renderer, _canvas) = create_renderer(features).await?;
+    push_validation_scope(&renderer)?;
+    const STEPS: [&str; 5] = [
+        "the first load",
+        "transforms",
+        "texture transforms",
+        "materials",
+        "meshes",
+    ];
+    let outcome: Result<()> = async {
+        let r = &mut renderer;
+        let mut opaque = None;
+        for step in STEPS {
+            match step {
+                "the first load" => {
+                    for (mode, z) in [
+                        (MaterialAlphaMode::Opaque, 0.0),
+                        (MaterialAlphaMode::Blend, 0.5),
+                    ] {
+                        let material = pbr(r, mode);
+                        let transform = r.transforms.insert(at(0.0, z), None);
+                        let mesh = r
+                            .add_raw_mesh(quad(), transform, material)
+                            .map_err(|e| anyhow!("add_raw_mesh: {e}"))?;
+                        opaque.get_or_insert(mesh);
+                    }
+                    if !forward {
+                        r.insert_decal(Mat4::IDENTITY, 0, 1.0)
+                            .map_err(|e| anyhow!("insert_decal: {e}"))?;
+                    }
+                    r.commit_load(|_| {})
+                        .await
+                        .map_err(|e| anyhow!("commit_load: {e}"))?;
+                }
+                "transforms" => {
+                    for _ in 0..100 {
+                        r.transforms.insert(Transform::IDENTITY, None);
+                    }
+                }
+                "texture transforms" => {
+                    for _ in 0..100 {
+                        r.textures
+                            .insert_texture_transform(&TextureTransform::identity());
+                    }
+                }
+                "materials" => {
+                    for _ in 0..200 {
+                        pbr(r, MaterialAlphaMode::Opaque);
+                    }
+                }
+                _ => {
+                    let mesh = opaque.ok_or_else(|| anyhow!("no first mesh"))?;
+                    for i in 0..600 {
+                        let transform = r.transforms.insert(at(0.0, -0.01 * i as f32), None);
+                        r.duplicate_mesh_with_transform(mesh, transform)
+                            .map_err(|e| anyhow!("duplicate_mesh_with_transform: {e}"))?;
+                    }
+                }
+            }
+            run_frames(r, Vec3::ZERO, 1.0, 8, |_| Vec3::new(0.0, 0.0, 4.0)).await?;
+            if let Some(message) = pop_validation_scope(r).await? {
+                push_validation_scope(r)?;
+                return Err(anyhow!("{step}: GPU validation error: {message}"));
+            }
+            push_validation_scope(r)?;
+        }
+        Ok(())
+    }
+    .await;
+    let error = pop_validation_scope(&renderer).await;
+    destroy_renderer(renderer);
+    outcome?;
+    if let Some(message) = error? {
+        return Err(anyhow!("GPU validation error: {message}"));
+    }
+    Ok(format!(
+        "{}: 8 frames after each, no GPU validation error",
+        STEPS.join(", ")
+    ))
+}
+
+/// Check 27 — `gpu-memory`. Two leaks this locks (issues 235 and 236):
+///
+/// - a buffer that is replaced because it has to grow is destroyed. It used to
+///   be dropped, and stayed until the garbage collector ran;
+/// - the shadow maps (576 MB at the default sizes) are made when a light first
+///   needs them. A scene without shadows used to pay for all of them.
+///
+/// Counts what `createBuffer` / `createTexture` hand out and `destroy()` takes
+/// back, by label.
+async fn gpu_memory() -> Result<String> {
+    use awsm_renderer::lights::Light;
+    use awsm_renderer::materials::unlit::UnlitMaterial;
+    use awsm_renderer::materials::{Material, MaterialAlphaMode};
+    use awsm_renderer::preallocation::{PreallocatedShadowMaps, Preallocation};
+    use awsm_renderer::raw_mesh::RawMeshData;
+    use awsm_renderer::shadows::LightShadowParams;
+    use awsm_renderer::transforms::Transform;
+    use glam::Vec3;
+
+    fn js(body: &str) -> Result<wasm_bindgen::JsValue> {
+        js_sys::Function::new_no_args(body)
+            .call0(&wasm_bindgen::JsValue::NULL)
+            .map_err(|e| anyhow!("gpu memory probe: {e:?}"))
+    }
+    /// `(how many live resources, their megabytes)` whose label starts so.
+    fn live(label: &str) -> Result<(usize, f64)> {
+        let found = js(&format!(
+            "const l=[...globalThis.__gpuMemory.live.values()].filter((r)=>r.label.startsWith({label:?}));\
+             return [l.length,l.reduce((n,r)=>n+r.bytes,0)/1048576];"
+        ))?;
+        let found = js_sys::Array::from(&found);
+        Ok((
+            found.get(0).as_f64().unwrap_or(-1.0) as usize,
+            found.get(1).as_f64().unwrap_or(-1.0),
+        ))
+    }
+    /// A flat grid of `side` by `side` quads.
+    fn grid(side: u32) -> RawMeshData {
+        let at = |i: u32| i as f32 / side as f32 - 0.5;
+        let mut mesh = RawMeshData::default();
+        for y in 0..=side {
+            for x in 0..=side {
+                mesh.positions.push([at(x), at(y), 0.0]);
+            }
+        }
+        mesh.normals = Some(vec![[0.0, 0.0, 1.0]; mesh.positions.len()]);
+        for y in 0..side {
+            for x in 0..side {
+                let i = y * (side + 1) + x;
+                let up = i + side + 1;
+                mesh.indices.extend([i, i + 1, up, i + 1, up + 1, up]);
+            }
+        }
+        mesh
+    }
+
+    js("const live=new Map(), D=GPUDevice.prototype, m={live,createBuffer:D.createBuffer,createTexture:D.createTexture};
+        globalThis.__gpuMemory=m;
+        const track=(made,label,bytes)=>{live.set(made,{label:label??'',bytes});
+          const destroy=made.destroy; made.destroy=function(){live.delete(made); return destroy.call(this)}; return made};
+        D.createBuffer=function(d){return track(m.createBuffer.call(this,d),d.label,d.size)};
+        D.createTexture=function(d){const t=m.createTexture.call(this,d);
+          return track(t,d.label,t.width*t.height*t.depthOrArrayLayers*t.sampleCount*(t.format==='rgba16float'?8:4))};")?;
+
+    const POOL: &str = "MeshGeometryPool";
+    let checked = with_validated_renderer(async |renderer, _| {
+        let mut material = UnlitMaterial::new(MaterialAlphaMode::Opaque, true);
+        material.base_color_factor = [0.0, 1.0, 0.0, 1.0];
+        let material = renderer.materials.insert(
+            Material::Unlit(material),
+            &renderer.textures,
+            &renderer.dynamic_materials,
+            &renderer.extras_pool,
+        );
+        let add = |renderer: &mut AwsmRenderer, side| {
+            let transform = renderer.transforms.insert(Transform::IDENTITY, None);
+            renderer
+                .add_raw_mesh(grid(side), transform, material)
+                .map_err(|e| anyhow!("add_raw_mesh: {e}"))
+        };
+        let frames = async |renderer: &mut AwsmRenderer| {
+            run_frames(renderer, Vec3::ZERO, 1.0, 6, |_| Vec3::new(0.0, 0.0, 3.0)).await
+        };
+        add(renderer, 1)?;
+        renderer
+            .commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+        frames(renderer).await?;
+        let (_, shadows) = live("Shadow ")?;
+        if shadows > 1.0 {
+            return Err(anyhow!("{shadows:.0} MB of shadow maps without a light"));
+        }
+        let (_, before) = live(POOL)?;
+
+        // Far more than the pool starts with.
+        add(renderer, 300)?;
+        frames(renderer).await?;
+        let (pools, after) = live(POOL)?;
+        if after <= before {
+            return Err(anyhow!("the pool did not grow ({before} to {after} MB)"));
+        }
+        // The pool itself and its staging slots, all of the new size.
+        if after > before * 64.0 || pools > 4 {
+            return Err(anyhow!(
+                "{pools} buffers of the geometry pool are alive after it grew ({after:.0} MB)"
+            ));
+        }
+
+        renderer
+            .insert_light(
+                Light::Directional {
+                    color: [1.0; 3],
+                    intensity: 1.0,
+                    direction: [0.0, 0.0, -1.0],
+                    volumetric_intensity: 0.0,
+                },
+                Some(LightShadowParams {
+                    cast: true,
+                    ..Default::default()
+                }),
+            )
+            .map_err(|e| anyhow!("insert_light: {e}"))?;
+        renderer
+            .commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+        frames(renderer).await?;
+        let (_, cascades) = live("Shadow Cascade Array")?;
+        let (_, cubes) = live("Shadow Cube Pool")?;
+        if cascades < 1.0 || cubes > 1.0 {
+            return Err(anyhow!(
+                "a directional light: {cascades:.0} MB of cascades, {cubes:.0} MB of cube maps"
+            ));
+        }
+        Ok(format!(
+            "no light: {shadows:.2} MB of shadow maps; geometry pool {before:.0} to {after:.0} MB, \
+             {pools} buffers alive; a directional light: {cascades:.0} MB of cascades, no cube maps"
+        ))
+    })
+    .await;
+    // Asked for at the start, the same pool is there before the first mesh and is
+    // never replaced, and so is the shadow map.
+    let preallocated = async {
+        // The first renderer is gone, with its device.
+        js("globalThis.__gpuMemory.live.clear();")?;
+        let (mut renderer, _canvas) = crate::harness::create_renderer_preallocated(Preallocation {
+            mesh_geometry_bytes: 60 << 20,
+            shadow_maps: PreallocatedShadowMaps {
+                point: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await?;
+        let outcome = async {
+            let r = &mut renderer;
+            let pool = live(POOL)?;
+            if pool != (1, 64.0) {
+                return Err(anyhow!("preallocated: the geometry pool starts as {pool:?}"));
+            }
+            js("globalThis.__gpuMemory.first=[...globalThis.__gpuMemory.live.keys()].find((k)=>globalThis.__gpuMemory.live.get(k).label==='MeshGeometryPool');")?;
+            let material = UnlitMaterial::new(MaterialAlphaMode::Opaque, true);
+            let material = r.materials.insert(
+                Material::Unlit(material),
+                &r.textures,
+                &r.dynamic_materials,
+                &r.extras_pool,
+            );
+            let transform = r.transforms.insert(Transform::IDENTITY, None);
+            r.add_raw_mesh(grid(300), transform, material)
+                .map_err(|e| anyhow!("add_raw_mesh: {e}"))?;
+            r.commit_load(|_| {})
+                .await
+                .map_err(|e| anyhow!("commit_load: {e}"))?;
+            run_frames(r, Vec3::ZERO, 1.0, 6, |_| Vec3::new(0.0, 0.0, 3.0)).await?;
+            if !js("return globalThis.__gpuMemory.live.has(globalThis.__gpuMemory.first)")?.is_truthy()
+            {
+                return Err(anyhow!("preallocated: the geometry pool was replaced"));
+            }
+            let pool = live(POOL)?;
+            if pool != (1, 64.0) {
+                return Err(anyhow!("preallocated: {pool:?} of geometry pool after the load"));
+            }
+            let (_, cubes) = live("Shadow Cube Pool")?;
+            let (_, cascades) = live("Shadow Cascade Array")?;
+            if cubes < 1.0 || cascades > 1.0 {
+                return Err(anyhow!(
+                    "preallocated cube maps: {cubes:.0} MB of them, {cascades:.0} MB of cascades"
+                ));
+            }
+            Ok(())
+        }
+        .await;
+        destroy_renderer(renderer);
+        outcome
+    }
+    .await;
+    js("const m=globalThis.__gpuMemory, D=GPUDevice.prototype;
+        D.createBuffer=m.createBuffer; D.createTexture=m.createTexture; delete globalThis.__gpuMemory;")?;
+    let checked = checked?;
+    preallocated?;
+    Ok(format!(
+        "{checked}; preallocated: the pool stays, cube maps without a light"
+    ))
+}
+
+/// Check 26 — `forward-live-changes`. On the forward path every mesh has a
+/// pipeline of its own, made for its material and vertex layout. After the
+/// commit a scene can change without another one, and each change has to show:
+/// meshes added one at a time, another material family, a material turned
+/// transparent or alpha-tested, a mesh turned instanced. A mesh still waiting for
+/// its commit must not stop the frame.
+///
+/// Read from the middle of the canvas, under a WebGPU validation scope.
+async fn forward_live_changes(msaa: bool) -> Result<String> {
+    use awsm_renderer::features::OpaquePath;
+    use awsm_renderer::materials::pbr::PbrMaterial;
+    use awsm_renderer::materials::toon::ToonMaterial;
+    use awsm_renderer::materials::unlit::UnlitMaterial;
+    use awsm_renderer::materials::{Material, MaterialAlphaMode, MaterialKey};
+    use awsm_renderer::meshes::MeshKey;
+    use awsm_renderer::raw_mesh::AddMeshOpts;
+    use awsm_renderer::raw_mesh::RawMeshData;
+    use awsm_renderer::transforms::Transform;
+    use awsm_renderer_core::pipeline::primitive::FrontFace;
+    use glam::Vec3;
+
+    const EYE: Vec3 = Vec3::new(0.0, 0.0, 6.0);
+
+    fn unlit(color: [f32; 4]) -> Material {
+        let mut material = UnlitMaterial::new(MaterialAlphaMode::Opaque, false);
+        material.base_color_factor = color;
+        Material::Unlit(material)
+    }
+    fn insert(renderer: &mut AwsmRenderer, material: Material) -> MaterialKey {
+        renderer.materials.insert(
+            material,
+            &renderer.textures,
+            &renderer.dynamic_materials,
+            &renderer.extras_pool,
+        )
+    }
+    fn quad(half: f32) -> RawMeshData {
+        RawMeshData {
+            positions: vec![
+                [-half, -half, 0.0],
+                [half, -half, 0.0],
+                [half, half, 0.0],
+                [-half, half, 0.0],
+            ],
+            normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
+            uv_sets: vec![vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        }
+    }
+    fn at(z: f32) -> Transform {
+        Transform {
+            translation: Vec3::new(0.0, 0.0, z),
+            ..Transform::IDENTITY
+        }
+    }
+    fn add(renderer: &mut AwsmRenderer, z: f32, material: MaterialKey) -> Result<MeshKey> {
+        let transform = renderer.transforms.insert(at(z), None);
+        renderer
+            .add_raw_mesh(quad(1.0), transform, material)
+            .map_err(|e| anyhow!("add_raw_mesh: {e}"))
+    }
+    /// Draws until channel `strongest` has stood out in the middle for a while.
+    async fn shows(
+        renderer: &mut AwsmRenderer,
+        canvas: &web_sys::HtmlCanvasElement,
+        what: &str,
+        strongest: usize,
+    ) -> Result<()> {
+        const HOLDS: usize = 12;
+        let start = now_ms();
+        let mut pixel = [0u8; 4];
+        let mut held = 0;
+        while now_ms() - start < MATERIAL_WITHOUT_COMMIT_DEADLINE_MS {
+            crate::harness::next_frame().await;
+            crate::harness::set_camera(renderer, EYE, Vec3::ZERO, 3.0)?;
+            renderer.update_transforms();
+            renderer
+                .render(None)
+                .map_err(|e| anyhow!("{what}: render: {e}"))?;
+            pixel = read_canvas_pixel(
+                canvas,
+                canvas.width() as i32 / 2,
+                canvas.height() as i32 / 2,
+            )?;
+            if (0..3).all(|i| i == strongest || pixel[strongest] > pixel[i].saturating_add(60)) {
+                held += 1;
+                if held == HOLDS {
+                    return Ok(());
+                }
+            } else {
+                held = 0;
+            }
+        }
+        Err(anyhow!(
+            "{what}: does not show, the middle is rgba{pixel:?}"
+        ))
+    }
+
+    let features = RendererFeatures {
+        opaque_path: OpaquePath::Forward,
+        ..Default::default()
+    };
+    let (mut renderer, canvas) = create_renderer_with_msaa(features, msaa).await?;
+    push_validation_scope(&renderer)?;
+    const RED: usize = 0;
+    const GREEN: usize = 1;
+    const BLUE: usize = 2;
+    let outcome: Result<()> = async {
+        let r = &mut renderer;
+        let red = insert(r, unlit([1.0, 0.0, 0.0, 1.0]));
+        let green = insert(r, unlit([0.0, 1.0, 0.0, 1.0]));
+        let blue = insert(r, unlit([0.0, 0.0, 1.0, 1.0]));
+        add(r, 0.0, blue)?;
+        r.commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+        shows(r, &canvas, "the committed quad", BLUE).await?;
+
+        add(r, 0.1, red)?;
+        shows(r, &canvas, "the first quad added live", RED).await?;
+        let front = add(r, 0.2, green)?;
+        shows(r, &canvas, "the second quad added live", GREEN).await?;
+
+        let mut glowing = PbrMaterial::new(MaterialAlphaMode::Opaque, false);
+        glowing.base_color_factor = [0.0, 0.0, 0.0, 1.0];
+        glowing.emissive_factor = [0.0, 0.0, 1.0];
+        let glowing = insert(r, Material::Pbr(Box::new(glowing)));
+        r.set_mesh_material(front, glowing)
+            .map_err(|e| anyhow!("set_mesh_material: {e}"))?;
+        shows(r, &canvas, "unlit to PBR", BLUE).await?;
+
+        // Gone, so that the red quad behind it shows.
+        r.update_material(glowing, |material| {
+            let mut clear = PbrMaterial::new(MaterialAlphaMode::Blend, false);
+            clear.base_color_factor = [0.0; 4];
+            *material = Material::Pbr(Box::new(clear));
+        });
+        shows(r, &canvas, "opaque to fully transparent", RED).await?;
+
+        r.set_mesh_material(front, green)
+            .map_err(|e| anyhow!("set_mesh_material: {e}"))?;
+        shows(r, &canvas, "back to unlit", GREEN).await?;
+        r.enable_mesh_instancing_opaque(front, &[at(0.0), at(0.1)])
+            .map_err(|e| anyhow!("enable_mesh_instancing_opaque: {e}"))?;
+        shows(r, &canvas, "turned instanced", GREEN).await?;
+
+        let mut cut = ToonMaterial::new(MaterialAlphaMode::Mask { cutoff: 0.5 }, false);
+        cut.base_color_factor = [0.0, 1.0, 0.0, 0.0];
+        let cut = insert(r, Material::Toon(Box::new(cut)));
+        r.set_mesh_material(front, cut)
+            .map_err(|e| anyhow!("set_mesh_material: {e}"))?;
+        shows(r, &canvas, "a toon cutout", RED).await?;
+
+        // Declared, not committed: it is not there yet, and the frame goes on.
+        let geometry = r.register_geometry(quad(1.0).into_geometry_source(FrontFace::Ccw));
+        let transform = r.transforms.insert(at(0.5), None);
+        r.add_mesh(geometry, blue, transform, AddMeshOpts::default())
+            .map_err(|e| anyhow!("add_mesh: {e}"))?;
+        shows(r, &canvas, "a mesh that waits for its commit", RED).await?;
+        r.commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+        shows(r, &canvas, "after its commit", BLUE).await?;
+
+        // A material that doesn't compile: replaced before the error arrives, and
+        // kept while something else is added.
+        // (Outside the validation scope: its shader is an error by intention.)
+        if let Some(message) = pop_validation_scope(r).await? {
+            return Err(anyhow!("GPU validation error: {message}"));
+        }
+        push_validation_scope(r)?;
+        let broken = broken_custom_material(r)?;
+        let broken = insert(r, broken);
+        let front = add(r, 0.52, broken)?;
+        crate::harness::next_frame().await;
+        r.render(None).map_err(|e| anyhow!("render: {e}"))?;
+        r.set_mesh_material(front, red)
+            .map_err(|e| anyhow!("set_mesh_material: {e}"))?;
+        shows(r, &canvas, "a broken material, replaced", RED).await?;
+        r.set_mesh_material(front, broken)
+            .map_err(|e| anyhow!("set_mesh_material: {e}"))?;
+        shows(r, &canvas, "a broken material", BLUE).await?;
+        let mut striped = PbrMaterial::new(MaterialAlphaMode::Opaque, true);
+        striped.base_color_factor = [0.0, 0.0, 0.0, 1.0];
+        striped.emissive_factor = [0.0, 1.0, 0.0];
+        let striped = insert(r, Material::Pbr(Box::new(striped)));
+        add(r, 0.54, striped)?;
+        shows(r, &canvas, "added beside a broken material", GREEN).await?;
+        r.remove_mesh(front);
+        pop_validation_scope(r).await?;
+        push_validation_scope(r)?;
+
+        // A pipeline that is still compiling when the MSAA mode changes is for
+        // the old one. A fresh feature set, so that it does have to compile.
+        let mut late = PbrMaterial::new(MaterialAlphaMode::Opaque, true);
+        late.base_color_factor = [0.0, 0.0, 0.0, 1.0];
+        late.emissive_factor = [1.0, 0.0, 0.0];
+        late.clearcoat = Some(awsm_renderer::materials::pbr::PbrMaterialClearCoat {
+            tex: None,
+            factor: 1.0,
+            roughness_tex: None,
+            roughness_factor: 1.0,
+            normal_tex: None,
+            normal_scale: 1.0,
+        });
+        let late = insert(r, Material::Pbr(Box::new(late)));
+        add(r, 0.6, late)?;
+        crate::harness::next_frame().await;
+        r.render(None).map_err(|e| anyhow!("render: {e}"))?;
+        let mut other = r.anti_aliasing.clone();
+        other.msaa_sample_count = if msaa { None } else { Some(4) };
+        r.set_anti_aliasing(other)
+            .await
+            .map_err(|e| anyhow!("set_anti_aliasing: {e}"))?;
+        r.commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+        shows(r, &canvas, "added right before an MSAA change", RED).await
+    }
+    .await;
+    let error = pop_validation_scope(&renderer).await;
+    destroy_renderer(renderer);
+    outcome?;
+    if let Some(message) = error? {
+        return Err(anyhow!("GPU validation error: {message}"));
+    }
+    Ok(
+        "meshes added, materials swapped and edited, instancing, a cutout, a broken material, an MSAA change: all as they should"
+            .to_string(),
+    )
+}
+
+/// A registered custom material whose WGSL names something that doesn't exist.
+fn broken_custom_material(
+    renderer: &mut AwsmRenderer,
+) -> Result<awsm_renderer::materials::Material> {
+    use awsm_renderer::dynamic_materials::MaterialRegistration;
+    use awsm_renderer::materials::MaterialAlphaMode;
+    use awsm_renderer_materials::dynamic::DynamicMaterial;
+
+    let shader_id = renderer
+        .register_material(MaterialRegistration {
+            name: "broken".to_string(),
+            alpha_mode: MaterialAlphaMode::Opaque,
+            double_sided: false,
+            layout: Default::default(),
+            layout_hash: 1,
+            wgsl_fragment: "return OpaqueShadingOutput(there_is_no_such_thing(input), 1.0);"
+                .to_string(),
+            wgsl_hash: 1,
+            buffer_defaults: Vec::new(),
+            uniform_defaults: Vec::new(),
+            shader_includes: Default::default(),
+            fragment_inputs: Default::default(),
+            alpha_wgsl: None,
+            wgsl_vertex: None,
+            wgsl_helpers: None,
+        })
+        .map_err(|e| anyhow!("register_material: {e}"))?;
+    Ok(awsm_renderer::materials::Material::Custom(Box::new(
+        DynamicMaterial {
+            shader_id,
+            alpha_mode: MaterialAlphaMode::Opaque,
+            double_sided: false,
+            uniform_overridden: Vec::new(),
+            values: Vec::new(),
+            textures: Vec::new(),
+            buffers: Vec::new(),
+        },
+    )))
 }
 
 /// How long `material-without-commit` gives a newly assigned material to

@@ -376,6 +376,13 @@ pub struct MaterialEdgeBuffers {
 pub const EDGE_OVERFLOW_READBACK_BYTES: u32 = 8;
 
 impl MaterialEdgeBuffers {
+    /// Gives the GPU memory back once the buffers have been replaced. (A small
+    /// readback buffer may still be mapped, and is left to the browser.)
+    pub(crate) fn retire(self, gpu: &AwsmRendererWebGpu) {
+        gpu.retire_buffer(self.args_buffer);
+        gpu.retire_buffer(self.data_buffer);
+    }
+
     /// Creates the edge buffers with the default desktop-profile
     /// budget. Use [`Self::new_with_budget`] for explicit control.
     pub fn new(
@@ -503,12 +510,13 @@ impl MaterialEdgeBuffers {
         if needed_bucket_count <= self.bucket_count {
             return Ok(false);
         }
-        *self = Self::new_with_budget(
+        let new = Self::new_with_budget(
             gpu,
             needed_bucket_count,
             self.max_edge_budget,
             self.wide_slots,
         )?;
+        std::mem::replace(self, new).retire(gpu);
         Ok(true)
     }
 
@@ -543,7 +551,8 @@ impl MaterialEdgeBuffers {
         if new_budget == self.max_edge_budget {
             return Ok(false);
         }
-        *self = Self::new_with_budget(gpu, self.bucket_count, new_budget, self.wide_slots)?;
+        let new = Self::new_with_budget(gpu, self.bucket_count, new_budget, self.wide_slots)?;
+        std::mem::replace(self, new).retire(gpu);
         Ok(true)
     }
 
@@ -558,7 +567,8 @@ impl MaterialEdgeBuffers {
         if wide_slots == self.wide_slots {
             return Ok(false);
         }
-        *self = Self::new_with_budget(gpu, self.bucket_count, self.max_edge_budget, wide_slots)?;
+        let new = Self::new_with_budget(gpu, self.bucket_count, self.max_edge_budget, wide_slots)?;
+        std::mem::replace(self, new).retire(gpu);
         Ok(true)
     }
 
