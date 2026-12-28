@@ -302,11 +302,11 @@ fn cs_prep(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bary_xy = vec2<f32>(f32(bary_raw.x), f32(bary_raw.y)) / 65535.0;
     let bary = vec3<f32>(bary_xy.x, bary_xy.y, 1.0 - bary_xy.x - bary_xy.y);
 
-    // UV sets — materialize every present set into its own array layer
-    // (clamped to the cap; sets beyond the cap are never written and clamp to
-    // the last layer on read). `set * 2` floats per UV set within the packed
+    // UV sets — materialize every present set into its own array layer (the
+    // texture has one for each set any mesh has, up to `MAX_PREP_UV_SETS`; sets
+    // beyond are never written and clamp to the last layer on read). `set * 2` floats per UV set within the packed
     // per-vertex block, starting at `uv_sets_index`.
-    let uv_count = min(mesh_meta.uv_set_count, {{ max_prep_uv_sets }}u);
+    let uv_count = min(mesh_meta.uv_set_count, textureNumLayers(uv_out));
     for (var s: u32 = 0u; s < uv_count; s = s + 1u) {
         let off = uv_sets_index + s * 2u;
         let a = prep_uv_at(data_off, ti.x, stride, off);
@@ -318,7 +318,7 @@ fn cs_prep(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // Vertex color sets — same per-layer materialization (`set * 4` floats per
     // color set, starting at `color_sets_index`).
-    let color_count = min(mesh_meta.color_set_count, {{ max_prep_color_sets }}u);
+    let color_count = min(mesh_meta.color_set_count, textureNumLayers(vcolor_out));
     for (var s: u32 = 0u; s < color_count; s = s + 1u) {
         let off = color_sets_index + s * 4u;
         let a = prep_vcolor_at(data_off, ti.x, stride, off);

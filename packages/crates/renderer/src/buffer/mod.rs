@@ -1,5 +1,6 @@
 pub mod dynamic_storage;
 pub mod dynamic_uniform;
+mod free_ranges;
 pub mod helpers;
 pub mod history;
 pub mod mapped_staging_ring;

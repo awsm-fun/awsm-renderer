@@ -35,7 +35,7 @@ new_key_type! {
     pub(crate) struct DeformSliceKey;
 }
 
-/// The CPU side: a refcount per slice over the buddy allocator.
+/// The CPU side: a refcount per slice over the allocator.
 struct DeformSlices {
     holders: SlotMap<DeformSliceKey, u32>,
     data: DynamicStorageBuffer<DeformSliceKey>,
@@ -45,7 +45,7 @@ impl DeformSlices {
     fn new(initial_bytes: usize, max_bytes: usize, label: &str) -> Self {
         Self {
             holders: SlotMap::with_key(),
-            data: DynamicStorageBuffer::new(initial_bytes, Some(label.to_string()))
+            data: DynamicStorageBuffer::new_tight(initial_bytes, Some(label.to_string()))
                 .with_max_capacity(max_bytes),
         }
     }
@@ -307,12 +307,13 @@ mod tests {
     /// can bind, the insert fails and nothing is disturbed.
     #[test]
     fn growth_stops_at_the_device_limit() {
-        // Not a power of two: the allocator must stay below it.
+        // Not a size the buffer can have: it must stay below it.
         let mut s = slices(5000);
         let a = s.insert(&bytes(1, 2048)).unwrap();
-        assert_eq!(s.data.capacity(), 4096);
+        let before = s.data.capacity();
+        assert!(before <= 5000);
         assert!(s.insert(&bytes(2, 4096)).is_err());
-        assert_eq!(s.data.capacity(), 4096);
+        assert_eq!(s.data.capacity(), before);
         assert_eq!(s.holders.len(), 1);
         assert_eq!(s.data.get(a).unwrap(), bytes(1, 2048));
         // What still fits is accepted.

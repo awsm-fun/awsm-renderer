@@ -18,16 +18,54 @@ pub mod render_pass;
 pub mod shader;
 
 /// Max UV sets materialized by the prep pass (Stage 2a). `prep_uv` is a
-/// `texture_2d_array` with this many layers; `cs_prep` writes layers
-/// `0..min(uv_set_count, MAX_PREP_UV_SETS)`. glTF content almost never exceeds
-/// 2 UV sets, so 4 is generous; a material referencing a set `>= cap` clamps to
-/// the last layer on read (slim shader, Stage 2b) — bounded + benign.
+/// `texture_2d_array` with a layer for each set any mesh has ([`PrepSets`]), up
+/// to this many; `cs_prep` writes layers `0..uv_set_count`. glTF content almost
+/// never exceeds 2 UV sets, so 4 is generous; a material referencing a set
+/// without a layer clamps to the last one on read (slim shader, Stage 2b) —
+/// bounded + benign.
 pub const MAX_PREP_UV_SETS: u32 = 4;
 
 /// Max vertex-color sets materialized by the prep pass (Stage 2a). `prep_vcolor`
-/// is a `texture_2d_array` with this many layers. Vertex colors beyond set 0 are
+/// is sized like `prep_uv`, up to this many layers. Vertex colors beyond set 0 are
 /// vanishingly rare; 2 is generous.
 pub const MAX_PREP_COLOR_SETS: u32 = 2;
+
+/// How many UV and vertex color sets the meshes have, which decides the size of
+/// `prep_uv` and `prep_vcolor`: a layer of either is 8 or 16 bytes for every
+/// pixel, and most scenes need one of each at most.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PrepSets {
+    pub uv: u32,
+    pub color: u32,
+}
+
+impl PrepSets {
+    /// Takes a mesh with that many sets into account.
+    pub fn include(&mut self, uv_sets: u32, color_sets: u32) {
+        self.uv = self.uv.max(uv_sets.min(MAX_PREP_UV_SETS));
+        self.color = self.color.max(color_sets.min(MAX_PREP_COLOR_SETS));
+    }
+
+    /// Whether textures made for these sets have a layer for each of `other`'s.
+    pub fn covers(&self, other: Self) -> bool {
+        self.uv >= other.uv && self.color >= other.color
+    }
+
+    /// The size of `prep_uv` at `(width, height)`: never without a layer,
+    /// because almost every scene has UVs soon.
+    pub fn uv_extent(&self, (width, height): (u32, u32)) -> (u32, u32, u32) {
+        (width, height, self.uv.max(1))
+    }
+
+    /// The size of `prep_vcolor`: a single texel while no mesh has colors. The
+    /// shader that reads it clamps the coordinates.
+    pub fn color_extent(&self, (width, height): (u32, u32)) -> (u32, u32, u32) {
+        match self.color {
+            0 => (1, 1, 1),
+            layers => (width, height, layers),
+        }
+    }
+}
 
 /// Format of the TAA velocity texture when the prep pass reconstructs it
 /// (`TaaVelocityPath::PrepReconstruction`, 03 §2.4). `rg32float`: the
@@ -131,5 +169,34 @@ impl PrepPassConfig {
             crate::shadows::ShadowsConfig::DENOISE_RADIUS_MIN,
             crate::shadows::ShadowsConfig::DENOISE_RADIUS_MAX,
         )
+    }
+}
+
+#[cfg(test)]
+mod prep_sets_tests {
+    use super::*;
+
+    #[test]
+    fn there_is_a_layer_for_each_set_and_no_more() {
+        let mut sets = PrepSets::default();
+        assert_eq!(sets.uv_extent((800, 600)), (800, 600, 1));
+        assert_eq!(sets.color_extent((800, 600)), (1, 1, 1));
+        sets.include(1, 1);
+        assert_eq!(sets.uv_extent((800, 600)), (800, 600, 1));
+        assert_eq!(sets.color_extent((800, 600)), (800, 600, 1));
+        sets.include(3, 0);
+        assert_eq!(sets, PrepSets { uv: 3, color: 1 });
+        // More than the prep pass writes: the last layer stands in.
+        sets.include(7, 5);
+        assert_eq!(sets.uv_extent((8, 6)), (8, 6, MAX_PREP_UV_SETS));
+        assert_eq!(sets.color_extent((8, 6)), (8, 6, MAX_PREP_COLOR_SETS));
+    }
+
+    #[test]
+    fn textures_are_replaced_only_when_a_layer_is_missing() {
+        let made = PrepSets { uv: 2, color: 1 };
+        for (uv, color, enough) in [(1, 0, true), (2, 1, true), (3, 0, false), (0, 2, false)] {
+            assert_eq!(made.covers(PrepSets { uv, color }), enough);
+        }
     }
 }

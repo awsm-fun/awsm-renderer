@@ -824,6 +824,18 @@ fn opaque_prep_read_variant_validates() {
         src.contains("textureLoad(prep_vcolor,"),
         "prep_read opaque module should `textureLoad(prep_vcolor, ...)` in vertex_color()"
     );
+    // How many layers they have depends on the meshes (`PrepSets`), so the
+    // shader asks. And while no mesh has colors there is only one texel.
+    for texture in ["prep_uv", "prep_vcolor"] {
+        assert!(
+            src.contains(&format!("textureNumLayers({texture}) - 1u")),
+            "prep_read opaque module should keep the set index within {texture}'s layers"
+        );
+    }
+    assert!(
+        src.contains("textureDimensions(prep_vcolor) - 1u"),
+        "vertex_color() should keep the coordinates within prep_vcolor"
+    );
     // The geometry-pool recompute helpers must NOT be emitted (the size win).
     assert!(
         !src.contains("fn _texture_uv_per_vertex("),

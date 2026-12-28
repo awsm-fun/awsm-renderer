@@ -15,7 +15,9 @@ use awsm_renderer_core::{
 };
 use thiserror::Error;
 
-use crate::{anti_alias::AntiAliasing, features::RendererFeatures};
+use crate::{
+    anti_alias::AntiAliasing, features::RendererFeatures, render_passes::material_prep::PrepSets,
+};
 
 /// Render textures and cached views for the renderer.
 pub struct RenderTextures {
@@ -49,6 +51,8 @@ pub struct RenderTextures {
     /// [`DESTROY_DELAY_FRAMES`] (safely past frames-in-flight), keeping GPU
     /// memory bounded (one or two retired generations) without the hazard.
     pending_destroy: Vec<(RenderTexturesInner, u32)>,
+    /// The same for prep textures that were replaced by larger ones.
+    pending_destroy_prep: Vec<([web_sys::GpuTexture; 2], u32)>,
     /// `inner` was rebuilt and the render preamble has not yet rebuilt the
     /// bind groups that reference it. Set by ANY [`Self::views`] call that
     /// rebuilds; cleared only by [`Self::acknowledge_views_recreated`]. Every
@@ -215,6 +219,7 @@ impl RenderTextures {
             frame_count: 0,
             inner: None,
             pending_destroy: Vec::new(),
+            pending_destroy_prep: Vec::new(),
             views_recreated_unacknowledged: false,
             opaque_to_transparent_blit_pipeline_msaa_4: msaa_4_pipeline,
             opaque_to_transparent_in_pass_blit_pipeline_msaa_4: msaa_4_in_pass_pipeline,
@@ -240,6 +245,13 @@ impl RenderTextures {
             }
         }
         self.pending_destroy = keep;
+        self.pending_destroy_prep.retain(|(textures, retired_at)| {
+            let keep = now.wrapping_sub(*retired_at) < DESTROY_DELAY_FRAMES;
+            if !keep {
+                textures.iter().for_each(|texture| texture.destroy());
+            }
+            keep
+        });
     }
 
     /// Returns the current frame counter.
@@ -276,6 +288,10 @@ impl RenderTextures {
     /// on the same condition at the call site). When the first HUD
     /// renderable registers, the flag flips and the texture is
     /// allocated on the next `views()` call.
+    ///
+    /// `prep_sets` is `MeshMeta::prep_sets`: `prep_uv` and `prep_vcolor` have a
+    /// layer for each UV and color set. A mesh with more than any before it has
+    /// these two replaced, and nothing else.
     pub fn views(
         &mut self,
         gpu: &AwsmRendererWebGpu,
@@ -287,6 +303,7 @@ impl RenderTextures {
         ssr_half_res: bool,
         ssr_temporal: bool,
         ssr_bvh: bool,
+        prep_sets: PrepSets,
     ) -> Result<RenderTextureViews> {
         let size_changed = match self.inner.as_ref() {
             Some(inner) => inner.render_size != sizes.render || inner.post_size != sizes.post,
@@ -394,9 +411,17 @@ impl RenderTextures {
                 ssr_half_res,
                 ssr_temporal,
                 ssr_bvh,
+                prep_sets,
             )?;
             self.inner = Some(inner);
             self.views_recreated_unacknowledged = true;
+        } else if let Some(inner) = self.inner.as_mut() {
+            // The forward path has no prep pass; its textures stay a single texel.
+            if !self.features.opaque_path.is_forward() && !inner.prep_sets.covers(prep_sets) {
+                let old = inner.replace_prep_textures(gpu, prep_sets)?;
+                self.pending_destroy_prep.push((old, self.frame_count));
+                self.views_recreated_unacknowledged = true;
+            }
         }
 
         // `views_recreated` is `true` for ANY reason `inner` was rebuilt —
@@ -618,8 +643,8 @@ impl RenderTextureViews {
             transparent: inner.transparent_view.clone(),
             decal_color: inner.decal_color_view.clone(),
             // ^ `Option::clone()` — stays `None` when decals are gated off.
-            prep_uv: inner.prep_uv_view.clone(),
-            prep_vcolor: inner.prep_vcolor_view.clone(),
+            prep_uv: Some(inner.prep_uv_view.clone()),
+            prep_vcolor: Some(inner.prep_vcolor_view.clone()),
             prep_shadow_visibility: inner.prep_shadow_visibility_view.clone(),
             prep_shadow_visibility_blur_tmp: inner.prep_shadow_visibility_blur_tmp_view.clone(),
             edge_id: inner.edge_id_view.clone(),
@@ -736,10 +761,12 @@ pub struct RenderTexturesInner {
 
     /// Plan B prep-pass outputs (always allocated — prep is unconditional).
     /// Kept `Option` so the bind-group `.as_ref()` read sites stay unchanged.
-    pub prep_uv: Option<web_sys::GpuTexture>,
-    pub prep_uv_view: Option<web_sys::GpuTextureView>,
-    pub prep_vcolor: Option<web_sys::GpuTexture>,
-    pub prep_vcolor_view: Option<web_sys::GpuTextureView>,
+    pub prep_uv: web_sys::GpuTexture,
+    pub prep_uv_view: web_sys::GpuTextureView,
+    pub prep_vcolor: web_sys::GpuTexture,
+    pub prep_vcolor_view: web_sys::GpuTextureView,
+    /// What the two have layers for.
+    pub prep_sets: PrepSets,
     /// Plan B Stage 3: per-pixel shadow-visibility (Rgba8unorm array, 4 packed
     /// slots/texel). Always allocated (prep is unconditional).
     pub prep_shadow_visibility: Option<web_sys::GpuTexture>,
@@ -861,6 +888,7 @@ impl RenderTexturesInner {
         ssr_half_res: bool,
         ssr_temporal: bool,
         ssr_bvh: bool,
+        prep_sets: PrepSets,
     ) -> Result<Self> {
         let (render_w, render_h) = render_size;
         let (post_w, post_h) = post_size;
@@ -1454,76 +1482,10 @@ impl RenderTexturesInner {
         // unconditional): interpolated UV + vertex color, storage-written by
         // the prep compute pass and texture-read by the slim per-material shader.
         // Stage 2a: array textures — one layer per UV / color set. `cs_prep`
-        // writes layers `0..min(set_count, cap)`; the slim shader reads
+        // writes layers `0..set_count`; the slim shader reads
         // `prep_*[set_index]`.
-        let prep_uv = Some(
-            gpu.create_texture(
-                &TextureDescriptor::new(
-                    TextureFormat::Rg32float,
-                    Extent3d::new(
-                        vis_w,
-                        Some(vis_h),
-                        Some(crate::render_passes::material_prep::MAX_PREP_UV_SETS),
-                    ),
-                    TextureUsage::new()
-                        .with_storage_binding()
-                        .with_texture_binding(),
-                )
-                .with_label("PrepUv")
-                .into(),
-            )
-            .map_err(AwsmRenderTextureError::CreateTexture)?,
-        );
-        let prep_uv_view = match prep_uv.as_ref() {
-            Some(tex) => Some(
-                tex.create_view_with_descriptor(
-                    &TextureViewDescriptor::new(Some("PrepUv"))
-                        .with_dimension(TextureViewDimension::N2dArray)
-                        .with_array_layer_count(
-                            crate::render_passes::material_prep::MAX_PREP_UV_SETS,
-                        )
-                        .into(),
-                )
-                .map_err(|e| {
-                    AwsmRenderTextureError::CreateTextureView(format!("prep_uv: {e:?}"))
-                })?,
-            ),
-            None => None,
-        };
-        let prep_vcolor = Some(
-            gpu.create_texture(
-                &TextureDescriptor::new(
-                    TextureFormat::Rgba32float,
-                    Extent3d::new(
-                        vis_w,
-                        Some(vis_h),
-                        Some(crate::render_passes::material_prep::MAX_PREP_COLOR_SETS),
-                    ),
-                    TextureUsage::new()
-                        .with_storage_binding()
-                        .with_texture_binding(),
-                )
-                .with_label("PrepVColor")
-                .into(),
-            )
-            .map_err(AwsmRenderTextureError::CreateTexture)?,
-        );
-        let prep_vcolor_view = match prep_vcolor.as_ref() {
-            Some(tex) => Some(
-                tex.create_view_with_descriptor(
-                    &TextureViewDescriptor::new(Some("PrepVColor"))
-                        .with_dimension(TextureViewDimension::N2dArray)
-                        .with_array_layer_count(
-                            crate::render_passes::material_prep::MAX_PREP_COLOR_SETS,
-                        )
-                        .into(),
-                )
-                .map_err(|e| {
-                    AwsmRenderTextureError::CreateTextureView(format!("prep_vcolor: {e:?}"))
-                })?,
-            ),
-            None => None,
-        };
+        let ([prep_uv, prep_vcolor], [prep_uv_view, prep_vcolor_view]) =
+            create_prep_textures(gpu, (vis_w, vis_h), prep_sets)?;
         // Stage 3a: per-pixel shadow-visibility buffer — Rgba8unorm array, 4
         // shadow slots packed per texel (channel = slot % 4, layer = slot / 4).
         // Inert until Stage 3b binds it + cs_prep writes it.
@@ -1773,6 +1735,7 @@ impl RenderTexturesInner {
             prep_uv_view,
             prep_vcolor,
             prep_vcolor_view,
+            prep_sets,
             prep_shadow_visibility,
             prep_shadow_visibility_view,
             prep_shadow_visibility_blur_tmp,
@@ -1826,6 +1789,24 @@ impl RenderTexturesInner {
         })
     }
 
+    /// Makes the prep textures large enough for `sets` and returns the old ones,
+    /// which a submitted frame may still use.
+    fn replace_prep_textures(
+        &mut self,
+        gpu: &AwsmRendererWebGpu,
+        sets: PrepSets,
+    ) -> Result<[web_sys::GpuTexture; 2]> {
+        let ([uv, vcolor], [uv_view, vcolor_view]) =
+            create_prep_textures(gpu, self.render_size, sets)?;
+        self.prep_uv_view = uv_view;
+        self.prep_vcolor_view = vcolor_view;
+        self.prep_sets = sets;
+        Ok([
+            std::mem::replace(&mut self.prep_uv, uv),
+            std::mem::replace(&mut self.prep_vcolor, vcolor),
+        ])
+    }
+
     /// Destroys all GPU textures.
     pub fn destroy(self) {
         self.visibility_data.destroy();
@@ -1848,12 +1829,8 @@ impl RenderTexturesInner {
         if let Some(tex) = self.decal_color {
             tex.destroy();
         }
-        if let Some(tex) = self.prep_uv {
-            tex.destroy();
-        }
-        if let Some(tex) = self.prep_vcolor {
-            tex.destroy();
-        }
+        self.prep_uv.destroy();
+        self.prep_vcolor.destroy();
         if let Some(tex) = self.prep_shadow_visibility {
             tex.destroy();
         }
@@ -1884,6 +1861,45 @@ impl RenderTexturesInner {
         self.ssr_history[1].destroy();
         self.reflection_descriptor.destroy();
     }
+}
+
+/// `prep_uv` and `prep_vcolor` with their views, for that many sets.
+fn create_prep_textures(
+    gpu: &AwsmRendererWebGpu,
+    size: (u32, u32),
+    sets: PrepSets,
+) -> Result<([web_sys::GpuTexture; 2], [web_sys::GpuTextureView; 2])> {
+    let create = |label, format, (render_w, render_h, layers)| {
+        let texture = gpu
+            .create_texture(
+                &TextureDescriptor::new(
+                    format,
+                    Extent3d::new(render_w, Some(render_h), Some(layers)),
+                    TextureUsage::new()
+                        .with_storage_binding()
+                        .with_texture_binding(),
+                )
+                .with_label(label)
+                .into(),
+            )
+            .map_err(AwsmRenderTextureError::CreateTexture)?;
+        let view = texture
+            .create_view_with_descriptor(
+                &TextureViewDescriptor::new(Some(label))
+                    .with_dimension(TextureViewDimension::N2dArray)
+                    .with_array_layer_count(layers)
+                    .into(),
+            )
+            .map_err(|e| AwsmRenderTextureError::CreateTextureView(format!("{label}: {e:?}")))?;
+        Ok::<_, AwsmRenderTextureError>((texture, view))
+    };
+    let (uv, uv_view) = create("PrepUv", TextureFormat::Rg32float, sets.uv_extent(size))?;
+    let (vcolor, vcolor_view) = create(
+        "PrepVColor",
+        TextureFormat::Rgba32float,
+        sets.color_extent(size),
+    )?;
+    Ok(([uv, vcolor], [uv_view, vcolor_view]))
 }
 
 /// Returns the natural mip-chain length for a 2D texture of the given size.

@@ -64,11 +64,6 @@ pub struct ShaderTemplateMaterialPrepBindGroups {
 #[template(path = "material_prep_wgsl/compute.wgsl", whitespace = "minimize")]
 pub struct ShaderTemplateMaterialPrepCompute {
     pub multisampled_geometry: bool,
-    /// UV / color set layer caps — kept in lockstep with the array-texture
-    /// allocation (`render_textures.rs`) so the write loop never exceeds the
-    /// texture's layer count.
-    pub max_prep_uv_sets: u32,
-    pub max_prep_color_sets: u32,
     /// Stage 3b: emit the shadow-loop body in `cs_prep`. See the BindGroups
     /// `shadows` field — always `true` for the prep variant.
     pub shadows: bool,
@@ -118,8 +113,6 @@ impl TryFrom<&ShaderCacheKeyMaterialPrep> for ShaderTemplateMaterialPrep {
             },
             compute: ShaderTemplateMaterialPrepCompute {
                 multisampled_geometry,
-                max_prep_uv_sets: crate::render_passes::material_prep::MAX_PREP_UV_SETS,
-                max_prep_color_sets: crate::render_passes::material_prep::MAX_PREP_COLOR_SETS,
                 shadows: true,
                 max_shadow_casters: key.max_shadow_casters,
                 shadow_visibility_layers: key.max_shadow_casters.div_ceil(4).max(1),

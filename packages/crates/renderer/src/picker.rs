@@ -141,6 +141,7 @@ impl AwsmRenderer {
             self.post_processing.ssr.resolution_scale < 1.0,
             self.post_processing.ssr.temporal,
             self.post_processing.ssr.bvh_reflections,
+            self.meshes.meta.prep_sets(),
         )?;
         let ctx = crate::bind_groups::BindGroupRecreateContext {
             gpu: &self.gpu,

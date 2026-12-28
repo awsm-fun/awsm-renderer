@@ -4222,7 +4222,7 @@ async fn gpu_memory() -> Result<String> {
         let outcome = async {
             let r = &mut renderer;
             let pool = live(POOL)?;
-            if pool != (1, 64.0) {
+            if pool != (1, 60.0) {
                 return Err(anyhow!("preallocated: the geometry pool starts as {pool:?}"));
             }
             js("globalThis.__gpuMemory.first=[...globalThis.__gpuMemory.live.keys()].find((k)=>globalThis.__gpuMemory.live.get(k).label==='MeshGeometryPool');")?;
@@ -4245,7 +4245,7 @@ async fn gpu_memory() -> Result<String> {
                 return Err(anyhow!("preallocated: the geometry pool was replaced"));
             }
             let pool = live(POOL)?;
-            if pool != (1, 64.0) {
+            if pool != (1, 60.0) {
                 return Err(anyhow!("preallocated: {pool:?} of geometry pool after the load"));
             }
             let (_, cubes) = live("Shadow Cube Pool")?;

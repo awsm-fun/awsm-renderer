@@ -66,7 +66,8 @@ fn texture_uv(attribute_data_offset: u32, triangle_indices: vec3<u32>, barycentr
     // Accessor branches on the per-thread PrepReadContext mode. INTERIOR pixels
     // (PRIMARY) read the prep-materialized UV array — free, since prep computed it
     // once for every interior pixel (parity-exact: same barycentric + fp32 interp +
-    // visibility sample 0). Clamp the set index to the cap; sets beyond it are rare.
+    // visibility sample 0). Clamp the set index to the layers there are: one for each
+    // set any mesh has, up to `MAX_PREP_UV_SETS`.
     //
     // EDGE samples fall through to the geometry-pool recompute below — and that is a
     // DELIBERATE decision, not a missing optimization. The edge arm already holds
@@ -77,7 +78,7 @@ fn texture_uv(attribute_data_offset: u32, triangle_indices: vec3<u32>, barycentr
     // prepped). Shadows DO get an edge buffer because that evicts ~50 KB. See the
     // PREP-VS-RECOMPUTE RULE in material_prep/buffers.rs + docs/SHADER_GUIDELINES.md.
     if (g_prep_ctx.mode == PREP_MODE_PRIMARY) {
-        return textureLoad(prep_uv, g_prep_ctx.coords, i32(min(tex_info.uv_set_index, {{ max_prep_uv_sets }}u - 1u)), 0).xy;
+        return textureLoad(prep_uv, g_prep_ctx.coords, i32(min(tex_info.uv_set_index, textureNumLayers(prep_uv) - 1u)), 0).xy;
     }
 {% endif %}{% if !prep_drops_recompute %}
     let uv0 = _texture_uv_per_vertex(attribute_data_offset, tex_info.uv_set_index, triangle_indices.x, vertex_attribute_stride, uv_sets_index);

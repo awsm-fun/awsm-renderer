@@ -196,7 +196,7 @@ If it's supported here, corresponding core functionality is also supported
     - Offset-driven
     - Allows insertions and deletions at runtime
     - Separate CPU vs. GPU updates
-    - Fixed and flexible (buddy) modes
+    - Fixed and flexible (best fit) modes
     - [ ] Evaluate if mapped buffers helps here
 - [x] Transforms
     - One dynamic uniform bind group

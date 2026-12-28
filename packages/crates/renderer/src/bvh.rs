@@ -61,8 +61,8 @@ pub struct BvhStore {
     nodes: DynamicStorageBuffer<MeshResourceKey>,
     tris: DynamicStorageBuffer<MeshResourceKey>,
     /// Exact stored triangle count per key. The budget accounting MUST use
-    /// this, not `tris.size(key)` — the buddy allocator rounds allocations
-    /// up to a power of two, so subtracting the allocated size on remove
+    /// this, not `tris.size(key)` — the allocator rounds allocations
+    /// up, so subtracting the allocated size on remove
     /// drifts `total_tris` toward zero over import/delete churn and quietly
     /// disarms the `MAX_TOTAL_TRIS` guard.
     tri_counts: slotmap::SecondaryMap<MeshResourceKey, usize>,
@@ -87,8 +87,8 @@ impl BvhStore {
     pub const MAX_TOTAL_TRIS: usize = 1_000_000;
 
     pub fn new(gpu: &AwsmRendererWebGpu) -> Result<Self> {
-        let nodes = DynamicStorageBuffer::new(64 * 1024, Some("BvhNodes".into()));
-        let tris = DynamicStorageBuffer::new(64 * 1024, Some("BvhTris".into()));
+        let nodes = DynamicStorageBuffer::new_tight(64 * 1024, Some("BvhNodes".into()));
+        let tris = DynamicStorageBuffer::new_tight(64 * 1024, Some("BvhTris".into()));
         let nodes_gpu = create_storage_buffer(gpu, "BvhNodes", nodes.capacity())?;
         let tris_gpu = create_storage_buffer(gpu, "BvhTris", tris.capacity())?;
         Ok(Self {
@@ -130,7 +130,7 @@ impl BvhStore {
             return;
         }
         let (node_bytes, tri_bytes) = build_blas(positions, indices);
-        // Buddy offsets are 256-aligned: divisible by 32 (nodes) and by 16
+        // Offsets are 256-aligned: divisible by 32 (nodes) and by 16
         // (vec4s) — the WGSL indexes nodes by element and tris by vec4.
         let node_ok = self.nodes.update(key, &node_bytes).is_ok();
         let tri_ok = self.tris.update(key, &tri_bytes).is_ok();

@@ -3,6 +3,8 @@
 use slotmap::{Key, SecondaryMap};
 use thiserror::Error;
 
+use super::free_ranges::FreeRanges;
+
 /// Errors from [`DynamicStorageBuffer`] allocation.
 #[derive(Error, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DynamicStorageBufferError {
@@ -12,39 +14,37 @@ pub enum DynamicStorageBufferError {
     SubrangeOutOfBounds,
 }
 
-/// Dynamic buffer for variable-size allocations using buddy memory allocation.
-///
-/// This buffer supports allocations of arbitrary sizes, automatically rounded to
-/// power-of-two for efficient buddy allocation. Ideal for heterogeneous data.
-///
-///-------------------------------- PERFORMANCE SUMMARY ------------------------//
-///
-/// • insert/update/remove:   O(log N) (amortized, ignoring rare growth)
-/// • GPU write (per frame):  uploads dirty ranges (full upload when dense)
-/// • Resize strategy:        doubles capacity when needed; rebuilds tree
-///                           (infrequent pauses)
-/// • External fragmentation: none (buddy blocks always coalesce)
-/// • Internal fragmentation: ≤ 50% per allocation (due to power-of-two rounding)
-/// • Memory overhead:        raw_data.len() rounded up + buddy tree (~2× leaves)
-///
-/// • Ideal usage:
-///    Mixed-size uniform/storage buffer items where predictable performance
-///    matters more than perfect memory efficiency, like:
-///      - Heterogeneous UBO/SBO payloads (i.e. not all items are the same size)
-///      - Variable-sized dynamic allocations (i.e. varying number of items per draw call)
-///
-/// For example, vertex data that changes per-mesh
-///
-///----------------------------------------------------------------------------//
-///
-/// Minimum alloc unit – choose 256 B so every buddy is WebGPU‑aligned.
-/// Must be power‑of‑two.
+/// Every block starts at a multiple of this and is a multiple of it long. 256 is
+/// what WebGPU asks of a dynamic offset. Readers rely on it, too: shaders index
+/// blocks in units of up to 64 bytes. Must be a power of two.
 const MIN_BLOCK: usize = 256;
 
-/// This uses "buddy memory allocation" to allow allocations of an arbitrary size
-/// that are power‑of‑two aligned. It is a bit more complex and wasteful than the
-/// `DynamicFixedBuffer`, but it allows for more flexible allocation sizes
-/// with still-excellent performance tradeoffs due to the buddy tree structure.
+/// How much more than it needs a buffer takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sizing {
+    /// Blocks are a power of two long and the capacity doubles: for entries that
+    /// grow, which then mostly stay where they are, and for small buffers.
+    Roomy,
+    /// Blocks are as long as their data (rounded up to [`MIN_BLOCK`]) and the
+    /// capacity grows by an eighth to a quarter ([`tight_growth`]): for large
+    /// entries that are written once, like the shape of a mesh.
+    Tight,
+}
+
+/// A buffer for entries of different sizes, with a copy in CPU memory that is
+/// uploaded where it changed.
+///
+/// - An entry stays where it is until it is removed or outgrows its block, so
+///   offsets can be kept. Nothing is moved to close holes.
+/// - insert / remove: O(log n) in the number of holes, apart from growth.
+/// - A new entry goes into the smallest hole it fits in, and holes next to each
+///   other are one, so entries that come and go reuse the same memory.
+/// - A buffer never shrinks, apart from [`Self::clear`].
+/// - What growth costs: the caller makes a new GPU buffer and uploads
+///   everything once, however many entries were added in between.
+///
+/// [`Self::new`] is for entries that may grow, [`Self::new_tight`] for large ones
+/// that don't.
 #[derive(Debug)]
 pub struct DynamicStorageBuffer<K: Key, const ZERO: u8 = 0> {
     raw_data: Vec<u8>,
@@ -54,9 +54,8 @@ pub struct DynamicStorageBuffer<K: Key, const ZERO: u8 = 0> {
     /// [`Self::recycle_dirty_ranges`] so dirty frames reuse its capacity
     /// instead of allocating a fresh `Vec` ([[avoid-per-frame-allocations]]).
     dirty_ranges_spare: Vec<(usize, usize)>,
-    /// Complete binary tree stored as an array where each node
-    /// is the size of the *largest* free block in that subtree.
-    buddy_tree: Vec<usize>,
+    free: FreeRanges,
+    sizing: Sizing,
     slot_indices: SecondaryMap<K, (usize /*offset*/, usize /*size*/)>,
 
     // --- GPU side & misc ---
@@ -65,7 +64,7 @@ pub struct DynamicStorageBuffer<K: Key, const ZERO: u8 = 0> {
     /// The original `initial_bytes` argument passed to [`Self::new`],
     /// kept so that [`Self::clear`] can reset to the same starting size.
     initial_bytes_arg: usize,
-    /// The largest power-of-two capacity this buffer may grow to.
+    /// The largest capacity this buffer may grow to.
     max_capacity: usize,
     /// TAA (G10): byte ranges allocated since the last
     /// [`Self::take_new_allocations`] — new keys, reused slots and
@@ -75,41 +74,42 @@ pub struct DynamicStorageBuffer<K: Key, const ZERO: u8 = 0> {
 }
 
 impl<K: Key, const ZERO: u8> DynamicStorageBuffer<K, ZERO> {
-    /// Creates a new dynamic storage buffer.
+    /// Creates a buffer whose blocks and capacity are powers of two. For entries that may
+    /// grow, and for small ones.
     pub fn new(initial_bytes: usize, label: Option<String>) -> Self {
-        let initial_bytes_arg = initial_bytes;
-        // round up to next power‑of‑two multiple of MIN_BLOCK
-        let capacity = round_pow2(initial_bytes.max(MIN_BLOCK));
+        Self::with_sizing(initial_bytes, label, Sizing::Roomy)
+    }
 
-        // buddy tree size: 2 * cap / MIN_BLOCK  – 1  (perfect binary tree)
-        let leaves = capacity / MIN_BLOCK;
-        let mut buddy_tree = vec![0; 2 * leaves - 1];
+    /// Creates a buffer that takes hardly more memory than its entries need. For
+    /// entries that keep their size: one that grows moves every time.
+    pub fn new_tight(initial_bytes: usize, label: Option<String>) -> Self {
+        Self::with_sizing(initial_bytes, label, Sizing::Tight)
+    }
 
-        init_full(&mut buddy_tree, 0, capacity);
-
-        // CPU
-        let raw_data = vec![ZERO; capacity];
-
+    fn with_sizing(initial_bytes: usize, label: Option<String>, sizing: Sizing) -> Self {
+        let capacity = sizing
+            .block(initial_bytes)
+            .expect("an initial size that fits in memory");
         Self {
-            raw_data,
+            raw_data: vec![ZERO; capacity],
             dirty_ranges: Vec::new(),
             dirty_ranges_spare: Vec::new(),
-            buddy_tree,
+            free: FreeRanges::new(capacity),
+            sizing,
             slot_indices: SecondaryMap::new(),
             gpu_buffer_needs_resize: capacity != initial_bytes,
             label,
-            initial_bytes_arg,
-            max_capacity: Self::MAX_BUDDY_CAPACITY,
+            initial_bytes_arg: initial_bytes,
+            max_capacity: sizing.largest(usize::MAX),
             new_allocations: None,
         }
     }
 
-    /// Limits growth to `bytes` (rounded down to a power of two): inserting
+    /// Limits growth to `bytes` (rounded down to a capacity it can have): inserting
     /// what would need more fails with
     /// [`DynamicStorageBufferError::CapacityOverflow`].
     pub fn with_max_capacity(mut self, bytes: usize) -> Self {
-        let bytes = bytes.clamp(MIN_BLOCK, Self::MAX_BUDDY_CAPACITY);
-        self.max_capacity = 1usize << bytes.ilog2();
+        self.max_capacity = self.sizing.largest(bytes);
         self
     }
 
@@ -133,7 +133,7 @@ impl<K: Key, const ZERO: u8> DynamicStorageBuffer<K, ZERO> {
     /// After this call the buffer is in the same state as a freshly
     /// constructed one (with the same `initial_bytes` and `label`).
     pub fn clear(&mut self) {
-        let mut fresh = Self::new(self.initial_bytes_arg, self.label.clone());
+        let mut fresh = Self::with_sizing(self.initial_bytes_arg, self.label.clone(), self.sizing);
         fresh.max_capacity = self.max_capacity;
         fresh.new_allocations = self.new_allocations.take().map(|_| Vec::new());
         *self = fresh;
@@ -217,19 +217,18 @@ impl<K: Key, const ZERO: u8> DynamicStorageBuffer<K, ZERO> {
 
     // Use update() instead; this always inserts a new allocation.
     fn insert(&mut self, key: K, bytes: &[u8]) -> Result<usize, DynamicStorageBufferError> {
-        let req = bytes
-            .len()
-            .max(MIN_BLOCK)
-            .checked_next_power_of_two()
+        let req = self
+            .sizing
+            .block(bytes.len())
             .ok_or(DynamicStorageBufferError::CapacityOverflow)?;
-        let off = match self.alloc(req) {
+        let off = match self.free.alloc(req) {
             Some(off) => off,
             None => {
-                // grow buffer & tree, then retry
+                // grow, then retry
                 self.grow(req)?;
-                self.alloc(req).ok_or_else(|| {
+                self.free.alloc(req).ok_or_else(|| {
                     tracing::error!(
-                        "buddy alloc failed after grow: \
+                        "alloc failed after grow: \
                          requested={req} capacity={} used={} label={:?}",
                         self.raw_data.len(),
                         self.used_size(),
@@ -270,7 +269,7 @@ impl<K: Key, const ZERO: u8> DynamicStorageBuffer<K, ZERO> {
         if let Some((off, size)) = self.slot_indices.remove(key) {
             self.raw_data[off..off + size].fill(ZERO);
             self.mark_dirty_range(off, size);
-            self.free(off, size);
+            self.free.free(off, size);
         }
     }
 
@@ -356,144 +355,27 @@ impl<K: Key, const ZERO: u8> DynamicStorageBuffer<K, ZERO> {
         }
     }
 
-    /* ------------------------------------------------------------------ */
-    /*                  Buddy tree helpers                                */
-    /* ------------------------------------------------------------------ */
-
-    /// Allocate a block of exactly `req` bytes (power‑of‑two, ≥ MIN_BLOCK).
-    fn alloc(&mut self, req: usize) -> Option<usize> {
-        if req > self.buddy_tree[0] {
-            return None;
-        }
-
-        let mut idx = 0usize; // start at root
-        let mut size = self.raw_data.len(); // current block size
-
-        while size > req {
-            let half = size / 2;
-            let left = idx * 2 + 1;
-            // choose the child that can still satisfy the request
-            idx = if self.buddy_tree[left] >= req {
-                left
-            } else {
-                left + 1
-            };
-            size = half;
-        }
-
-        // `idx` now points to the block we want
-        self.buddy_tree[idx] = 0;
-        fix_parents(&mut self.buddy_tree, idx);
-
-        Some(index_to_offset(idx, self.raw_data.len() / MIN_BLOCK))
-    }
-
-    /// Marks a previously‑allocated block `[offset , offset+size)` as free.
-    ///
-    /// `offset` **must** be the same value returned by `alloc`, and
-    /// `size` **must** be a power‑of‑two ≥ MIN_BLOCK (already true because it
-    /// comes from `self.slot_indices`).
-    fn free(&mut self, offset: usize, size: usize) {
-        let leaves = self.raw_data.len() / MIN_BLOCK;
-
-        // ── 1. find the tree‑node that owns this exact block ────────────────
-        let mut idx = offset_to_index(offset, leaves); // start at leaf
-        let mut blk = MIN_BLOCK; // leaf block size
-
-        while blk < size {
-            // climb until we reach the right level
-            idx = (idx - 1) >> 1;
-            blk <<= 1;
-        }
-        self.buddy_tree[idx] = blk; // mark that node free
-
-        // ── 2. bubble upward, merging buddies when BOTH are equally free ────
-        while idx != 0 {
-            let parent = (idx - 1) >> 1;
-            let left = parent * 2 + 1;
-            let right = left + 1;
-
-            let merged = self.buddy_tree[left] == blk && self.buddy_tree[right] == blk;
-
-            let new_val = if merged {
-                blk << 1 // buddies coalesce → parent block size
-            } else {
-                self.buddy_tree[left].max(self.buddy_tree[right])
-            };
-
-            if self.buddy_tree[parent] == new_val {
-                break; // nothing changed ⇒ done
-            }
-            self.buddy_tree[parent] = new_val;
-
-            if merged {
-                idx = parent; // continue trying to merge upward
-                blk <<= 1;
-            } else {
-                break; // no merge ⇒ parents are already correct
-            }
-        }
-    }
-
-    /// The largest power-of-two capacity that fits in a `Vec<u8>`.
-    /// On 32-bit (wasm32): 2^30 = 1 GiB.  On 64-bit: 2^62 (~4 EiB).
-    const MAX_BUDDY_CAPACITY: usize = 1usize << (usize::BITS - 2);
-
-    fn grow(&mut self, min_extra: usize) -> Result<(), DynamicStorageBufferError> {
+    /// Makes room for a block of `req` bytes that fits in no hole.
+    fn grow(&mut self, req: usize) -> Result<(), DynamicStorageBufferError> {
         let old_cap = self.raw_data.len();
-
-        if old_cap >= self.max_capacity {
+        let new_cap = self
+            .sizing
+            .grown(old_cap, self.free.before(old_cap), req, self.max_capacity)
+            // `resize` alone would reserve twice the size, and abort if there isn't enough.
+            .filter(|new_cap| self.raw_data.try_reserve_exact(new_cap - old_cap).is_ok());
+        let Some(new_cap) = new_cap else {
             tracing::error!(
-                "DynamicStorageBuffer at its ceiling: \
-                 capacity={old_cap} used={} max={} label={:?}",
+                "DynamicStorageBuffer cannot grow enough: \
+                 requested={req} capacity={old_cap} used={} max={} label={:?}",
                 self.used_size(),
                 self.max_capacity,
                 self.label,
             );
             return Err(DynamicStorageBufferError::CapacityOverflow);
-        }
-
-        let needed = old_cap
-            .checked_add(min_extra)
-            .ok_or(DynamicStorageBufferError::CapacityOverflow)?;
-
-        // Double until we meet the requirement, but cap at the ceiling.
-        let mut new_cap = old_cap
-            .checked_mul(2)
-            .map(|c| c.min(self.max_capacity))
-            .ok_or(DynamicStorageBufferError::CapacityOverflow)?;
-
-        while new_cap < needed {
-            if new_cap >= self.max_capacity {
-                tracing::error!(
-                    "DynamicStorageBuffer cannot grow enough: \
-                     needed={needed} max={} used={} label={:?}",
-                    self.max_capacity,
-                    self.used_size(),
-                    self.label,
-                );
-                return Err(DynamicStorageBufferError::CapacityOverflow);
-            }
-            new_cap = new_cap
-                .checked_mul(2)
-                .map(|c| c.min(self.max_capacity))
-                .ok_or(DynamicStorageBufferError::CapacityOverflow)?;
-        }
-
+        };
         self.raw_data.resize(new_cap, ZERO);
+        self.free.free(old_cap, new_cap - old_cap);
         self.gpu_buffer_needs_resize = true;
-
-        // rebuild a new perfect tree
-        let leaves = new_cap / MIN_BLOCK;
-        self.buddy_tree.clear();
-        self.buddy_tree.resize(2 * leaves - 1, 0);
-        init_full(&mut self.buddy_tree, 0, new_cap);
-
-        // re‑insert existing allocations so they become *used* leaves
-        for (offset, size) in self.slot_indices.values().cloned() {
-            mark_used(&mut self.buddy_tree, self.raw_data.len(), offset, size);
-        }
-
         Ok(())
     }
 
@@ -534,65 +416,54 @@ impl<K: Key, const ZERO: u8> DynamicStorageBuffer<K, ZERO> {
     }
 }
 
-/// Recursively initialise the subtree rooted at `node` so that every
-/// entry stores the size of the largest free block in that subtree.
-/// `size` is the total byte size represented by that node.
-fn init_full(tree: &mut [usize], node: usize, size: usize) {
-    tree[node] = size;
-    if size > MIN_BLOCK {
-        let half = size / 2;
-        let left = node * 2 + 1;
-        let right = left + 1;
-        init_full(tree, left, half);
-        init_full(tree, right, half);
-    }
-}
-
-#[inline]
-fn fix_parents(buddy_tree: &mut [usize], mut idx: usize) {
-    while idx != 0 {
-        let parent = (idx - 1) >> 1;
-        let left = parent * 2 + 1;
-        let right = left + 1;
-        let new_val = buddy_tree[left].max(buddy_tree[right]);
-        if buddy_tree[parent] == new_val {
-            break;
+impl Sizing {
+    /// How long a block for `bytes` is, or a capacity that has them.
+    fn block(self, bytes: usize) -> Option<usize> {
+        let bytes = bytes.max(MIN_BLOCK);
+        match self {
+            Self::Roomy => bytes.checked_next_power_of_two(),
+            Self::Tight => bytes.checked_next_multiple_of(MIN_BLOCK),
         }
-        buddy_tree[parent] = new_val;
-        idx = parent;
+    }
+
+    /// The largest capacity within `bytes`, and within what a `Vec` can have.
+    fn largest(self, bytes: usize) -> usize {
+        let bytes = bytes.clamp(MIN_BLOCK, isize::MAX as usize);
+        match self {
+            Self::Roomy => 1 << bytes.ilog2(),
+            Self::Tight => bytes - bytes % MIN_BLOCK,
+        }
+    }
+
+    /// The capacity after growing for a block of `req` bytes, or `None` if `max` is
+    /// too small. The last `tail` bytes of the old capacity are free.
+    fn grown(self, old: usize, tail: usize, req: usize, max: usize) -> Option<usize> {
+        match self {
+            Self::Roomy => {
+                let needed = old.checked_add(req)?;
+                let mut capacity = old;
+                while capacity < needed {
+                    capacity = capacity.checked_mul(2).filter(|&c| c <= max)?;
+                }
+                Some(capacity)
+            }
+            Self::Tight => {
+                let needed = (old - tail).checked_add(req).filter(|&c| c <= max)?;
+                let roomier = old.saturating_add(tight_growth(old));
+                Some(needed.max(roomier.min(max)))
+            }
+        }
     }
 }
 
-fn mark_used(buddy_tree: &mut [usize], raw_data_len: usize, offset: usize, size: usize) {
-    let leaves = raw_data_len / MIN_BLOCK;
-    let mut idx = offset_to_index(offset, leaves);
-    let mut sz = MIN_BLOCK;
-    while sz < size {
-        idx = (idx - 1) >> 1;
-        sz <<= 1;
-    }
-    buddy_tree[idx] = 0;
-    fix_parents(buddy_tree, idx);
-}
-
-/* ---- index/offset helpers & math utils ---------------------------- */
-
-#[inline]
-fn round_pow2(n: usize) -> usize {
-    n.next_power_of_two().max(MIN_BLOCK)
-}
-#[inline]
-fn index_to_offset(mut idx: usize, leaves: usize) -> usize {
-    // walk to the left‑most leaf of this subtree
-    while idx < leaves - 1 {
-        idx = idx * 2 + 1;
-    }
-    let leaf_idx = idx + 1 - leaves;
-    leaf_idx * MIN_BLOCK
-}
-#[inline]
-fn offset_to_index(off: usize, leaves: usize) -> usize {
-    leaves - 1 + off / MIN_BLOCK
+/// The least a tight buffer of `capacity` bytes grows by: a quarter while that is
+/// little, later an eighth. In proportion, so that adding entries one by one
+/// copies each byte a limited number of times, whatever the size.
+fn tight_growth(capacity: usize) -> usize {
+    const LITTLE: usize = 16 << 20;
+    let grown = (capacity / 4).min(LITTLE).max(capacity / 8);
+    // At least 64 KB: a small buffer isn't worth growing often.
+    grown.max(64 << 10) & !(MIN_BLOCK - 1)
 }
 
 #[cfg(test)]
@@ -630,8 +501,8 @@ mod test {
         // No keys should be assigned
         assert_eq!(buffer.slot_indices.len(), 0);
 
-        // Root should have full capacity available
-        assert_eq!(buffer.buddy_tree[0], 1024);
+        // All of it is free
+        assert_eq!(buffer.free.iter().collect::<Vec<_>>(), [(0, 1024)]);
     }
 
     #[test]
@@ -764,11 +635,11 @@ mod test {
     }
 
     #[test]
-    fn test_buddy_allocation_reuse() {
+    fn test_allocation_reuse() {
         let mut buffer = create_test_buffer();
         let (_key_map, key1, key2, key3) = create_keys();
 
-        // Allocate and free to test buddy system
+        // Allocate and free to test reuse
         let data = vec![1u8; 100];
 
         buffer.update(key1, &data).unwrap();
@@ -865,7 +736,7 @@ mod test {
     }
 
     #[test]
-    fn test_buddy_coalescing() {
+    fn test_coalescing() {
         let mut buffer = create_test_buffer();
         let (mut key_map, _, _, _) = create_keys();
 
@@ -1070,7 +941,7 @@ mod test {
     }
 
     #[test]
-    fn test_buddy_tree_operations() {
+    fn test_remove_and_reinsert() {
         let mut buffer: DynamicStorageBuffer<TestKey> =
             DynamicStorageBuffer::new(1024, Some("tree_test".to_string()));
 
@@ -1119,7 +990,7 @@ mod test {
         let mut key_map = SlotMap::new();
         let mut keys = Vec::new();
 
-        // Allocate in specific pattern to test buddy algorithm
+        // Allocate in specific pattern to test the allocator
         // First, fill with small allocations
         for _ in 0..4 {
             let key = key_map.insert(());
@@ -1260,35 +1131,19 @@ mod test {
     }
 
     #[test]
-    fn test_helper_functions() {
-        // Test round_pow2
-        assert_eq!(round_pow2(0), MIN_BLOCK);
-        assert_eq!(round_pow2(1), MIN_BLOCK);
-        assert_eq!(round_pow2(MIN_BLOCK), MIN_BLOCK);
-        assert_eq!(round_pow2(MIN_BLOCK + 1), MIN_BLOCK * 2);
-        assert_eq!(round_pow2(1000), 1024);
-        assert_eq!(round_pow2(1024), 1024);
-        assert_eq!(round_pow2(1025), 2048);
-
-        // Test index/offset conversions
-        let leaves = 4; // 1024 bytes / 256 MIN_BLOCK = 4 leaves
-
-        // Leaf indices are 3, 4, 5, 6 in a tree with 4 leaves
-        assert_eq!(offset_to_index(0, leaves), 3);
-        assert_eq!(offset_to_index(MIN_BLOCK, leaves), 4);
-        assert_eq!(offset_to_index(MIN_BLOCK * 2, leaves), 5);
-        assert_eq!(offset_to_index(MIN_BLOCK * 3, leaves), 6);
-
-        // Test reverse conversion
-        assert_eq!(index_to_offset(3, leaves), 0);
-        assert_eq!(index_to_offset(4, leaves), MIN_BLOCK);
-        assert_eq!(index_to_offset(5, leaves), MIN_BLOCK * 2);
-        assert_eq!(index_to_offset(6, leaves), MIN_BLOCK * 3);
-
-        // Test internal nodes (should walk to leftmost leaf)
-        assert_eq!(index_to_offset(0, leaves), 0); // Root -> leftmost leaf
-        assert_eq!(index_to_offset(1, leaves), 0); // Left child -> leftmost leaf
-        assert_eq!(index_to_offset(2, leaves), MIN_BLOCK * 2); // Right child -> its leftmost
+    fn blocks_and_capacities_have_the_sizes_of_their_kind() {
+        let blocks = [0, 1, 256, 257, 1000, 1025];
+        let (roomy, tight) = (Sizing::Roomy, Sizing::Tight);
+        let sizes = |sizing: Sizing| blocks.map(|bytes| sizing.block(bytes).unwrap());
+        assert_eq!(sizes(roomy), [256, 256, 256, 512, 1024, 2048]);
+        assert_eq!(sizes(tight), [256, 256, 256, 512, 1024, 1280]);
+        for sizing in [roomy, tight] {
+            assert_eq!(sizing.block(usize::MAX), None);
+            assert!(sizing.largest(usize::MAX) <= isize::MAX as usize);
+            assert_eq!(sizing.largest(0), 256);
+        }
+        assert_eq!(roomy.largest(5000), 4096);
+        assert_eq!(tight.largest(5000), 4864);
     }
 
     #[test]
@@ -1581,5 +1436,244 @@ mod test {
         );
         // In-bounds is fine right up to the allocation end.
         buffer.update_subrange(key, 192, &[7u8; 64]).unwrap();
+    }
+
+    const MB: usize = 1 << 20;
+
+    /// The sizes of 600 shapes, a few large and many small, like in a real scene.
+    fn shapes(random: &mut Random) -> Vec<usize> {
+        (0..600)
+            .map(|_| 4 * (64 << random.below(12)) + 4 * random.below(20_000))
+            .collect()
+    }
+
+    /// The reason for `new_tight`: a block had up to twice the size of its data, and
+    /// the buffer up to twice that of its blocks.
+    #[test]
+    fn a_tight_buffer_is_hardly_larger_than_its_data() {
+        for seed in 1..20 {
+            let mut random = Random(seed);
+            let mut keys = SlotMap::<TestKey, ()>::new();
+            let mut buffer = DynamicStorageBuffer::<TestKey>::new_tight(MB, None);
+            let mut needed = 0;
+            for size in shapes(&mut random) {
+                buffer.update(keys.insert(()), &vec![1; size]).unwrap();
+                needed += size;
+            }
+            assert!(needed > 20 * MB);
+            assert!(buffer.used_size() <= needed + 600 * 256);
+            assert!(buffer.capacity() * 100 <= needed * 126);
+        }
+        // Large ones have less to spare, in proportion.
+        let mut keys = SlotMap::<TestKey, ()>::new();
+        let mut buffer = DynamicStorageBuffer::<TestKey>::new_tight(MB, None);
+        for _ in 0..137 {
+            buffer.update(keys.insert(()), &vec![1; MB]).unwrap();
+        }
+        assert!(buffer.capacity() <= 154 * MB, "{}", buffer.capacity());
+    }
+
+    /// Growing copies everything, so it must not happen for every entry.
+    #[test]
+    fn a_tight_buffer_grows_seldom() {
+        let mut keys = SlotMap::<TestKey, ()>::new();
+        let mut buffer = DynamicStorageBuffer::<TestKey>::new_tight(256, None);
+        let (mut times, mut copied) = (0, 0);
+        for _ in 0..4000 {
+            let before = buffer.capacity();
+            buffer.update(keys.insert(()), &[1; 16 << 10]).unwrap();
+            if buffer.capacity() != before {
+                times += 1;
+                copied += buffer.capacity();
+            }
+        }
+        assert!(times < 40, "{times}");
+        assert!(copied < 8 * buffer.capacity(), "{copied}");
+    }
+
+    /// What is free at the end counts when the buffer grows.
+    #[test]
+    fn growth_uses_the_free_end() {
+        let mut keys = SlotMap::<TestKey, ()>::new();
+        let mut buffer =
+            DynamicStorageBuffer::<TestKey>::new_tight(4096, None).with_max_capacity(8192 + 255);
+        buffer.update(keys.insert(()), &[1; 1024]).unwrap();
+        // 3 KB are free, 7 KB are needed, and 8 KB is all there may be.
+        let offset = buffer.update(keys.insert(()), &[2; 7168]).unwrap();
+        assert_eq!((offset, buffer.capacity()), (1024, 8192));
+        let full = buffer.update(keys.insert(()), &[3; 1]);
+        assert_eq!(full, Err(DynamicStorageBufferError::CapacityOverflow));
+        assert_eq!(buffer.capacity(), 8192);
+    }
+
+    #[test]
+    fn clearing_keeps_the_kind_and_the_limit() {
+        let mut keys = SlotMap::<TestKey, ()>::new();
+        let mut buffer =
+            DynamicStorageBuffer::<TestKey>::new_tight(1024, None).with_max_capacity(5000);
+        buffer.update(keys.insert(()), &[1; 4000]).unwrap();
+        buffer.clear();
+        assert_eq!(buffer.capacity(), 1024);
+        let key = keys.insert(());
+        buffer.update(key, &[1; 700]).unwrap();
+        assert_eq!(buffer.size(key), Some(768));
+        assert!(buffer.update(keys.insert(()), &[1; 4300]).is_err());
+    }
+
+    /// Shapes that come and go for a long time, as in a streamed world, must not
+    /// spread the holes so far that the buffer keeps growing. (A buddy allocator that
+    /// was here before did not see all of what was freed: this made it double again
+    /// and again.)
+    #[test]
+    fn coming_and_going_does_not_grow_a_buffer_without_end() {
+        for (seed, sizing, limit) in [
+            (1, Sizing::Tight, 1.35),
+            (2, Sizing::Tight, 1.35),
+            (3, Sizing::Tight, 1.35),
+            (1, Sizing::Roomy, 2.0),
+            (2, Sizing::Roomy, 2.0),
+        ] {
+            let mut random = Random(seed);
+            let mut keys = SlotMap::<TestKey, ()>::new();
+            let mut buffer = DynamicStorageBuffer::<TestKey>::with_sizing(MB, None, sizing);
+            let mut live = Vec::new();
+            for size in shapes(&mut random) {
+                let key = keys.insert(());
+                buffer.update(key, &vec![1; size]).unwrap();
+                live.push(key);
+            }
+            let mut most = buffer.used_size();
+            for _ in 0..40 {
+                // A quarter goes, and about as much comes.
+                for _ in 0..150 {
+                    buffer.remove(live.swap_remove(random.below(live.len())));
+                }
+                for size in shapes(&mut random).into_iter().take(150) {
+                    let key = keys.insert(());
+                    buffer.update(key, &vec![1; size]).unwrap();
+                    live.push(key);
+                }
+                most = most.max(buffer.used_size());
+            }
+            let ratio = buffer.capacity() as f64 / most as f64;
+            assert!(ratio <= limit, "{sizing:?}: {ratio}");
+        }
+    }
+
+    /// xorshift: the same numbers every time.
+    struct Random(u64);
+
+    impl Random {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() >> 16) as usize % n
+        }
+    }
+
+    /// Thousands of random changes against a simple model of what the buffer should
+    /// hold, and against a GPU buffer that only gets what the buffer says has changed.
+    #[test]
+    fn random_changes_match_a_simple_model() {
+        const EMPTY: u8 = 0xEE;
+        for sizing in [Sizing::Roomy, Sizing::Tight] {
+            for seed in 1..12 {
+                let mut random = Random(seed);
+                let mut keys = SlotMap::<TestKey, ()>::new();
+                let mut buffer =
+                    DynamicStorageBuffer::<TestKey, EMPTY>::with_sizing(1000, None, sizing)
+                        .with_max_capacity(60_000);
+                let mut model: Vec<(TestKey, Vec<u8>)> = Vec::new();
+                let mut gpu = vec![0u8; 1000];
+                for step in 0..1500 {
+                    let most = 1 << (1 + random.below(12));
+                    let data = vec![step as u8; random.below(most)];
+                    let i = random.below(model.len().max(1));
+                    match random.below(if model.is_empty() { 1 } else { 10 }) {
+                        0..=3 => {
+                            let key = keys.insert(());
+                            if buffer.update(key, &data).is_ok() {
+                                model.push((key, data));
+                            } else {
+                                assert!(!buffer.contains_key(key));
+                            }
+                        }
+                        4..=5 => {
+                            let key = model[i].0;
+                            let (offset, size) =
+                                (buffer.offset(key).unwrap(), buffer.size(key).unwrap());
+                            if let Ok(now) = buffer.update(key, &data) {
+                                if data.len() <= size {
+                                    assert_eq!(now, offset, "it still fits, so it stays");
+                                }
+                                model[i].1 = data;
+                            } else {
+                                model.swap_remove(i);
+                            }
+                        }
+                        6 => {
+                            let (key, held) = &mut model[i];
+                            let at = random.below(held.len() + 1);
+                            let part = &data[..data.len().min(held.len() - at)];
+                            buffer.update_subrange(*key, at, part).unwrap();
+                            held[at..at + part.len()].copy_from_slice(part);
+                        }
+                        7 => {
+                            let key = keys.insert(());
+                            buffer.rekey(model[i].0, key);
+                            model[i].0 = key;
+                        }
+                        _ => buffer.remove(model.swap_remove(i).0),
+                    }
+
+                    // Every byte is either in one entry or in one hole.
+                    let mut parts: Vec<_> = buffer.free.iter().collect();
+                    let mut taken = vec![false; buffer.capacity()];
+                    for &(offset, size) in &parts {
+                        assert!(buffer.raw_data[offset..offset + size]
+                            .iter()
+                            .all(|&b| b == EMPTY));
+                        taken[offset..offset + size].fill(true);
+                    }
+                    assert_eq!(buffer.len(), model.len());
+                    for (key, held) in &model {
+                        let (offset, size) =
+                            (buffer.offset(*key).unwrap(), buffer.size(*key).unwrap());
+                        assert_eq!((offset % MIN_BLOCK, size % MIN_BLOCK), (0, 0));
+                        let bytes = buffer.get(*key).unwrap();
+                        assert_eq!(&bytes[..held.len()], &held[..]);
+                        assert!(bytes[held.len()..].iter().all(|&b| b == EMPTY));
+                        parts.push((offset, size));
+                        taken[offset..offset + size].fill(true);
+                    }
+                    assert!(taken.iter().all(|&t| t));
+                    let total: usize = parts.iter().map(|(_, size)| size).sum();
+                    assert_eq!(total, buffer.capacity());
+                    assert!(buffer.capacity() <= 60_000);
+
+                    // Upload now and then, like a frame does.
+                    if random.below(4) == 0 {
+                        if let Some(size) = buffer.take_gpu_needs_resize() {
+                            assert_eq!(size, buffer.capacity());
+                            buffer.clear_dirty_ranges();
+                            gpu = buffer.raw_slice().to_vec();
+                        } else {
+                            let ranges = buffer.take_dirty_ranges();
+                            for &(offset, size) in &ranges {
+                                assert_eq!((offset % 4, size % 4), (0, 0));
+                                gpu[offset..offset + size]
+                                    .copy_from_slice(&buffer.raw_slice()[offset..offset + size]);
+                            }
+                            buffer.recycle_dirty_ranges(ranges);
+                        }
+                        assert_eq!(gpu, buffer.raw_slice());
+                    }
+                }
+            }
+        }
     }
 }
