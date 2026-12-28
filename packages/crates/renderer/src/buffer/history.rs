@@ -13,7 +13,7 @@
 //!   1. a moved / regrown region gets the old region's contents;
 //!   2. every *fresh* range gets `prev = current`. A range is fresh when its
 //!      data has no previous value: a new allocation (insert, slot reuse
-//!      after a remove, a relocation in a buddy allocator), a history reset
+//!      after a remove, a relocation in the allocator), a history reset
 //!      (teleport), or the whole buffer when the history was just created.
 //!      That is G10: a new object has zero motion, never a recycled slot's
 //!      stale matrix.

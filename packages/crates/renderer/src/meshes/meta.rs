@@ -30,6 +30,7 @@ use crate::{
         skins::Skins,
         Mesh, MeshKey,
     },
+    render_passes::material_prep::PrepSets,
     transforms::Transforms,
 };
 
@@ -76,6 +77,9 @@ pub struct MeshMeta {
     /// `new_objects_on` (TAA on, weight above 0).
     new_objects: new_objects::NewObjects,
     new_objects_on: bool,
+    /// The most UV and color sets a mesh has had so far. Never goes down, so
+    /// loading and unloading doesn't replace the prep textures again and again.
+    prep_sets: PrepSets,
     /// Material-meta word 22 (the TAA flags) as last written in full, so the
     /// per-frame new-object patch can set and clear its bit.
     taa_flags: slotmap::SecondaryMap<MeshKey, u32>,
@@ -166,6 +170,7 @@ impl MeshMeta {
             overlay_draws: std::collections::HashSet::new(),
             new_objects: new_objects::NewObjects::default(),
             new_objects_on: false,
+            prep_sets: PrepSets::default(),
             taa_flags: slotmap::SecondaryMap::new(),
         })
     }
@@ -179,6 +184,12 @@ impl MeshMeta {
     pub fn material_upload_stats(&self) -> crate::buffer::mapped_staging_ring::UploadStats {
         self.material_uploader.stats()
     }
+
+    /// How many layers the prep pass's UV and color textures need.
+    pub fn prep_sets(&self) -> PrepSets {
+        self.prep_sets
+    }
+
     /// Writes mesh metadata into GPU-bound buffers.
     #[allow(clippy::too_many_arguments)]
     pub fn insert(
@@ -228,6 +239,8 @@ impl MeshMeta {
             non_rigid,
         }
         .to_bytes()?;
+        let (uv_sets, color_sets) = material_meta::calculate_attribute_counts(buffer_info);
+        self.prep_sets.include(uv_sets, color_sets);
         if previous.is_some_and(|p| p.gate) {
             self.non_rigid_gated -= 1;
         }

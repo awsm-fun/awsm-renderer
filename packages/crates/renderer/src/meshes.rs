@@ -989,10 +989,11 @@ impl Meshes {
             transform_to_meshes: SecondaryMap::new(),
             buffer_infos: MeshBufferInfos::new(),
             // Merged geometry pool: vis_data + attr_index + attr_data per mesh.
-            mesh_geometry_pool_buffers: DynamicStorageBuffer::new(
+            mesh_geometry_pool_buffers: DynamicStorageBuffer::new_tight(
                 pool_size,
                 Some("MeshGeometryPool".to_string()),
-            ),
+            )
+            .with_max_capacity(max_pool),
             mesh_geometry_pool_gpu_buffer: gpu.create_buffer(
                 &BufferDescriptor::new(
                     Some("MeshGeometryPool"),
@@ -1008,10 +1009,11 @@ impl Meshes {
             mesh_geometry_pool_dirty: true,
             mesh_geometry_pool_first_upload: true,
             // visibility index
-            visibility_geometry_index_buffers: DynamicStorageBuffer::new(
+            visibility_geometry_index_buffers: DynamicStorageBuffer::new_tight(
                 indices_size,
                 Some("MeshVisibilityIndex".to_string()),
-            ),
+            )
+            .with_max_capacity(max_buffer),
             visibility_geometry_index_gpu_buffer: gpu.create_buffer(
                 &BufferDescriptor::new(
                     Some("MeshVisibilityIndex"),
@@ -1023,10 +1025,11 @@ impl Meshes {
             visibility_geometry_index_dirty: true,
             visibility_geometry_index_first_upload: true,
             // transparency geometry
-            transparency_geometry_data_buffers: DynamicStorageBuffer::new(
+            transparency_geometry_data_buffers: DynamicStorageBuffer::new_tight(
                 transparency_size,
                 Some("MeshTransparencyData".to_string()),
-            ),
+            )
+            .with_max_capacity(max_buffer),
             transparency_geometry_data_gpu_buffer: gpu.create_buffer(
                 &BufferDescriptor::new(
                     Some("MeshTransparencyData"),

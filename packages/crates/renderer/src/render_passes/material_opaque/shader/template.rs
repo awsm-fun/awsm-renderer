@@ -193,12 +193,6 @@ pub struct ShaderTemplateMaterialOpaqueCompute {
     /// these helpers STAY (cs_edge=RECOMPUTE needs them). (The gradient-mips /
     /// custom exceptions in the helper templates still apply.)
     pub prep_drops_recompute: bool,
-    /// `MAX_PREP_UV_SETS` — clamp cap for the prep UV array layer index
-    /// in `texture_uv()` when `prep_read`. Inert otherwise.
-    pub max_prep_uv_sets: u32,
-    /// `MAX_PREP_COLOR_SETS` — clamp cap for the prep vcolor array layer
-    /// index in `vertex_color()` when `prep_read`. Inert otherwise.
-    pub max_prep_color_sets: u32,
     /// Plan B (stage 5a): when true, the shared `sample_shadow_*` inline
     /// shadow-sampling block compiles (the legacy path). Mirrors the
     /// bind-group template's field of the same name so `apply_lighting.wgsl`
@@ -290,10 +284,6 @@ pub struct ShaderTemplateMaterialOpaqueSkyboxPrimary {
     /// fields must exist for askama.
     pub prep_present: bool,
     pub prep_drops_recompute: bool,
-    /// Inert on the skybox writer (`prep_present` is false) but referenced by
-    /// the shared helper includes, so the fields must exist.
-    pub max_prep_uv_sets: u32,
-    pub max_prep_color_sets: u32,
     /// Always `false` for the skybox writer (it never lights / samples
     /// shadows), but `apply_lighting.wgsl` references `needs_shadow_sampling`,
     /// so the field must exist for askama.
@@ -353,8 +343,6 @@ impl From<ShaderTemplateMaterialOpaqueCompute> for ShaderTemplateMaterialOpaqueS
             // caps through inertly so the shared includes resolve.
             prep_present: c.prep_present,
             prep_drops_recompute: c.prep_drops_recompute,
-            max_prep_uv_sets: c.max_prep_uv_sets,
-            max_prep_color_sets: c.max_prep_color_sets,
             // The skybox writer never lights; carry the inline-sampling gate
             // through inertly so apply_lighting's gate resolves.
             needs_shadow_sampling: false,
@@ -390,8 +378,6 @@ impl TryFrom<&ShaderCacheKeyMaterialOpaque> for ShaderTemplateMaterialOpaque {
         //     (cs_edge=RECOMPUTE uses them).
         let prep_present = true;
         let prep_drops_recompute = value.msaa_sample_count.is_none();
-        let max_prep_uv_sets = crate::render_passes::material_prep::MAX_PREP_UV_SETS;
-        let max_prep_color_sets = crate::render_passes::material_prep::MAX_PREP_COLOR_SETS;
         let max_shadow_casters = value.max_shadow_casters;
 
         let bucket_entries = value.bucket_entries.clone();
@@ -529,8 +515,6 @@ impl TryFrom<&ShaderCacheKeyMaterialOpaque> for ShaderTemplateMaterialOpaque {
                 edge_slot_bits,
                 prep_present,
                 prep_drops_recompute,
-                max_prep_uv_sets,
-                max_prep_color_sets,
                 // Mirror of the bind-group gate: apply_lighting's inline `else`
                 // arm (the legacy `sample_shadow_*` path) is emitted only when
                 // the inline sampler is compiled. Under MSAA+prep cs_edge needs

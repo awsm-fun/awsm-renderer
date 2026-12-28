@@ -775,6 +775,8 @@ impl AwsmRenderer {
             self.post_processing.ssr.temporal,
             // Software-BVH hit target. Must match the picker's `views()` too.
             self.post_processing.ssr.bvh_reflections,
+            // A layer for each UV and color set the meshes have.
+            self.meshes.meta.prep_sets(),
         )?;
 
         if render_texture_views.views_recreated {

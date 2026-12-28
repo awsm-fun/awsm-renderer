@@ -334,8 +334,8 @@ impl<Key: slotmap::Key, Info: MorphInfo> MorphData<Key, Info> {
             // Layout is [count: f32, weight_0, .. weight_{len-1}]. Reinterpret the
             // bytes as `f32` in place — no copy, no alloc — on the per-frame morph
             // path. The `u8 -> f32` cast is sound because the pointer is 4-aligned:
-            //  • offset: `DynamicStorageBuffer` is a buddy allocator with
-            //    MIN_BLOCK = 256, so every slot offset is a multiple of 256.
+            //  • offset: `DynamicStorageBuffer` starts every block at a
+            //    multiple of MIN_BLOCK = 256, so every slot offset is a multiple of 256.
             //  • base: the backing `Vec<u8>` is >= 16-byte aligned on wasm32.
             // The debug_assert pins that invariant under test (it fires if the
             // allocator granularity or backing store ever changes); it compiles
