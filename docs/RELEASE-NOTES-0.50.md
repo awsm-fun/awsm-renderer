@@ -1,34 +1,5 @@
 # Release notes 0.50
 
-## 0.50.3 (not released yet)
-
-Less GPU memory on the default path, for the same picture. In a game with 670 meshes:
-233 MB instead of 293 on a phone (1350 x 450), 303 instead of 446 with its larger scene
-at 960 x 540.
-
-- **The geometry buffers take what the geometry needs.** Each mesh had a block of a
-  power of two, and the buffer doubled when it was full, so up to three quarters
-  of it could be empty. Now a block is as long as its data, and a full buffer grows by an
-  eighth to a quarter. The same goes for morph targets, skin weights and the
-  reflections' triangles. Their copies in CPU memory shrink with them.
-  `Preallocation` gives what you ask for, no longer a power of two.
-- **Memory that is freed is found again.** The allocator behind these buffers lost sight of
-  part of what was removed. A scene that keeps loading and unloading made its buffers
-  double again and again: after exchanging a quarter of the game's meshes 20 times, a
-  gigabyte for 154 MB of geometry. It is 178 MB now. This helps materials, skins, morph
-  weights and instances as well, whose blocks are still powers of two so that they can grow.
-- **A mesh that is too much for the device is an error.** Growing the geometry pool past
-  `maxStorageBufferBindingSize` or `maxBufferSize` made an invalid buffer. Now adding the mesh
-  fails with `AwsmMeshError::BufferCapacityOverflow`, as it does when CPU memory runs out.
-- **The prep pass has a layer for each UV and vertex color set the meshes have.** It
-  always had 4 and 2, together 64 bytes for every pixel: 127 MB at 1920 x 1080. A
-  scene with one of each needs 47 MB, one without vertex colors 16 MB. The first mesh with
-  more sets than any before it has these two textures replaced.
-
-Some internals that happen to be public changed: `RenderTextures::views` and
-`RenderTexturesInner::new` take the number of sets, and the fields `prep_uv` and `prep_vcolor` of
-`RenderTexturesInner` are no longer options.
-
 ## 0.50.2
 
 - **Custom materials that declare `ibl` work on the forward path.** The forward

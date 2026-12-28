@@ -186,7 +186,7 @@ impl MeshMeta {
     }
 
     /// How many layers the prep pass's UV and color textures need.
-    pub(crate) fn prep_sets(&self) -> PrepSets {
+    pub fn prep_sets(&self) -> PrepSets {
         self.prep_sets
     }
 

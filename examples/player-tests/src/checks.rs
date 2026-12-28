@@ -472,11 +472,16 @@ pub async fn run_all() {
 
     // ── 29. UVs and vertex colours of one raw mesh, in both passes. Needs no
     //        bundle. ─────────────────────────────────────────────────────────
-    set_hud("player-tests: raw-mesh-uvs-and-colors");
-    report.emit_result(
-        "raw-mesh-uvs-and-colors",
-        crate::vertex_attributes::raw_mesh_uvs_and_colors().await,
-    );
+    for (name, late) in [
+        ("raw-mesh-uvs-and-colors", false),
+        ("raw-mesh-uvs-and-colors:late", true),
+    ] {
+        set_hud(&format!("player-tests: {name}"));
+        report.emit_result(
+            name,
+            crate::vertex_attributes::raw_mesh_uvs_and_colors(late).await,
+        );
+    }
 
     // ── 30. normals and tangents through the G-buffer. Needs no bundle. ────
     set_hud("player-tests: normals-survive-the-gbuffer");

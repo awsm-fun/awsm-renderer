@@ -20,10 +20,19 @@ const HALF: f32 = 0.8;
 /// Two quads show `(uv 0).x`, `(uv 1).y` and the colour's blue, one per pass.
 /// Each goes from 0 to 1 across the quad in a direction of its own, and the
 /// colour's other channels are constant, so a mix-up can't look right.
-pub async fn raw_mesh_uvs_and_colors() -> Result<String> {
+///
+/// `late`: the quads come when the empty scene has been on screen for a while. The
+/// prep pass has made its textures for meshes without UVs and colours by then, and
+/// has to replace them.
+pub async fn raw_mesh_uvs_and_colors(late: bool) -> Result<String> {
     with_validated_renderer(async |renderer, canvas| {
-        renderer.begin_load();
         let centers = [Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)];
+        renderer.begin_load();
+        if late {
+            commit(renderer).await?;
+            colors(renderer, canvas, centers).await?;
+            renderer.begin_load();
+        }
         for (center, alpha_mode, output) in [
             (
                 centers[0],
