@@ -28,6 +28,9 @@ With SSR on, a smooth PBR surface kept most of its own reflection of the environ
 switching SSR on leaves the brightness under an open sky as it was, and a reflected object covers the sky instead of being
 added to it. SSR also respects a material's `ior`, `specular`, iridescence and occlusion, which it used to ignore.
 
+Semi-gloss surfaces (roughness from about 0.2) used to get a mirror's reflectivity from SSR. At shallow angles their
+reflections are now weaker. If you had damped them with `ssr_mask`, raise it again.
+
 SSR reflects about the mesh's own normal. So with SSR on, a normal map no longer ripples the reflection of a smooth
 surface that isn't metal, as was already the case for metal. Set the material's `ssr_mask` to 0 to have the rippled
 reflection of the environment instead.
