@@ -93,7 +93,7 @@
 /*************** END apply_lighting.wgsl ******************/
 {% endif %}
 
-{% if forward_opaque_custom && inc.light_access && !inc.apply_lighting %}
+{% if base == ShadingBase::Custom && inc.light_access && !inc.apply_lighting %}
 {# apply_lighting.wgsl includes it otherwise. #}
 /*************** START froxel_walk.wgsl ******************/
 {% include "shared_wgsl/lighting/froxel_walk.wgsl" %}

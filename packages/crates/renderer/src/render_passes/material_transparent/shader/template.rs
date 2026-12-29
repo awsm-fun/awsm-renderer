@@ -147,15 +147,9 @@ impl ShaderTemplateTransparentMaterialIncludes {
             // Transparent keeps inline shadow sampling (forward pass, own
             // pixels, no prep buffer) — never reads the prep shadow buffer.
             prep_present: false,
-            // Inline shadow sampling is emitted whenever this material runs
-            // first-party lighting (the only `sample_shadow_*` caller).
-            needs_shadow_sampling: if let Some(d) = cache_key.dynamic_shader.as_ref() {
-                crate::dynamic_materials::ShaderIncludeFlags::for_custom(d.shader_includes)
-                    .apply_lighting
-            } else {
-                crate::dynamic_materials::ShaderIncludeFlags::for_base(cache_key.base)
-                    .apply_lighting
-            },
+            // Inline shadow sampling is emitted for first-party lighting and
+            // for custom materials that walk the lights themselves.
+            needs_shadow_sampling: samples_shadows(cache_key),
             max_shadow_casters: 4,
             // Transparent is a forward pass with no edge buffer; inert (the EDGE
             // branch lives under the always-false `prep_present` gate).
@@ -201,6 +195,20 @@ impl ShaderTemplateTransparentMaterialIncludes {
             ShaderTemplateMaterialTransparentDebugLighting::None => true,
             ShaderTemplateMaterialTransparentDebugLighting::IblOnly => false,
             ShaderTemplateMaterialTransparentDebugLighting::PunctualOnly => true,
+        }
+    }
+}
+
+/// Whether the shader calls `sample_shadow_*`: when it runs first-party
+/// lighting, or when it is a custom material with `light_access`, whose
+/// `material_pixel_light_shadow` does.
+fn samples_shadows(cache_key: &ShaderCacheKeyMaterialTransparent) -> bool {
+    match cache_key.dynamic_shader.as_ref() {
+        Some(d) => {
+            crate::dynamic_materials::ShaderIncludeFlags::for_custom(d.shader_includes).light_access
+        }
+        None => {
+            crate::dynamic_materials::ShaderIncludeFlags::for_base(cache_key.base).apply_lighting
         }
     }
 }
@@ -265,8 +273,7 @@ impl ShaderTemplateTransparentMaterialBindGroups {
             shadow_force_hard: false,
             sscs_available: false,
             sscs_step_count: 1,
-            needs_shadow_sampling: inc.apply_lighting
-                || (is_forward_opaque_custom(cache_key) && inc.light_access),
+            needs_shadow_sampling: samples_shadows(cache_key),
             needs_cascade_debug: inc.apply_lighting,
             reverse_z: cache_key.reverse_z,
         }

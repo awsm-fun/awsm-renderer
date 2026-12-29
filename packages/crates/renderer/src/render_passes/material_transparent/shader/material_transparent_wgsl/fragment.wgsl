@@ -196,6 +196,9 @@ struct TransparentShadingInput {
     uv_{{ i }}: vec2<f32>,
     {% endfor %}
     material: MaterialData,
+    // The pixel, and whether the mesh receives shadows (0 or 1).
+    frag_coord: vec2<f32>,
+    receive_shadows: u32,
 };
 struct TransparentShadingOutput {
     color: vec4<f32>,
@@ -226,6 +229,41 @@ fn material_uv(input: TransparentShadingInput, set_index: u32) -> vec2<f32> {
 fn material_uv_derivs(input: TransparentShadingInput) -> vec4<f32> {
     return vec4<f32>(0.0);
 }
+{% if inc.light_access %}
+// The lights that reach this pixel, with their shadows: the same helpers an
+// opaque custom material has.
+fn _material_froxel_base(input: TransparentShadingInput) -> u32 {
+    let view_z = -(camera_raw.view * vec4<f32>(input.world_position, 1.0)).z;
+    return froxel_base_for_pixel(input.frag_coord, view_z);
+}
+fn material_pixel_light_count(input: TransparentShadingInput) -> u32 {
+    return get_n_directional() + froxel_light_count(_material_froxel_base(input));
+}
+fn material_pixel_light(input: TransparentShadingInput, i: u32) -> Light {
+    let n_dir = get_n_directional();
+    if (i < n_dir) {
+        return get_light(get_directional_light_index(i));
+    }
+    let base = _material_froxel_base(input);
+    return get_light(lights_storage[base + 1u + (i - n_dir)]);
+}
+fn material_pixel_light_shadow(input: TransparentShadingInput, i: u32) -> f32 {
+    if (input.receive_shadows == 0u) {
+        return 1.0;
+    }
+    let light = material_pixel_light(input, i);
+    if (light.shadow_index == SHADOW_INDEX_NONE) {
+        return 1.0;
+    }
+    let s = light_sample(light, input.world_normal, input.world_position);
+    return sample_shadow_directional(
+        light.shadow_index,
+        input.world_position,
+        shadow_normal_toward_light(input.world_normal, s.light_dir),
+        -(camera_raw.view * vec4<f32>(input.world_position, 1.0)).z,
+    );
+}
+{% endif %}
 
 fn custom_shade_transparent_dynamic(input: TransparentShadingInput) -> TransparentShadingOutput {
 {{ dynamic_wgsl_fragment|safe }}
@@ -371,6 +409,8 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
             input.uv_{{ i }},
             {% endfor %}
             dyn_material,
+            {%+ if hud_post %}hud_frag_pos{% else %}input.frag_pos{% endif %}.xy,
+            (material_mesh_meta.receive_shadows & material_mesh_meta.shadow_receiver_gate),
         );
         let dyn_out = custom_shade_transparent_dynamic(dyn_input);
         out.color = dyn_out.color;{% if reactive %}
