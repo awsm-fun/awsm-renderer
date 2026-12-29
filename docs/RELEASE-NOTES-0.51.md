@@ -3,7 +3,7 @@
 0.51 is a minor version because some public internals have changed (see Breaking).
 Nothing is drawn differently.
 
-## 0.51.0 (not released yet)
+## 0.51.0
 
 Less GPU memory on the default path, for the same picture. In a game with 670 meshes:
 233 MB instead of 293 on a phone (1350 x 450), 303 instead of 446 with its larger scene
