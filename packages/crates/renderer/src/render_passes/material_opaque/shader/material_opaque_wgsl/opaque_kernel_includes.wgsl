@@ -351,8 +351,11 @@ fn material_pixel_light_shadow(input: OpaqueShadingInput, i: u32) -> f32 {
 {# Screen-space reflections for custom materials. Says what this pixel reflects
    (rgb: how much of each colour, Fresnel included; spread: 0 a mirror .. 1
    diffuse, usually the roughness) and returns how much of the material's own
-   environment reflection to keep: SSR brings the rest, the environment where a
-   ray hits nothing. Without SSR it does nothing and returns 1. #}
+   environment reflection to keep, when that is the environment times the same
+   reflectivity. The trace adds reflectivity * (1 - ramp), with the environment
+   where a ray hits nothing, so the ramp is what is left: the two always sum to
+   one whole reflection, however weak or coloured it is. Without SSR it does
+   nothing and returns 1. #}
 {% if write_ssr_descriptor %}
 var<private> g_material_reflection: vec4<f32>;
 {% endif %}
@@ -361,9 +364,13 @@ fn material_reflect(reflectivity: vec3<f32>, spread: f32) -> f32 {
     let r = clamp(reflectivity, vec3<f32>(0.0), vec3<f32>(1.0));
     let s = saturate(spread);
     g_material_reflection = vec4<f32>(r, s);
+    {# The trace skips a reflection this weak, so all of it stays here. #}
+    if (max(r.r, max(r.g, r.b)) < 1.0 / 255.0) {
+        return 1.0;
+    }
     {# ssr-spread-gate / ssr-spread-cutoff: SSR_SPREAD_GATE and SSR_SPREAD_CUTOFF
        in brdf_pbr.wgsl, which custom kernels don't include. #}
-    return 1.0 - max(r.r, max(r.g, r.b)) * (1.0 - smoothstep(0.15, 0.6, s));
+    return smoothstep(0.15, 0.6, s);
 {% else %}
     return 1.0;
 {% endif %}
