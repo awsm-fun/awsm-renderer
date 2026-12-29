@@ -14,6 +14,8 @@ pub struct ShaderCacheKeyDisplay {
     /// instead of the 1:1 `textureLoad` (which stays byte-identical for
     /// the default scale).
     pub supersample: bool,
+    /// Compiles the colour grade ([`crate::post_process::ColorGrade`]).
+    pub grade: bool,
 }
 
 impl From<ShaderCacheKeyDisplay> for ShaderCacheKey {

@@ -121,6 +121,7 @@ impl RendererProfile {
                     bloom_scatter: 1.0,
                     ssr: Default::default(),
                     atmosphere: Default::default(),
+                    grade: Default::default(),
                 },
                 features: RendererFeatures::default(),
                 optimization_policy: RendererOptimizationPolicy {
@@ -188,6 +189,7 @@ impl RendererProfile {
                     bloom_scatter: 1.0,
                     ssr: Default::default(),
                     atmosphere: Default::default(),
+                    grade: Default::default(),
                 },
                 features: RendererFeatures::default(),
                 optimization_policy: RendererOptimizationPolicy::default(),

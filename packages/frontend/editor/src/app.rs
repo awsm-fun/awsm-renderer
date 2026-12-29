@@ -1139,6 +1139,21 @@ fn post_processing_section() -> Dom {
         }).await;
     }));
 
+    // Structural too: on compiles the grade into the display pass.
+    let grade_on = Mutable::new(pp.grade.enabled);
+    spawn_local(clone!(grade_on => async move {
+        let mut first = true;
+        grade_on.signal().for_each(move |on| {
+            let fire = !first;
+            first = false;
+            async move {
+                if fire {
+                    dispatch_grade(Some(on), None, None);
+                }
+            }
+        }).await;
+    }));
+
     DrawerSection::new("Post-processing")
         .right(settings_help_button(
             "Post-processing",
@@ -1479,6 +1494,24 @@ fn post_processing_section() -> Dom {
                 .render(),
         ))
         .child(row("Haze temporal", toggle(haze_temporal)))
+        .child(row("Colour grade", toggle(grade_on)))
+        .child(row(
+            "Grade saturation",
+            NumField::new(pp.grade.saturation as f64)
+                .min(0.0)
+                .step(0.05)
+                .on_change(|v| dispatch_grade(None, Some((v as f32).max(0.0)), None))
+                .render(),
+        ))
+        .child(row(
+            "Grade vignette",
+            NumField::new(pp.grade.vignette as f64)
+                .min(0.0)
+                .max(1.0)
+                .step(0.05)
+                .on_change(|v| dispatch_grade(None, None, Some((v as f32).clamp(0.0, 1.0))))
+                .render(),
+        ))
         .render()
 }
 
@@ -2161,6 +2194,12 @@ fn dispatch_post(
                 atmosphere_scattering_anisotropy: None,
                 atmosphere_volumetric_distance: None,
                 atmosphere_volumetric_temporal: None,
+                grade_enabled: None,
+                grade_slope: None,
+                grade_offset: None,
+                grade_power: None,
+                grade_saturation: None,
+                grade_vignette: None,
             })
             .await
         {
@@ -2220,6 +2259,12 @@ fn dispatch_ssr(
                 atmosphere_scattering_anisotropy: None,
                 atmosphere_volumetric_distance: None,
                 atmosphere_volumetric_temporal: None,
+                grade_enabled: None,
+                grade_slope: None,
+                grade_offset: None,
+                grade_power: None,
+                grade_saturation: None,
+                grade_vignette: None,
             })
             .await
         {
@@ -2277,10 +2322,69 @@ fn dispatch_atmosphere(
                 atmosphere_scattering_anisotropy,
                 atmosphere_volumetric_distance,
                 atmosphere_volumetric_temporal,
+                grade_enabled: None,
+                grade_slope: None,
+                grade_offset: None,
+                grade_power: None,
+                grade_saturation: None,
+                grade_vignette: None,
             })
             .await
         {
             tracing::error!("SetPostProcess (atmosphere): {e}");
+        }
+    });
+}
+
+/// Dispatch a colour-grade patch: sibling of [`dispatch_atmosphere`]. The
+/// per-channel numbers (slope, offset, power) are set through MCP or the
+/// project file, like the haze colour.
+fn dispatch_grade(
+    grade_enabled: Option<bool>,
+    grade_saturation: Option<f32>,
+    grade_vignette: Option<f32>,
+) {
+    spawn_local(async move {
+        if let Err(e) = controller()
+            .dispatch(EditorCommand::SetPostProcess {
+                tonemapping: None,
+                bloom: None,
+                dof: None,
+                exposure: None,
+                bloom_threshold: None,
+                bloom_knee: None,
+                bloom_intensity: None,
+                bloom_scatter: None,
+                ssr_enabled: None,
+                ssr_intensity: None,
+                ssr_max_distance: None,
+                ssr_thickness: None,
+                ssr_max_steps: None,
+                ssr_spread_cutoff: None,
+                ssr_edge_fade: None,
+                ssr_temporal: None,
+                ssr_resolution_scale: None,
+                ssr_temporal_weight: None,
+                ssr_debug: None,
+                ssr_bvh_reflections: None,
+                atmosphere_mode: None,
+                atmosphere_color: None,
+                atmosphere_density: None,
+                atmosphere_base_height: None,
+                atmosphere_height_falloff: None,
+                atmosphere_scattering_anisotropy: None,
+                atmosphere_volumetric_distance: None,
+                atmosphere_volumetric_temporal: None,
+                grade_enabled,
+                grade_slope: None,
+                grade_offset: None,
+                grade_power: None,
+                grade_saturation,
+                grade_vignette,
+            })
+            .await
+        {
+            tracing::error!("SetPostProcess (grade): {e}");
         }
     });
 }

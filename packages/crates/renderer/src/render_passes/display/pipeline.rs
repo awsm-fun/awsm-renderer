@@ -65,6 +65,7 @@ impl DisplayPipelines {
         vec![ShaderCacheKey::from(ShaderCacheKeyDisplay {
             tonemapping: post_processing.tonemapping,
             supersample,
+            grade: post_processing.grade.enabled,
         })]
     }
 
@@ -80,6 +81,7 @@ impl DisplayPipelines {
         let shader_cache_key = ShaderCacheKeyDisplay {
             tonemapping: post_processing.tonemapping,
             supersample,
+            grade: post_processing.grade.enabled,
         };
         let shader_key = shaders.get_key(gpu, shader_cache_key.clone()).await?;
         let render_pipeline_cache_key =

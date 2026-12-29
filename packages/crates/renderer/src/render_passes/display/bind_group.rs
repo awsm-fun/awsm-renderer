@@ -21,9 +21,8 @@ use awsm_renderer_core::{
 
 /// 16-byte uniform block uploaded to the display pass.
 ///
-/// Currently just exposure_scale (a single f32) plus padding — uniform
-/// buffer bindings need to be 16-byte aligned, so we round up.
-pub const DISPLAY_UNIFORM_SIZE: usize = 16;
+/// Exposure and the downsample ratio, then the colour grade: four `vec4`s.
+pub const DISPLAY_UNIFORM_SIZE: usize = 64;
 
 /// Bind group layout and cached bind group for the display pass.
 pub struct DisplayBindGroups {

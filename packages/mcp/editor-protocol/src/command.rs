@@ -824,6 +824,25 @@ pub enum EditorCommand {
         /// meaningful in `Volumetric` mode.
         #[serde(default)]
         atmosphere_volumetric_temporal: Option<bool>,
+        /// Colour grade on/off (STRUCTURAL). Off compiles nothing.
+        #[serde(default)]
+        grade_enabled: Option<bool>,
+        /// Grade: gain per channel, 1 is neutral (live uniform).
+        #[serde(default)]
+        grade_slope: Option<[f32; 3]>,
+        /// Grade: added per channel, 0 is neutral (live uniform).
+        #[serde(default)]
+        grade_offset: Option<[f32; 3]>,
+        /// Grade: exponent per channel, 1 is neutral, above darkens the
+        /// midtones (live uniform).
+        #[serde(default)]
+        grade_power: Option<[f32; 3]>,
+        /// Grade: 1 is neutral, 0 greyscale (live uniform).
+        #[serde(default)]
+        grade_saturation: Option<f32>,
+        /// Grade: how much darker the corners are, 0 .. 1 (live uniform).
+        #[serde(default)]
+        grade_vignette: Option<f32>,
     },
 
     /// Set editor viewport view options — partial update, every field

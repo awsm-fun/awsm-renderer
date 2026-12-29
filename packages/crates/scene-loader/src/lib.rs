@@ -1245,6 +1245,14 @@ pub fn post_process_to_renderer(
             volumetric_distance: pp.atmosphere.volumetric_distance,
             volumetric_temporal: pp.atmosphere.volumetric_temporal,
         },
+        grade: awsm_renderer::post_process::ColorGrade {
+            enabled: pp.grade.enabled,
+            slope: pp.grade.slope,
+            offset: pp.grade.offset,
+            power: pp.grade.power,
+            saturation: pp.grade.saturation,
+            vignette: pp.grade.vignette,
+        },
     }
 }
 

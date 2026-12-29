@@ -2696,17 +2696,22 @@ fn display_shaders_validate() {
         cache_key::ShaderCacheKeyDisplay, template::ShaderTemplateDisplay,
     };
 
-    for supersample in [false, true] {
+    for (supersample, grade) in [(false, false), (true, false), (false, true), (true, true)] {
         for tonemapping in [ToneMapping::KhronosNeutralPbr, ToneMapping::None] {
-            let label = format!("display supersample={supersample} tonemapping={tonemapping:?}");
+            let label = format!(
+                "display supersample={supersample} grade={grade} tonemapping={tonemapping:?}"
+            );
             let src = ShaderTemplateDisplay::try_from(&ShaderCacheKeyDisplay {
                 tonemapping,
                 supersample,
+                grade,
             })
             .unwrap_or_else(|e| panic!("{label}: template dispatch failed: {e:?}"))
             .into_source()
             .unwrap_or_else(|e| panic!("{label}: render failed: {e:?}"));
             naga_validate(&src, &label);
+            // Without a grade nothing of it is in the shader.
+            assert_eq!(src.contains("fn color_grade"), grade, "{label}");
             // The 1:1 variant must keep its exact single textureLoad (the
             // byte-identical default path); the supersample variant carries
             // the 4-tap manual bilinear instead.

@@ -350,7 +350,7 @@ heightmaps (`displace_from_texture { node, url, strength }`). See the
 - `set_view_options { grid?, gizmos?, light_gizmos?, skeleton_viz?, msaa?, smaa?, … }`
   / `get_view_options` — viewport toggles (turn grid/gizmos off for clean
   verification screenshots). `set_post_process { … }` / `get_post_process` —
-  tonemapping / bloom / dof / exposure + the flat `ssr_*` and `atmosphere_*`
+  tonemapping / bloom / dof / exposure + the flat `ssr_*`, `atmosphere_*` and `grade_*`
   blocks (patch semantics). `atmosphere_mode` is three-way — `off` / `fog`
   (analytic) / `volumetric` (froxel, light shafts) — not an enable plus a
   style flag: volumetric REPLACES fog, since both describe the same air.
