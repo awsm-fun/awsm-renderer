@@ -104,6 +104,12 @@ fn material_pixel_light_shadow(input: OpaqueShadingInput, i: u32) -> f32 {
 }
 {% endif %}
 
+// There are no screen-space reflections on this path: the material keeps all of
+// its environment reflection.
+fn material_reflect(reflectivity: vec3<f32>, spread: f32) -> f32 {
+    return 1.0;
+}
+
 fn custom_shade_dynamic(input: OpaqueShadingInput) -> OpaqueShadingOutput {
 {{ dynamic_wgsl_fragment|safe }}
 }

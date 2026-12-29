@@ -348,6 +348,27 @@ fn material_pixel_light_shadow(input: OpaqueShadingInput, i: u32) -> f32 {
 }
 {% endif %}{# inc.light_access (custom froxel-light accessors) #}
 
+{# Screen-space reflections for custom materials. Says what this pixel reflects
+   (rgb: how much of each colour, Fresnel included; spread: 0 a mirror .. 1
+   diffuse, usually the roughness) and returns how much of the material's own
+   environment reflection to keep: SSR brings the rest, the environment where a
+   ray hits nothing. Without SSR it does nothing and returns 1. #}
+{% if write_ssr_descriptor %}
+var<private> g_material_reflection: vec4<f32>;
+{% endif %}
+fn material_reflect(reflectivity: vec3<f32>, spread: f32) -> f32 {
+{% if write_ssr_descriptor %}
+    let r = clamp(reflectivity, vec3<f32>(0.0), vec3<f32>(1.0));
+    let s = saturate(spread);
+    g_material_reflection = vec4<f32>(r, s);
+    {# ssr-spread-gate / ssr-spread-cutoff: SSR_SPREAD_GATE and SSR_SPREAD_CUTOFF
+       in brdf_pbr.wgsl, which custom kernels don't include. #}
+    return 1.0 - max(r.r, max(r.g, r.b)) * (1.0 - smoothstep(0.15, 0.6, s));
+{% else %}
+    return 1.0;
+{% endif %}
+}
+
 fn custom_shade_dynamic(input: OpaqueShadingInput) -> OpaqueShadingOutput {
 {{ dynamic_wgsl_fragment|safe }}
 }

@@ -408,6 +408,23 @@ is **not** a shared module — it lives in the unlit material fragment
 already loaded your `MaterialData` for you, so direct calls to these are
 rarely needed.
 
+### Screen-space reflections: `material_reflect`
+
+When [SSR](../../packages/crates/renderer/src/post_process.rs) is on, a custom
+material takes part by saying what the pixel reflects (since 0.53). Always in
+scope, no include needed:
+
+```wgsl
+let f = 0.04 + 0.96 * pow(1.0 - n_dot_v, 5.0);          // water, wet stone
+let keep = material_reflect(vec3<f32>(f), roughness);   // rgb: how much; spread: 0 mirror .. 1 diffuse
+col += sample_ibl_specular(reflect(-v, n), roughness) * f * keep;
+```
+
+It returns how much of the material's own environment reflection to keep. SSR
+adds the rest, with the environment where a ray hits nothing: adding all of
+your own as well would count it twice. With SSR off, and on the forward path,
+it returns 1. A material that never calls it is not reflected on, as before.
+
 ### `shared_wgsl/extras.wgsl`
 
 ```wgsl
