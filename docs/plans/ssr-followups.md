@@ -105,12 +105,14 @@ camera jitter.
 
 `ssr_mask` (0..1, PBR-only, default 1.0) controls how strongly a surface
 RECEIVES screen-space reflections, decoupled from roughness/metallic:
-- The opaque pass bakes **Schlick fresnel × ssr_mask** into the reflection
-  descriptor rgb (ssr_pbr_descriptor; wgsl_validation pins it). Fresnel
+- The opaque pass bakes **the material's environment reflectivity × ssr_mask**
+  into the reflection descriptor rgb (ssr_pbr_descriptor; wgsl_validation pins
+  it). Since 0.54 that is the weight of its own IBL specular (BRDF LUT, ior,
+  specular, iridescence, occlusion); before, plain Schlick at F0 0.04. Fresnel
   lives in the DESCRIPTOR, not the trace — an F0-only mask is invisible at
   grazing where Schlick's unmasked (1-F0) term dominates; baking the
   finished fresnel makes fractional masks damp uniformly at every angle.
-- brdf_pbr's `ssr_ibl_keep` reads the SAME masked value, so `ssr_mask 0`
+- brdf_pbr's `ssr_ibl_keep` reads the SAME mask, so `ssr_mask 0`
   fully opts out of SSR while keeping IBL specular (an unmasked factor
   black-holed masked mirrors).
 - Plumbing: PBR core word 39 (PBR_CORE_WORDS 40) · MaterialDef +

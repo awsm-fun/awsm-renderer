@@ -39,10 +39,10 @@ pub struct PbrMaterial {
     pub debug: PbrMaterialDebug,
 
     /// SSR participation mask (0..1, default 1). Multiplies the reflection
-    /// descriptor's F0 before it is written: 0 fully opts this material out
+    /// descriptor's reflectivity before it is written: 0 fully opts this material out
     /// of RECEIVING screen-space/BVH/probe reflections (IBL specular is
-    /// kept automatically — the SSR<->IBL crossfade reads the same masked
-    /// value), fractional values damp them artistically. Decouples "how
+    /// kept automatically — the SSR<->IBL crossfade reads the same
+    /// mask), fractional values damp them artistically. Decouples "how
     /// glossy it looks" (roughness) from "does SSR own its reflection".
     pub ssr_mask: f32,
     /// Two-channel-normal shader packing (docs/plans/compression.md F3),

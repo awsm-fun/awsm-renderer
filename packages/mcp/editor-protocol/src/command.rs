@@ -757,7 +757,7 @@ pub enum EditorCommand {
         /// Screen-space reflections on/off. Records nothing when off.
         #[serde(default)]
         ssr_enabled: Option<bool>,
-        /// SSR reflection strength (live uniform).
+        /// How strongly the traced scene replaces the environment (live uniform).
         #[serde(default)]
         ssr_intensity: Option<f32>,
         /// SSR max ray length, world units (live uniform).
@@ -769,7 +769,7 @@ pub enum EditorCommand {
         /// SSR linear-march step budget (live uniform).
         #[serde(default)]
         ssr_max_steps: Option<u32>,
-        /// SSR reflection-spread cutoff → IBL (live uniform).
+        /// Above this spread a pixel reflects the environment (live uniform).
         #[serde(default)]
         ssr_spread_cutoff: Option<f32>,
         /// SSR screen-border fade width 0..1 (live uniform).

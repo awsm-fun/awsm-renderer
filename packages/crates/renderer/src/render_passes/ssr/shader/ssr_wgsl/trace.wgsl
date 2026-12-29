@@ -225,17 +225,17 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    // M2a: material-owned reflectance. `reflectivity` is the baked
-    // Schlick-fresnel × ssr_mask (0 = this surface opts out of SSR
+    // M2a: material-owned reflectance. `reflectivity` is the finished
+    // reflectivity × ssr_mask (0 = this surface opts out of SSR
     // entirely); `spread` is the reflection blur (0 mirror … 1 diffuse).
     let descriptor = textureLoad(reflection_descriptor_tex, fcoords, 0);
     let reflectivity = descriptor.rgb;
     let spread = descriptor.a;
-    // Opt-out (non-reflective materials) OR too rough for a sharp mirror trace
-    // (handed to IBL above `spread_cutoff`; the glossy path fills the gap in
-    // M2b). Either way keep the base color untouched — zero SSR cost.
+    // Opt-out (non-reflective materials) OR rough enough that the material's
+    // own IBL does the whole reflection (see `ssr_own` below). Either way keep
+    // the base color untouched — zero SSR cost.
     let reflect_strength = max(reflectivity.r, max(reflectivity.g, reflectivity.b));
-    if (reflect_strength < (1.0 / 255.0) || spread > params.spread_cutoff) {
+    if (reflect_strength < (1.0 / 255.0) || spread >= SSR_SPREAD_CUTOFF) {
         textureStore(out_tex, coords, vec4<f32>(0.0, 0.0, 0.0, 0.0));
         return;
     }
@@ -333,6 +333,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dqz = (qz1 - qz0) / screen_len;
 
     let steps = max(i32(params.max_steps), 1);
+    // Above `spread_cutoff` the pixel doesn't march: it goes straight to the
+    // environment fallback. It can't be skipped, because the material has
+    // already given up its own reflection (`ssr_ibl_keep` / `material_reflect`
+    // know nothing of this live setting).
+    let march_steps = select(steps, 0, spread > params.spread_cutoff);
     // Stride covers the whole segment within the step budget, but never
     // finer than 1 px (sub-pixel probes are duplicates). Long rays stride
     // coarser; the jitter + binary refine recover the precision.
@@ -379,7 +384,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // either advances at least one cell or descends one mip, and empty
     // regions are skipped at coarse mips, so the budget goes much further
     // than the linear march's.
-    for (var i = 0; i < steps; i = i + 1) {
+    for (var i = 0; i < march_steps; i = i + 1) {
         {% if debug != 0 %}
         steps_used = f32(i);
         {% endif %}
@@ -548,7 +553,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var carry_ok = false;
     var carry_sky = false;
     var carry_scene_z = 0.0;
-    for (var i = 0; i < steps; i = i + 1) {
+    for (var i = 0; i < march_steps; i = i + 1) {
         {% if debug != 0 %}
         steps_used = f32(i);
         {% endif %}
@@ -649,9 +654,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 {% endif %}
 
     // Fresnel-weighted reflectivity: the descriptor rgb ALREADY carries
-    // Schlick fresnel × ssr_mask, baked by the opaque pass at the same
+    // fresnel and ssr_mask, baked by the opaque pass at the same
     // geometry normal / view this trace reconstructs (ssr_pbr_descriptor in
-    // compute.wgsl). Consume it directly — recomputing Schlick here from a
+    // brdf_pbr.wgsl). Consume it directly — recomputing Schlick here from a
     // masked F0 would let the unmasked (1-F0) grazing term erase fractional
     // ssr_mask damping at grazing angles. Applies to hit AND miss — the
     // environment fallback below is weighted exactly like a screen-space hit.
@@ -690,14 +695,18 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     {% if bvh %}
     // Software-BVH fallback (wgsl_validation pins this): a REAL off-screen
     // hit for this exact ray beats the probe/env approximation. Weighted by
-    // the very same fresnel/intensity path as the env it replaces, so the
-    // confidence composition downstream is untouched.
+    // the very same fresnel path as the env it replaces, so the
+    // confidence composition downstream is untouched. It is part of the traced
+    // scene, so `intensity` and `spread_cutoff` hold for it too.
     let bvh_sample = textureLoad(bvh_tex, coords, 0);
-    let env_fb = select(env, bvh_sample.rgb, bvh_sample.a > 0.5);
+    let bvh_color = max(mix(env, bvh_sample.rgb, params.intensity), vec3<f32>(0.0));
+    let env_fb = select(env, bvh_color, bvh_sample.a > 0.5 && march_steps > 0);
     {% else %}
     let env_fb = env;
     {% endif %}
-    let env_reflection = env_fb * fresnel * params.intensity;
+    // `intensity` is NOT in here: this stands in for the environment
+    // reflection the material gave up, so it has to be as strong.
+    let env_reflection = env_fb * fresnel;
 
     // Alpha carries coverage × travel for the resolve's distance-scaled blur.
     // Env-fallback misses store 1.0 (max travel → max glossy blur; mirror
@@ -835,7 +844,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // transitions to the same environment a miss one pixel over returns.
         let edge = min(min(hit_uv.x, 1.0 - hit_uv.x), min(hit_uv.y, 1.0 - hit_uv.y));
         let fade = smoothstep(0.0, max(params.edge_fade, 1e-4), edge);
-        let hit_reflection = hit_color * fresnel * params.intensity;
+        // `intensity` is how strongly the traced scene replaces the
+        // environment: 0 leaves only the environment, 1 is what is there,
+        // above 1 exaggerates the difference.
+        let hit_reflection = max(mix(env_fb, hit_color, params.intensity), vec3<f32>(0.0)) * fresnel;
         // CONFIDENCE COMPOSITION (wgsl_validation pins this; reflection-plan
         // Tier 6): SSR is a confidence-weighted contribution over the
         // fallback stack — confidence = hit quality (refined-penetration

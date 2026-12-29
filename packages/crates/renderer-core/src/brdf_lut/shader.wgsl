@@ -6,7 +6,10 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> vs_out {
   var p = array<vec2f,3>(
     vec2f(-1.0, -3.0), vec2f(-1.0, 1.0), vec2f(3.0, 1.0)
   );
-  var uv = (p[vid] * 0.5 + vec2f(0.5,0.5));
+  // Row 0 of the texture is the TOP of the target, where clip y is +1. So v
+  // runs against y: what is drawn for a roughness lands where a lookup with
+  // that roughness as v finds it.
+  var uv = vec2f(p[vid].x * 0.5 + 0.5, 0.5 - p[vid].y * 0.5);
   return vs_out(vec4f(p[vid], 0.0, 1.0), uv);
 }
 
@@ -33,7 +36,10 @@ fn importance_sample_ggx(xi: vec2f, a: f32) -> vec3f {
 }
 fn geometry_schlick_ggx(ndot_v: f32, alpha: f32) -> f32 {
   let a = max(alpha, 0.001);
-  let k = ((a + 1.0) * (a + 1.0)) * 0.125; // (alpha+1)^2 / 8 - must match brdf.wgsl
+  // Light from everywhere: k = alpha / 2. The (alpha + 1)^2 / 8 of
+  // brdf_primitives.wgsl is for direct lights only; here it would take more
+  // than half of the light from a perfect mirror at a shallow angle.
+  let k = a * 0.5;
   return ndot_v / (ndot_v * (1.0 - k) + k);
 }
 fn geometry_smith(ndot_v: f32, ndot_l: f32, alpha: f32) -> f32 {
