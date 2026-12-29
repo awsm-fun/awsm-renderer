@@ -395,9 +395,11 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
     {% else if base == ShadingBase::Custom %}
         // Dynamic custom transparent material — wrapped fragment lives above.
         let dyn_material = material_data_load(material_offset);
+        // Interpolation shortens a normal; an opaque custom material gets a unit
+        // one too.
         let dyn_input = TransparentShadingInput(
             input.world_position,
-            world_normal,
+            normalize(world_normal),
             world_tangent,
             surface_to_camera,
             input.front_facing,

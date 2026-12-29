@@ -2291,8 +2291,9 @@ async fn materialize(
     //
     // AND-ed with the flags the mesh already carries: the transparency
     // override already ran (inside the NodeKind match above, at glb build
-    // time) and forced both off for transparent meshes, which have no
-    // visibility geometry for the shadow pass to draw. That rule must win
+    // time) and forced `cast` off for transparent meshes, which have no
+    // visibility geometry for the shadow pass to draw (and `receive`, for the
+    // built-in materials). That rule must win
     // over whatever the artist authored — authored flags may only narrow the
     // current state, never re-enable it.
     if let Some(cfg) = node.kind.mesh_shadow() {
@@ -4320,16 +4321,21 @@ pub async fn load_glb_under(
     // A transparent mesh is built with transparency geometry only (above), so it
     // must NOT enter the shadow pass — that pass draws from VISIBILITY geometry
     // (`shadows/render_pass.rs`), which transparent meshes lack →
-    // `VisibilityGeometryBufferNotFound`. Matches `MeshShadowConfig::
-    // TRANSPARENT_DEFAULT` (transparent = no cast / no receive); the bundle's
-    // geometry-only glb carries no per-mesh shadow flags, so set them here.
+    // `VisibilityGeometryBufferNotFound`. The bundle's geometry-only glb carries
+    // no per-mesh shadow flags, so set them here. Built-in materials don't
+    // receive either (`MeshShadowConfig::TRANSPARENT_DEFAULT`); a custom one
+    // decides in its own light loop, so the node's `receive` flag stands.
     if transparent {
+        let receive = matches!(
+            renderer.materials.get(material),
+            Ok(awsm_renderer::materials::Material::Custom(_))
+        );
         for &k in &keys {
             let _ = renderer.set_mesh_shadow_flags(
                 k,
                 awsm_renderer::shadows::MeshShadowFlags {
                     cast: false,
-                    receive: false,
+                    receive,
                 },
             );
         }

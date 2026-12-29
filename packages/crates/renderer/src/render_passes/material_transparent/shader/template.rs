@@ -203,13 +203,10 @@ impl ShaderTemplateTransparentMaterialIncludes {
 /// lighting, or when it is a custom material with `light_access`, whose
 /// `material_pixel_light_shadow` does.
 fn samples_shadows(cache_key: &ShaderCacheKeyMaterialTransparent) -> bool {
-    match cache_key.dynamic_shader.as_ref() {
-        Some(d) => {
-            crate::dynamic_materials::ShaderIncludeFlags::for_custom(d.shader_includes).light_access
-        }
-        None => {
-            crate::dynamic_materials::ShaderIncludeFlags::for_base(cache_key.base).apply_lighting
-        }
+    let inc = include_flags(cache_key);
+    match cache_key.dynamic_shader {
+        Some(_) => inc.light_access,
+        None => inc.apply_lighting,
     }
 }
 
@@ -238,15 +235,12 @@ pub struct ShaderTemplateTransparentMaterialBindGroups {
     /// always `false` so `apply_sscs`'s body is never emitted), but the shared
     /// shadow template references the field, so it must exist. Dummy `1`.
     pub sscs_step_count: u32,
-    /// Emit the shadow SAMPLING block only when this material runs
-    /// first-party lighting (`inc.apply_lighting`) — the only caller of
-    /// `sample_shadow_*`. Custom materials force it off. The shadow bind
-    /// group + structs stay (ABI). Parity with the opaque path.
+    /// Emit the shadow SAMPLING block only when this material calls
+    /// `sample_shadow_*` (see [`samples_shadows`]). The shadow bind group +
+    /// structs stay (ABI).
     pub needs_shadow_sampling: bool,
-    /// Emit the cascade-debug overlay (`debug_cascade_tint`). Same
-    /// `inc.apply_lighting` gate as `needs_shadow_sampling` here (transparent
-    /// always inline-samples when it lights); a separate flag because the
-    /// opaque path drops the sampler block but keeps the overlay.
+    /// Emit the cascade-debug overlay (`debug_cascade_tint`): only for
+    /// first-party lighting, which is what calls it.
     pub needs_cascade_debug: bool,
     /// Depth convention (003) — read by the shared SSCS body in
     /// `shared_wgsl/shadow/bind_groups.wgsl` (inert here: `sscs_available`
@@ -258,13 +252,7 @@ pub struct ShaderTemplateTransparentMaterialBindGroups {
 impl ShaderTemplateTransparentMaterialBindGroups {
     /// Creates a bind group template from the cache key.
     pub fn new(cache_key: &ShaderCacheKeyMaterialTransparent) -> Self {
-        // Same include resolution as the main transparent template, so the
-        // shadow-sampling gate matches `apply_lighting`'s presence.
-        let inc = if let Some(d) = cache_key.dynamic_shader.as_ref() {
-            crate::dynamic_materials::ShaderIncludeFlags::for_custom(d.shader_includes)
-        } else {
-            crate::dynamic_materials::ShaderIncludeFlags::for_base(cache_key.base)
-        };
+        let inc = include_flags(cache_key);
         Self {
             texture_pool_arrays_len: cache_key.texture_pool_arrays_len,
             texture_pool_samplers_len: cache_key.texture_pool_samplers_len,

@@ -52,7 +52,7 @@ same `MAX_BUCKET_ENTRIES` cap; overflow is the same hard error. See
 ```wgsl
 struct TransparentShadingInput {
     world_position: vec3<f32>,
-    world_normal: vec3<f32>,
+    world_normal: vec3<f32>,          // normalized (since 0.52), facing the viewed side
     world_tangent: vec4<f32>,         // (xyz: tangent, w: bitangent sign ±1)
     surface_to_camera: vec3<f32>,     // normalized
     front_facing: bool,
