@@ -1288,6 +1288,88 @@ fn custom_froxel_lights_accessors_validate() {
     }
 }
 
+#[test]
+fn custom_opaque_can_reflect() {
+    // `material_reflect` compiles with and without SSR. With it, what the
+    // material says is stored in the descriptor the SSR passes read, and it
+    // gets back the share of the reflection that the trace leaves over.
+    let dyn_id = MaterialShaderId::from_dynamic_raw(MaterialShaderId::DYNAMIC_START);
+    let mut bucket_entries = crate::dynamic_materials::first_party_bucket_entries();
+    bucket_entries.push(BucketEntry {
+        shader_id: dyn_id,
+        base: ShadingBase::Custom,
+        pbr_features: awsm_renderer_materials::pbr::PbrFeatures::default().bits(),
+        name: "wet".to_string(),
+    });
+    let trace = include_str!("render_passes/ssr/shader/ssr_wgsl/trace.wgsl");
+    let constant = |name: &str| {
+        let start = trace.find(name).expect(name) + name.len();
+        trace[start..].split(';').next().unwrap_or_default().trim()
+    };
+    let gate = constant("const SSR_SPREAD_GATE: f32 =");
+    let cutoff = constant("const SSR_SPREAD_CUTOFF: f32 =");
+    for ssr in [true, false] {
+        for (msaa, mips) in CONFIGS {
+            let key = ShaderCacheKeyMaterialOpaque {
+                write_ssr_descriptor: ssr,
+                reverse_z: false,
+                texture_pool_arrays_len: 1,
+                texture_pool_samplers_len: 1,
+                msaa_sample_count: msaa,
+                mipmaps: mips,
+                max_shadow_casters: 4,
+                sscs_enabled: false,
+                sscs_step_count: 16,
+                shader_id: dyn_id,
+                base: ShadingBase::Custom,
+                owns_skybox: false,
+                pbr_features: awsm_renderer_materials::pbr::PbrFeatures::default().bits(),
+                dispatch_hash: 1,
+                dynamic_shader: Some(DynamicShaderInfo {
+                    shader_includes: awsm_renderer_materials::ShaderIncludes::empty(),
+                    struct_decl: "struct MaterialData { _pad: u32, };".to_string(),
+                    loader_decl:
+                        "fn material_data_load(byte_offset: u32) -> MaterialData { return MaterialData(0u); }"
+                            .to_string(),
+                    wgsl_fragment: "let keep = material_reflect(vec3<f32>(0.04), 0.1);\n\
+                        return OpaqueShadingOutput(vec3<f32>(keep), 1.0);"
+                        .to_string(),
+                }),
+                bucket_entries: bucket_entries.clone(),
+            };
+            let label = format!("opaque/custom-reflect ssr={ssr} msaa={msaa:?} mips={mips}");
+            let src = render(&key, &label);
+            naga_validate(&src, &label);
+            // Every arm that shades clears it, calls the material and reads it:
+            // the one kernel, or with MSAA the inside and the edge samples.
+            let arms = match (ssr, msaa) {
+                (false, _) => 0,
+                (true, None) => 1,
+                (true, Some(_)) => 2,
+            };
+            for step in [
+                "g_material_reflection = vec4<f32>(0.0);",
+                "ssr_reflectivity = g_material_reflection.rgb;",
+                "ssr_spread = g_material_reflection.a;",
+            ] {
+                assert_eq!(src.matches(step).count(), arms, "{label}: {step}");
+            }
+            assert_eq!(
+                src.contains("g_material_reflection = vec4<f32>(r, s);"),
+                ssr,
+                "{label}: material_reflect must store what it is given"
+            );
+            // The trace adds `reflectivity * (1 - ramp)`; what the material
+            // keeps has to be that same ramp, or the environment counts twice.
+            assert_eq!(
+                src.contains(&format!("return smoothstep({gate}, {cutoff}, s);")),
+                ssr,
+                "{label}: material_reflect must return the ramp the SSR trace leaves over"
+            );
+        }
+    }
+}
+
 pub(crate) fn transparent_first_party_key(
     base: ShadingBase,
     msaa: Option<u32>,
@@ -1329,7 +1411,9 @@ fn transparent_custom_with_light_access_gets_lights_and_shadows() {
             c += s.radiance * s.n_dot_l * material_pixel_light_shadow(input, i);\n\
         }\n\
         return TransparentShadingOutput(vec4<f32>(c * 0.5, 0.5));";
-    let plain = "return TransparentShadingOutput(vec4<f32>(0.5));";
+    // `material_reflect` does nothing here, but has to compile.
+    let plain =
+        "return TransparentShadingOutput(vec4<f32>(0.5 * material_reflect(vec3<f32>(0.04), 0.1)));";
     for (includes, fragment, has) in [(S::LIGHT_ACCESS, lit, true), (S::empty(), plain, false)] {
         // Plain, MSAA, under TAA, and the HUD drawn after TAA's resolve.
         for (msaa, reactive, hud_post) in [
@@ -4723,6 +4807,7 @@ fn forward_opaque_modules_validate() {
                     let s = light_sample(material_pixel_light(input, i), input.world_normal, input.world_position);
                     c += s.radiance * s.n_dot_l * material_pixel_light_shadow(input, i);
                 }
+                c *= material_reflect(vec3<f32>(0.04), 0.1);
                 return OpaqueShadingOutput(c, 1.0);"
                 .to_string(),
         });

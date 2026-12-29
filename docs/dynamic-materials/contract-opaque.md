@@ -408,6 +408,36 @@ is **not** a shared module — it lives in the unlit material fragment
 already loaded your `MaterialData` for you, so direct calls to these are
 rarely needed.
 
+### Screen-space reflections: `material_reflect`
+
+When [SSR](../../packages/crates/renderer/src/post_process.rs) is on, a custom
+material takes part by saying what the pixel reflects (since 0.53). It needs no
+include:
+
+```wgsl
+// includes: ["ibl"], for sample_ibl_specular
+let n_dot_v = saturate(dot(n, v));
+let f = 0.04 + 0.96 * pow(1.0 - n_dot_v, 5.0);          // water, wet stone
+let keep = material_reflect(vec3<f32>(f), roughness);   // rgb: how much; spread: 0 mirror .. 1 diffuse
+col += sample_ibl_specular(reflect(-v, n), roughness) * f * keep;
+```
+
+It returns how much of the material's own environment reflection to keep: SSR
+adds the rest, with the same environment where a ray hits nothing. Keeping all of your own
+as well would count it twice.
+
+- Multiply your environment by the same reflectivity you pass in. Then switching
+  SSR on leaves the brightness under an open sky as it was. (With SSR's
+  `intensity` at 1 and its `spread_cutoff` at 0.6, the defaults.)
+- `keep` is 0 up to a spread of 0.15, where SSR does all of it, and 1 from 0.6,
+  where SSR does nothing. In between they share it.
+- With SSR off, on the forward path and in a blended material, it returns 1.
+- The rays follow the mesh's own normal, not one your material bends. Ripples
+  change how much is reflected, not where the reflection is.
+- Call it from the fragment itself. `wgsl_helpers` are compiled for the alpha,
+  vertex and shadow stages too, which don't have it.
+- A material that never calls it gets no reflections, as before.
+
 ### `shared_wgsl/extras.wgsl`
 
 ```wgsl

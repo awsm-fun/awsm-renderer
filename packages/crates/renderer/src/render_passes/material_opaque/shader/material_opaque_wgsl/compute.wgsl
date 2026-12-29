@@ -414,7 +414,14 @@ fn cs_opaque(
             dyn_material,
             (material_mesh_meta.receive_shadows & material_mesh_meta.shadow_receiver_gate),
         );
+        {% if write_ssr_descriptor %}
+        g_material_reflection = vec4<f32>(0.0);
+        {% endif %}
         let dyn_out = custom_shade_dynamic(dyn_input);
+        {% if write_ssr_descriptor %}
+        ssr_reflectivity = g_material_reflection.rgb;
+        ssr_spread = g_material_reflection.a;
+        {% endif %}
         color = dyn_out.color;
         base_alpha = dyn_out.alpha;
     {% endif %}
@@ -824,7 +831,14 @@ fn shade_sample(
             dyn_material,
             (sample_mesh_meta.receive_shadows & sample_mesh_meta.shadow_receiver_gate),
         );
+        {% if write_ssr_descriptor %}
+        g_material_reflection = vec4<f32>(0.0);
+        {% endif %}
         let dyn_out = custom_shade_dynamic(dyn_input);
+        {% if write_ssr_descriptor %}
+        ssr_reflectivity = g_material_reflection.rgb;
+        ssr_spread = g_material_reflection.a;
+        {% endif %}
         color = dyn_out.color;
         base_alpha = dyn_out.alpha;
     {% endif %}
@@ -1167,7 +1181,14 @@ fn cs_shade(
                 dyn_material,
                 (material_mesh_meta.receive_shadows & material_mesh_meta.shadow_receiver_gate),
             );
+            {% if write_ssr_descriptor %}
+            g_material_reflection = vec4<f32>(0.0);
+            {% endif %}
             let dyn_out = custom_shade_dynamic(dyn_input);
+            {% if write_ssr_descriptor %}
+            ssr_reflectivity = g_material_reflection.rgb;
+            ssr_spread = g_material_reflection.a;
+            {% endif %}
             color = dyn_out.color;
             base_alpha = dyn_out.alpha;
         {% endif %}

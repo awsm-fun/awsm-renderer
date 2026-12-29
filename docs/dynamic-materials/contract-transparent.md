@@ -143,6 +143,8 @@ with these differences:
   The shadow map is sampled here, because the pass that prepares shadows for
   opaque pixels doesn't know this surface. Soft hair, fur and smoke are lit
   this way.
+- **No screen-space reflections.** `material_reflect` compiles, so a material can
+  be shared with an opaque one, but it does nothing and returns 1.
 - **No SSCS** (screen-space contact shadows). The transparent pass
   shadow include compiles SSCS to `return 1.0;` — sampling its own
   depth target would be a feedback loop.

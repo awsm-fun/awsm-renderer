@@ -265,6 +265,12 @@ fn material_pixel_light_shadow(input: TransparentShadingInput, i: u32) -> f32 {
 }
 {% endif %}
 
+// A blended surface has no screen-space reflections: it keeps all of its own
+// environment reflection.
+fn material_reflect(reflectivity: vec3<f32>, spread: f32) -> f32 {
+    return 1.0;
+}
+
 fn custom_shade_transparent_dynamic(input: TransparentShadingInput) -> TransparentShadingOutput {
 {{ dynamic_wgsl_fragment|safe }}
 }
