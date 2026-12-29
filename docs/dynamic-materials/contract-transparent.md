@@ -52,7 +52,7 @@ same `MAX_BUCKET_ENTRIES` cap; overflow is the same hard error. See
 ```wgsl
 struct TransparentShadingInput {
     world_position: vec3<f32>,
-    world_normal: vec3<f32>,
+    world_normal: vec3<f32>,          // normalized (since 0.52), facing the viewed side
     world_tangent: vec4<f32>,         // (xyz: tangent, w: bitangent sign ±1)
     surface_to_camera: vec3<f32>,     // normalized
     front_facing: bool,
@@ -61,6 +61,8 @@ struct TransparentShadingInput {
     color_0: vec4<f32>, color_1: vec4<f32>, …   // COLOR_n  (read via material_vertex_color)
     uv_0: vec2<f32>,    uv_1: vec2<f32>,    …   // TEXCOORD_n (read via material_uv)
     material: MaterialData,           // your auto-generated struct (see opaque docs)
+    frag_coord: vec2<f32>,            // the pixel
+    receive_shadows: u32,             // 1 when the mesh receives shadows
 }
 ```
 
@@ -134,16 +136,16 @@ with these differences:
 - **Image-based lighting works the same way** (since 0.50.2): declare `ibl` and
   call `sample_ibl`, `sample_ibl_diffuse` or `sample_ibl_specular`. The color you
   return is premultiplied, so multiply the result by `alpha` too.
-- **Shadow sampling is available**, but receive-shadow gating is the
-  caller's responsibility — call `apply_lighting(...)` from
-  `shared_wgsl/lighting/apply_lighting.wgsl` only when the mesh's
-  `material_mesh_meta.receive_shadows` bit is set.
+- **Lights and their shadows work the same way** (since 0.52): declare
+  `light_access` and walk `material_pixel_light_count(input)`,
+  `material_pixel_light(input, i)` and `material_pixel_light_shadow(input, i)`,
+  as [in the opaque contract](contract-opaque.md#shared_wgslshadowbind_groupswgsl).
+  The shadow map is sampled here, because the pass that prepares shadows for
+  opaque pixels doesn't know this surface. Soft hair, fur and smoke are lit
+  this way.
 - **No SSCS** (screen-space contact shadows). The transparent pass
   shadow include compiles SSCS to `return 1.0;` — sampling its own
   depth target would be a feedback loop.
-- **No `frame_globals` mesh-light slice path** — the per-mesh light list
-  is opaque-only. Transparents iterate the full punctual-light set via
-  `get_lights_info()`.
 - **`opaque_background` is bound on the transparent pass** (the pre-blit
   opaque render target). Note that the PBR `sample_transmission_background`
   helper needs `frag_pos` + the camera struct, which `TransparentShadingInput`

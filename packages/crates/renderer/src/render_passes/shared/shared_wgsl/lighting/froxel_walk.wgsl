@@ -56,6 +56,11 @@ fn froxel_base_for_pixel(pixel_xy: vec2<f32>, view_z: f32) -> u32 {
 
 // The clamped per-froxel light count for `base` (slot 0, capped at the runtime
 // per-froxel capacity). Centralized so prep + shading read it identically.
+// Without lights the cull pass doesn't run, and slot 0 still counts the lights
+// that were removed.
 fn froxel_light_count(base: u32) -> u32 {
+    if (lights_info.data.x == 0u) {
+        return 0u;
+    }
     return min(lights_storage[base], cull_params.max_per_froxel_capacity);
 }

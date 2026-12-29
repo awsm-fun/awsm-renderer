@@ -1278,6 +1278,10 @@ fn custom_froxel_lights_accessors_validate() {
             "{label}: froxel_walk SSOT not pulled into the custom LIGHT_ACCESS kernel"
         );
         assert!(
+            src.contains("if (lights_info.data.x == 0u) {"),
+            "{label}: the counts of a cull that no longer runs must not be read"
+        );
+        assert!(
             src.contains("fn material_pixel_light("),
             "{label}: custom froxel-light accessor missing"
         );
@@ -1311,6 +1315,56 @@ pub(crate) fn transparent_first_party_key(
         dynamic_shader: None,
         dynamic_vertex_shader: None,
         froxel_slice_count: crate::render_passes::light_culling::buffers::DEFAULT_SLICE_COUNT,
+    }
+}
+
+#[test]
+fn transparent_custom_with_light_access_gets_lights_and_shadows() {
+    // The same loop an opaque custom material writes. Without `light_access`
+    // neither the helpers nor the shadow sampling are in the module.
+    use awsm_renderer_materials::ShaderIncludes as S;
+    let lit = "var c = vec3<f32>(0.0);\n\
+        for (var i = 0u; i < material_pixel_light_count(input); i = i + 1u) {\n\
+            let s = light_sample(material_pixel_light(input, i), input.world_normal, input.world_position);\n\
+            c += s.radiance * s.n_dot_l * material_pixel_light_shadow(input, i);\n\
+        }\n\
+        return TransparentShadingOutput(vec4<f32>(c * 0.5, 0.5));";
+    let plain = "return TransparentShadingOutput(vec4<f32>(0.5));";
+    for (includes, fragment, has) in [(S::LIGHT_ACCESS, lit, true), (S::empty(), plain, false)] {
+        // Plain, MSAA, under TAA, and the HUD drawn after TAA's resolve.
+        for (msaa, reactive, hud_post) in [
+            (None, false, false),
+            (Some(4), false, false),
+            (None, true, false),
+            (None, false, true),
+        ] {
+            let mut key = transparent_first_party_key(ShadingBase::Custom, msaa);
+            key.reactive = reactive;
+            key.hud_post = hud_post;
+            key.dynamic_shader = Some(DynamicShaderInfo {
+                shader_includes: includes,
+                struct_decl: "struct MaterialData { _pad: u32, };".to_string(),
+                loader_decl:
+                    "fn material_data_load(byte_offset: u32) -> MaterialData { return MaterialData(0u); }"
+                        .to_string(),
+                wgsl_fragment: fragment.to_string(),
+            });
+            let label =
+                format!("transparent/custom-lit={has} msaa={msaa:?} taa={reactive} hud={hud_post}");
+            let src = ShaderTemplateMaterialTransparent::try_from(&key)
+                .unwrap_or_else(|e| panic!("{label}: template build failed: {e:?}"))
+                .into_source()
+                .unwrap_or_else(|e| panic!("{label}: render failed: {e:?}"));
+            naga_validate(&src, &label);
+            // Unit length, as an opaque custom material gets it.
+            assert!(src.contains("normalize(world_normal),"), "{label}: normal");
+            for name in [
+                "fn material_pixel_light_shadow(",
+                "fn sample_shadow_directional(",
+            ] {
+                assert_eq!(src.contains(name), has, "{label}: {name}");
+            }
+        }
     }
 }
 
