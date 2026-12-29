@@ -179,12 +179,10 @@ async () => {
   // detail pair tiles once per 4 m panel: 84 m plane / 4 m = scale 21. The
   // full-floor albedo/emissive keep their 0-1 mapping (disc mask + band).
   await d({ cmd: 'set_node_texture_transform', node: floor, slot: 'metallic_roughness', scale: [21, 21], wrap_u: 'repeat', wrap_v: 'repeat' });
-  // Artistic SSR damping (ssr_mask multiplies the fresnel-weighted
-  // reflectivity handed to SSR): at 1.0 the floor reads "glass-flooded" —
-  // the reflected red band competes with the real one and the hex material
-  // drowns. 0.7 keeps the signature wet look while letting the hex panels
-  // read and the pads pop. Verified A/B at David-angle + grazing.
-  await d({ cmd: 'set_builtin_param', node: floor, param: 'ssr_mask', value: [0.7] });
+  // Artistic SSR damping (ssr_mask multiplies the reflectivity handed to
+  // SSR). It was 0.7 while SSR gave this semi-gloss floor a mirror's
+  // reflectivity; since 0.54 the reflection is about half as strong by itself.
+  await d({ cmd: 'set_builtin_param', node: floor, param: 'ssr_mask', value: [0.95] });
 
   // ---------- wall rings: ONE torus, duplicated, per-dup tint ----------
   // Roblox WALL_RINGS palette, bottom -> top.

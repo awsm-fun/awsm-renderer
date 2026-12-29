@@ -47,11 +47,13 @@ impl Eq for PostProcessing {}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ssr {
     pub enabled: bool,
+    /// How strongly the traced scene replaces the environment (0..2, 1 = as is).
     pub intensity: f32,
     pub max_distance: f32,
     pub thickness: f32,
     pub max_steps: u32,
-    /// Skip SSR above this reflection spread (0 mirror … 1 diffuse) → IBL.
+    /// Don't trace above this reflection spread (0 mirror … 1 diffuse): such a
+    /// pixel reflects the environment. From 0.6 nothing is traced.
     pub spread_cutoff: f32,
     pub edge_fade: f32,
     /// 0.5 = half-res + upsample, 1.0 = full. Structural (recompiles).

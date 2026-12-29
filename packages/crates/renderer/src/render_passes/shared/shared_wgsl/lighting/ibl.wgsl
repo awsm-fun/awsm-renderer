@@ -67,6 +67,9 @@ fn sample_ibl(
 
     let f0 = mix(vec3<f32>(0.04), albedo, metallic);
     let diffuse = irradiance * albedo * (1.0 - metallic);
-    let specular = prefiltered * (f0 * lut.x + vec3<f32>(lut.y));
+    // The last factor: light that bounces more than once, which the LUT leaves
+    // out (see `pbr_env_reflectivity`).
+    let bounces = 1.0 + f0 * (1.0 / max(lut.x + lut.y, 0.1) - 1.0);
+    let specular = prefiltered * (f0 * lut.x + vec3<f32>(lut.y)) * bounces;
     return diffuse + specular;
 }
