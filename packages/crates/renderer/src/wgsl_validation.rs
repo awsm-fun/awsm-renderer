@@ -1639,7 +1639,7 @@ fn weighted_blend_shaders_validate() {
                     .unwrap();
                 naga_validate(&src, &label);
                 assert_eq!(
-                    src.contains("@location(1) weight: f32"),
+                    src.contains("@location(1) light: vec4<f32>"),
                     weighted,
                     "{label}"
                 );
@@ -1668,11 +1668,17 @@ fn weighted_blend_shaders_validate() {
     use crate::render_passes::weighted_blend::shader::{
         cache_key::ShaderCacheKeyWeightedBlend, template::ShaderTemplateWeightedBlend,
     };
-    let src = ShaderTemplateWeightedBlend::try_from(&ShaderCacheKeyWeightedBlend {})
-        .unwrap()
-        .into_source()
-        .unwrap();
-    naga_validate(&src, "weighted blend composite");
+    for multisampled in [false, true] {
+        let src =
+            ShaderTemplateWeightedBlend::try_from(&ShaderCacheKeyWeightedBlend { multisampled })
+                .unwrap()
+                .into_source()
+                .unwrap();
+        naga_validate(
+            &src,
+            &format!("weighted blend composite multisampled={multisampled}"),
+        );
+    }
 }
 
 #[test]

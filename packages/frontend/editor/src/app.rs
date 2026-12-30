@@ -2499,8 +2499,8 @@ fn grade_command(patch: GradePatch) -> EditorCommand {
 fn dispatch_grade(patch: GradePatch) {
     spawn_local(async move {
         if let Err(e) = controller().dispatch(grade_command(patch)).await {
-            tracing::error!("SetPostProcess (grade): {e}");
-            Toast::error(format!("Colour grade: {e}"));
+            tracing::error!("SetPostProcess: {e}");
+            Toast::error(format!("Post-processing: {e}"));
         }
     });
 }

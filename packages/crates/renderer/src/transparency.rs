@@ -27,7 +27,7 @@ pub enum Transparency {
     /// and intersecting surfaces are fine, but several strongly covering layers
     /// mix instead of hiding one another.
     ///
-    /// Takes one or two more render passes and their targets, on frames with
+    /// Takes two more render passes and their targets, on frames with
     /// such a surface only (see `docs/TRANSPARENCY.md`).
     WeightedBlended,
 }
@@ -93,18 +93,15 @@ impl AwsmRenderer {
             return Ok(());
         }
         if self.render_passes.weighted_blend.is_none() {
-            self.render_passes.weighted_blend = Some(WeightedBlendRenderPass::new(
+            self.render_passes.weighted_blend = Some(WeightedBlendRenderPass::new());
+        }
+        if let Some(pass) = self.render_passes.weighted_blend.as_mut() {
+            pass.ensure_pipeline(
                 &self.gpu,
                 &mut self.bind_group_layouts,
                 &mut self.pipeline_layouts,
-            )?);
-        }
-        if let Some(pass) = self.render_passes.weighted_blend.as_mut() {
-            pass.ensure_pipelines(
-                &self.gpu,
                 &mut self.shaders,
                 &mut self.pipelines.render,
-                &self.pipeline_layouts,
                 &self.render_textures.formats,
                 self.anti_aliasing.msaa_sample_count,
             )
@@ -118,5 +115,10 @@ impl AwsmRenderer {
             pass.retire_targets(&self.gpu);
             self.pipelines.render.release_reserved(pass.pipeline_keys());
         }
+        // A mesh that still has such a pipeline would be drawn nowhere.
+        self.render_passes
+            .material_transparent
+            .pipelines
+            .forget_weighted();
     }
 }

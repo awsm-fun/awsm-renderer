@@ -343,7 +343,7 @@ pub async fn run_all() {
         }
     }
 
-    // ── 28. weighted blended transparency. ──────────────────────────────────
+    // ── 29. weighted blended transparency. ──────────────────────────────────
     if filter
         .as_ref()
         .is_none_or(|f| f.iter().any(|f| f == "weighted-transparency"))
@@ -4507,11 +4507,11 @@ async fn grade_live_changes() -> Result<String> {
     ))
 }
 
-/// Check 28 — `weighted-transparency`. Two blended quads swap places by a hair:
+/// Check 29 — `weighted-transparency`. Two blended quads swap places by a hair:
 /// sorted, the picture jumps; weighted, it doesn't. One layer alone looks as if
-/// sorted, an opaque surface hides what is behind it, and changes of the setting,
-/// of a material, of the HUD flag, of MSAA and of the size show on a running
-/// scene.
+/// sorted, an opaque surface hides what is behind it and has a clean edge, and
+/// added light stays about as bright. Changes of the setting, of a material, of
+/// the HUD flag, of MSAA and of the size show on a running scene.
 async fn weighted_transparency(
     opaque_path: awsm_renderer::features::OpaquePath,
     msaa: bool,
@@ -4747,6 +4747,89 @@ async fn weighted_transparency(
             .map_err(|e| anyhow!("move: {e}"))?;
         let alone = settled(r, &canvas, "one layer again").await?;
         near("one layer again", alone, one_sorted)?;
+        r.remove_mesh(red_mesh);
+
+        // Light that is only added: exact alone, and not multiplied by the
+        // smoke far behind it.
+        let glow = custom_material(
+            r,
+            "glow",
+            MaterialAlphaMode::Blend,
+            "return TransparentShadingOutput(vec4<f32>(0.0, 0.3, 0.0, 0.0));",
+            None,
+        )?;
+        let glow = r
+            .materials
+            .insert(glow, &r.textures, &r.dynamic_materials, &r.extras_pool);
+        let (glow, _) = add(r, 4.0, glow)?;
+        r.commit_load(|_| {}).await.map_err(set)?;
+        let mut lights = Vec::new();
+        let smoke = insert(r, MaterialAlphaMode::Blend, [0.0, 0.0, 0.0, 0.5]);
+        for with_smoke in [false, true] {
+            if with_smoke {
+                add(r, 0.6, smoke)?;
+            }
+            for mode in [Transparency::Sorted, Transparency::WeightedBlended] {
+                r.set_transparency(mode).await.map_err(set)?;
+                lights.push(settled(r, &canvas, "a glow").await?);
+            }
+        }
+        near("a glow alone", lights[1], lights[0])?;
+        if lights[3][1].abs_diff(lights[2][1]) > 30 {
+            return Err(anyhow!(
+                "a glow in front of smoke: sorted, weighted: {:?}",
+                &lights[2..]
+            ));
+        }
+        r.remove_mesh(glow);
+
+        // A black bar in front of black smoke and a white wall: its edge is not
+        // brighter than when sorted.
+        let white = insert(r, MaterialAlphaMode::Opaque, [1.0; 4]);
+        let black = insert(r, MaterialAlphaMode::Opaque, [0.0, 0.0, 0.0, 1.0]);
+        let dense = insert(r, MaterialAlphaMode::Blend, [0.0, 0.0, 0.0, 0.9]);
+        add(r, 0.5, white)?;
+        add(r, 0.7, dense)?;
+        r.commit_load(|_| {}).await.map_err(set)?;
+        let smoke = settled(r, &canvas, "smoke").await?;
+        let (_, bar) = add(r, 2.0, black)?;
+        r.transforms
+            .set_local(
+                bar,
+                Transform {
+                    scale: Vec3::new(0.15, 0.4, 1.0),
+                    rotation: glam::Quat::from_rotation_z(0.2),
+                    ..at(2.0)
+                },
+            )
+            .map_err(|e| anyhow!("move: {e}"))?;
+        r.commit_load(|_| {}).await.map_err(set)?;
+        let mut brightest = Vec::new();
+        for mode in [Transparency::Sorted, Transparency::WeightedBlended] {
+            r.set_transparency(mode).await.map_err(set)?;
+            let inside = settled(r, &canvas, "a bar").await?;
+            if inside[0] > 5 || smoke[0] < 40 {
+                return Err(anyhow!("a bar {inside:?} in front of smoke {smoke:?}"));
+            }
+            let pixels = read_canvas(&canvas)?;
+            let width = canvas.width() as usize;
+            let (x, y) = (width / 2, canvas.height() as usize / 2);
+            brightest.push(
+                (y - 30..y + 30)
+                    .flat_map(|y| (x - 30..x + 30).map(move |x| (y * width + x) * 4))
+                    .map(|i| pixels[i])
+                    .max()
+                    .unwrap_or(0),
+            );
+        }
+        // On the forward path the edge is clean. On the other one the opaque
+        // picture is resolved before anything blended is drawn, so it isn't.
+        let limit = if forward { smoke[0] } else { brightest[0] };
+        if brightest[1] > limit + 4 {
+            return Err(anyhow!(
+                "an edge in front of smoke {smoke:?} shines: sorted, weighted: {brightest:?}"
+            ));
+        }
         Ok(format!(
             "swapped by a hair: weighted {:?} / {:?}, sorted {:?} / {:?}",
             weighted.0, weighted.1, sorted.0, sorted.1
@@ -5187,10 +5270,25 @@ fn custom_cutout(
     name: &str,
     alpha: &str,
 ) -> Result<awsm_renderer::materials::Material> {
+    custom_material(
+        renderer,
+        name,
+        awsm_renderer::materials::MaterialAlphaMode::Mask { cutoff: 0.5 },
+        "return OpaqueShadingOutput(vec3<f32>(0.0, 1.0, 0.0), 1.0);",
+        Some(format!("return {alpha};")),
+    )
+}
+
+/// A custom material without uniforms or textures.
+fn custom_material(
+    renderer: &mut AwsmRenderer,
+    name: &str,
+    alpha_mode: awsm_renderer::materials::MaterialAlphaMode,
+    fragment: &str,
+    alpha_wgsl: Option<String>,
+) -> Result<awsm_renderer::materials::Material> {
     use awsm_renderer::dynamic_materials::MaterialRegistration;
-    use awsm_renderer::materials::MaterialAlphaMode;
     use awsm_renderer_materials::dynamic::DynamicMaterial;
-    let alpha_mode = MaterialAlphaMode::Mask { cutoff: 0.5 };
     let shader_id = renderer
         .register_material(MaterialRegistration {
             name: name.to_string(),
@@ -5198,13 +5296,13 @@ fn custom_cutout(
             double_sided: false,
             layout: Default::default(),
             layout_hash: 1,
-            wgsl_fragment: "return OpaqueShadingOutput(vec3<f32>(0.0, 1.0, 0.0), 1.0);".to_string(),
+            wgsl_fragment: fragment.to_string(),
             wgsl_hash: 1,
             buffer_defaults: Vec::new(),
             uniform_defaults: Vec::new(),
             shader_includes: Default::default(),
             fragment_inputs: Default::default(),
-            alpha_wgsl: Some(format!("return {alpha};")),
+            alpha_wgsl,
             wgsl_vertex: None,
             wgsl_helpers: None,
         })

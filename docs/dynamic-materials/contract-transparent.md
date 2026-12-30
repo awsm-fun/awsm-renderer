@@ -169,7 +169,8 @@ That is the default. With `Transparency::WeightedBlended`
 ([TRANSPARENCY.md](../TRANSPARENCY.md)) nothing is sorted: the renderer weights
 the colour you return by its depth, sums up all layers and lays the average over
 the scene. The contract is the same, premultiplied colour and alpha included, so
-a material doesn't have to know which of the two is on.
+a material doesn't have to know which of the two is on. Added light (a colour
+beyond the alpha) is summed up on its own and stays about as bright.
 
 ---
 

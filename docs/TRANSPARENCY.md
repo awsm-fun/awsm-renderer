@@ -40,14 +40,19 @@ It works on the default and the [forward path](FORWARD.md), with and without MSA
 ## How it works
 
 The method is McGuire and Bavoil's *Weighted Blended Order-Independent Transparency* (2013). The blended meshes are drawn after
-the rest of the world into two targets that start empty, with the depth test on and depth writes off:
+the rest of the world into two `rgba16float` targets that start empty, with the depth test on and depth writes off:
 
-- the sum of `colour · weight` in RGB (`rgba16float`), and in its alpha how much of the background is left: the
-  product of all `1 - alpha`
-- the sum of `alpha · weight` (`r16float`)
+- the sum of `colour · weight` in RGB, and in its alpha how much of the background is left: the product of all `1 - alpha`
+- the sum of the added light in RGB, and in its alpha the sum of `alpha · weight`
 
-None of these depends on the order. A fullscreen pass then divides the first sum by the second, which is the average colour of
-the layers, and lays it over the scene. How much of the background shows is exact. Which layer dominates is an estimate.
+Neither depends on the order. A fullscreen pass then divides the first sum by the sum of the weights, which is the average
+colour of the layers, and lays it over the scene, with MSAA sample by sample. How much of the background shows is exact. Which
+layer dominates is an estimate.
+
+**Added light** is what a surface has beyond a white one of the same alpha: a glow with alpha 0, a flame with a little. In an
+average by coverage it would get several times too bright as soon as smoke is in the same pixel. The less a surface covers, the
+more of this light goes into the sum of its own. It is dimmed by the square root of what all other layers let through, because nobody
+knows how many of them are in front.
 
 The weight is `(near / depth)^1.5`, where `near` is the distance of the nearest blended mesh, rounded down to a power of two.
 The papers' weights fall much faster and are made for a fixed range of distances. We compared powers from 0 to 6 and one
@@ -66,7 +71,10 @@ of those weights with exact blending, on random layers. The error is the root me
   average. A blended surface with alpha 1 does that too: give it alpha mode `Opaque`.
 - **Faint layers far behind a near one get too little weight**, as in the second row of the table: smoke far behind a pane that is right
   at the camera.
-- **Only added light** (a custom material that returns alpha 0) stays, but it dims the background by up to 0.1% per layer.
+- **Added light** (sparks, flames) is a bit too dark in front of smoke, and too bright behind it.
+- **Extremely faint layers get lost**: one with an alpha below about 0.0003 covers nothing, however many there are.
+- **The edge of something opaque in front of dense smoke** can be bright with MSAA on the default path. That is the same when sorted, and
+  not so on the forward path.
 - **SSR, bloom and depth of field** treat the result like sorted transparency: there is no depth of its own.
 
 ## What it costs
@@ -79,12 +87,12 @@ no longer have to be drawn in the order of their distance. On an M1 Max at 1280x
 
 | | Sorted | Weighted blended |
 | --- | --: | --: |
-| Default path, MSAA 4x | 5.77 ms | 5.89 ms |
-| Default path, no MSAA | 3.19 ms | 3.32 ms |
-| Forward path, MSAA 4x | 4.66 ms | 4.54 ms |
-| Forward path, no MSAA | 2.85 ms | 2.78 ms |
+| Default path, MSAA 4x | 5.76 ms | 6.13 ms |
+| Default path, no MSAA | 3.19 ms | 3.34 ms |
+| Forward path, MSAA 4x | 4.65 ms | 4.76 ms |
+| Forward path, no MSAA | 2.84 ms | 2.82 ms |
 
-Memory: 10 bytes per pixel, and 50 with MSAA 4x (9 MB and 46 MB at 1280x720), from the first frame with a blended mesh until it is turned off.
+Memory: 16 bytes per pixel, and 64 with MSAA 4x (15 MB and 59 MB at 1280x720), from the first frame with a blended mesh until it is turned off.
 
 ## Why not another method
 

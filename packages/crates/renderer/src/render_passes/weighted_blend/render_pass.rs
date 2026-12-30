@@ -29,7 +29,7 @@ use crate::{
         BindGroupLayoutCacheKey, BindGroupLayoutCacheKeyEntry, BindGroupLayoutKey, BindGroupLayouts,
     },
     error::Result,
-    pipeline_layouts::{PipelineLayoutCacheKey, PipelineLayoutKey, PipelineLayouts},
+    pipeline_layouts::{PipelineLayoutCacheKey, PipelineLayouts},
     pipelines::render_pipeline::{RenderPipelineCacheKey, RenderPipelineKey, RenderPipelines},
     render::RenderContext,
     render_passes::weighted_blend::shader::cache_key::ShaderCacheKeyWeightedBlend,
@@ -38,13 +38,13 @@ use crate::{
     shaders::{ShaderCacheKey, Shaders},
 };
 
-/// The sum of the weighted colours, and in the alpha what the layers let through.
-const COLOR_FORMAT: TextureFormat = TextureFormat::Rgba16float;
-/// The sum of the weighted coverages. No other target of the transparent pass
-/// has this format, see [`is_weighted`].
-const WEIGHT_FORMAT: TextureFormat = TextureFormat::R16float;
+/// The format of both targets: the light needs the range of a half float.
+const FORMAT: TextureFormat = TextureFormat::Rgba16float;
 
 /// The targets a blended mesh writes: neither blending depends on the order.
+///
+/// 0. The sum of the weighted colours, and in the alpha what the layers let through.
+/// 1. The sum of the light the layers add, and in the alpha of the weighted coverages.
 pub(crate) fn mesh_targets() -> [ColorTargetState; 2] {
     let add = || {
         BlendComponent::new()
@@ -57,158 +57,142 @@ pub(crate) fn mesh_targets() -> [ColorTargetState; 2] {
         .with_dst_factor(BlendFactor::OneMinusSrcAlpha)
         .with_operation(BlendOperation::Add);
     [
-        ColorTargetState::new(COLOR_FORMAT).with_blend(BlendState {
+        ColorTargetState::new(FORMAT).with_blend(BlendState {
             color: add(),
             alpha: let_through,
         }),
-        ColorTargetState::new(WEIGHT_FORMAT).with_blend(BlendState::new(add(), add())),
+        ColorTargetState::new(FORMAT).with_blend(BlendState {
+            color: add(),
+            alpha: add(),
+        }),
     ]
 }
 
-/// Whether a pipeline of the transparent pass draws into [`mesh_targets`].
+/// Whether a pipeline of the transparent pass draws into [`mesh_targets`]. The
+/// blending of the first one is like no other's.
 pub(crate) fn is_weighted(key: &RenderPipelineCacheKey) -> bool {
-    key.fragment_targets
-        .get(1)
-        .is_some_and(|target| target.format == WEIGHT_FORMAT)
+    key.fragment_targets.first() == Some(&mesh_targets()[0])
 }
 
 /// The passes of [`Transparency::WeightedBlended`](crate::transparency::Transparency).
 pub struct WeightedBlendRenderPass {
-    layout_key: BindGroupLayoutKey,
-    pipeline_layout_key: PipelineLayoutKey,
-    pipelines: Option<CompositePipelines>,
+    pipelines: Vec<CompositePipeline>,
     /// Made on the first frame that draws such a mesh.
     targets: Option<Targets>,
 }
 
-struct CompositePipelines {
-    /// Into the picture, or under MSAA into what it is resolved to.
-    single: RenderPipelineKey,
-    /// Under MSAA: into the picture, for whoever draws into it afterwards.
-    multisampled: Option<RenderPipelineKey>,
+/// The composite for one MSAA mode.
+struct CompositePipeline {
+    msaa_sample_count: Option<u32>,
+    bind_group_layout: BindGroupLayoutKey,
+    key: RenderPipelineKey,
 }
 
 struct Targets {
     size: (u32, u32),
     msaa_sample_count: Option<u32>,
     color: Target,
-    weight: Target,
+    light: Target,
     bind_group: web_sys::GpuBindGroup,
 }
 
 struct Target {
-    /// What the composite reads.
     texture: web_sys::GpuTexture,
     view: web_sys::GpuTextureView,
-    /// Under MSAA: what is drawn into, and resolved to `texture`.
-    multisampled: Option<(web_sys::GpuTexture, web_sys::GpuTextureView)>,
 }
 
 impl Target {
     fn new(
         gpu: &AwsmRendererWebGpu,
         label: &str,
-        format: TextureFormat,
         (width, height): (u32, u32),
         msaa_sample_count: Option<u32>,
     ) -> std::result::Result<Self, AwsmRenderTextureError> {
-        let create = |usage, sample_count: Option<u32>| {
-            let mut descriptor =
-                TextureDescriptor::new(format, Extent3d::new(width, Some(height), Some(1)), usage)
-                    .with_label(label);
-            if let Some(count) = sample_count {
-                descriptor = descriptor.with_sample_count(count);
-            }
-            let texture = gpu
-                .create_texture(&descriptor.into())
-                .map_err(AwsmRenderTextureError::CreateTexture)?;
-            let view = texture.create_view().map_err(|e| {
-                AwsmRenderTextureError::CreateTextureView(format!("{label}: {e:?}"))
-            })?;
-            Ok((texture, view))
-        };
-        let attachment = TextureUsage::new().with_render_attachment();
-        let multisampled = msaa_sample_count
-            .map(|count| create(attachment, Some(count)))
-            .transpose()?;
-        let (texture, view) = create(
+        let mut descriptor = TextureDescriptor::new(
+            FORMAT,
+            Extent3d::new(width, Some(height), Some(1)),
             TextureUsage::new()
                 .with_render_attachment()
                 .with_texture_binding(),
-            None,
-        )?;
-        Ok(Self {
-            texture,
-            view,
-            multisampled,
-        })
+        )
+        .with_label(label);
+        if let Some(count) = msaa_sample_count {
+            descriptor = descriptor.with_sample_count(count);
+        }
+        let texture = gpu
+            .create_texture(&descriptor.into())
+            .map_err(AwsmRenderTextureError::CreateTexture)?;
+        let view = texture
+            .create_view()
+            .map_err(|e| AwsmRenderTextureError::CreateTextureView(format!("{label}: {e:?}")))?;
+        Ok(Self { texture, view })
     }
 
-    /// Cleared to `clear`; only the resolved one is kept.
     fn attachment<'a, 'b>(&'a self, clear: &'b Color) -> ColorAttachment<'a, 'b> {
-        match &self.multisampled {
-            Some((_, view)) => ColorAttachment::new(view, LoadOp::Clear, StoreOp::Discard)
-                .with_resolve_target(&self.view),
-            None => ColorAttachment::new(&self.view, LoadOp::Clear, StoreOp::Store),
-        }
-        .with_clear_color(clear)
+        ColorAttachment::new(&self.view, LoadOp::Clear, StoreOp::Store).with_clear_color(clear)
     }
+}
 
-    fn retire(self, gpu: &AwsmRendererWebGpu) {
-        gpu.retire_texture(self.texture);
-        if let Some((texture, _)) = self.multisampled {
-            gpu.retire_texture(texture);
-        }
+impl Default for WeightedBlendRenderPass {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 impl WeightedBlendRenderPass {
-    pub fn new(
+    pub fn new() -> Self {
+        Self {
+            pipelines: Vec::new(),
+            targets: None,
+        }
+    }
+
+    /// Makes the composite's pipeline for this MSAA mode (reserves it before the
+    /// first commit, like every pipeline).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn ensure_pipeline(
+        &mut self,
         gpu: &AwsmRendererWebGpu,
         bind_group_layouts: &mut BindGroupLayouts,
         pipeline_layouts: &mut PipelineLayouts,
-    ) -> Result<Self> {
+        shaders: &mut Shaders,
+        pipelines: &mut RenderPipelines,
+        formats: &RenderTextureFormats,
+        msaa_sample_count: Option<u32>,
+    ) -> Result<()> {
+        // One reserved for another mode was never made: it isn't needed.
+        self.pipelines.retain(|pipeline| {
+            pipeline.msaa_sample_count == msaa_sample_count
+                || pipelines.release_reserved([pipeline.key]) == 0
+        });
+        if self.pipeline(msaa_sample_count).is_some() {
+            return Ok(());
+        }
         let texture = || BindGroupLayoutCacheKeyEntry {
             resource: BindGroupLayoutResource::Texture(
                 TextureBindingLayout::new()
                     .with_view_dimension(TextureViewDimension::N2d)
-                    .with_sample_type(TextureSampleType::UnfilterableFloat),
+                    .with_sample_type(TextureSampleType::UnfilterableFloat)
+                    .with_multisampled(msaa_sample_count.is_some()),
             ),
             visibility_vertex: false,
             visibility_fragment: true,
             visibility_compute: false,
         };
-        let layout_key = bind_group_layouts.get_key(
+        let bind_group_layout = bind_group_layouts.get_key(
             gpu,
             BindGroupLayoutCacheKey {
                 entries: vec![texture(), texture()],
             },
         )?;
-        let pipeline_layout_key = pipeline_layouts.get_key(
+        let pipeline_layout = pipeline_layouts.get_key(
             gpu,
             bind_group_layouts,
-            PipelineLayoutCacheKey::new(vec![layout_key]),
+            PipelineLayoutCacheKey::new(vec![bind_group_layout]),
         )?;
-        Ok(Self {
-            layout_key,
-            pipeline_layout_key,
-            pipelines: None,
-            targets: None,
-        })
-    }
-
-    /// Makes the composite's pipelines for this MSAA mode (reserves them before
-    /// the first commit, like every pipeline).
-    pub async fn ensure_pipelines(
-        &mut self,
-        gpu: &AwsmRendererWebGpu,
-        shaders: &mut Shaders,
-        pipelines: &mut RenderPipelines,
-        pipeline_layouts: &PipelineLayouts,
-        formats: &RenderTextureFormats,
-        msaa_sample_count: Option<u32>,
-    ) -> Result<()> {
-        let shader = ShaderCacheKey::from(ShaderCacheKeyWeightedBlend {});
+        let shader = ShaderCacheKey::from(ShaderCacheKeyWeightedBlend {
+            multisampled: msaa_sample_count.is_some(),
+        });
         shaders.ensure_keys(gpu, [shader.clone()]).await?;
         let shader = shaders.get_key(gpu, shader).await?;
         let over = || {
@@ -217,32 +201,33 @@ impl WeightedBlendRenderPass {
                 .with_dst_factor(BlendFactor::OneMinusSrcAlpha)
                 .with_operation(BlendOperation::Add)
         };
-        let single = RenderPipelineCacheKey::new(shader, self.pipeline_layout_key)
+        let mut key = RenderPipelineCacheKey::new(shader, pipeline_layout)
             .with_primitive(PrimitiveState::new())
             .with_push_fragment_targets(vec![
                 ColorTargetState::new(formats.color).with_blend(BlendState::new(over(), over()))
             ]);
-        let mut keys = vec![single.clone()];
-        keys.extend(
-            msaa_sample_count
-                .map(|count| single.with_multisample(MultisampleState::new().with_count(count))),
-        );
+        if let Some(count) = msaa_sample_count {
+            key = key.with_multisample(MultisampleState::new().with_count(count));
+        }
         let keys = pipelines
-            .ensure_keys(gpu, shaders, pipeline_layouts, keys)
+            .ensure_keys(gpu, shaders, pipeline_layouts, vec![key])
             .await?;
-        self.pipelines = Some(CompositePipelines {
-            single: keys[0],
-            multisampled: keys.get(1).copied(),
+        self.pipelines.push(CompositePipeline {
+            msaa_sample_count,
+            bind_group_layout,
+            key: keys[0],
         });
         Ok(())
     }
 
-    pub(crate) fn pipeline_keys(&self) -> Vec<RenderPipelineKey> {
+    fn pipeline(&self, msaa_sample_count: Option<u32>) -> Option<&CompositePipeline> {
         self.pipelines
             .iter()
-            .flat_map(|pipelines| [Some(pipelines.single), pipelines.multisampled])
-            .flatten()
-            .collect()
+            .find(|pipeline| pipeline.msaa_sample_count == msaa_sample_count)
+    }
+
+    pub(crate) fn pipeline_keys(&self) -> impl Iterator<Item = RenderPipelineKey> + '_ {
+        self.pipelines.iter().map(|pipeline| pipeline.key)
     }
 
     /// Makes the targets, or new ones after a change of the size or of MSAA.
@@ -259,29 +244,31 @@ impl WeightedBlendRenderPass {
             return Ok(());
         }
         self.retire_targets(gpu);
-        let target = |label, format| Target::new(gpu, label, format, size, msaa_sample_count);
-        let color = target("Weighted Blend Color", COLOR_FORMAT)?;
-        let weight = target("Weighted Blend Weight", WEIGHT_FORMAT)?;
+        let Some(layout) = self
+            .pipeline(msaa_sample_count)
+            .map(|pipeline| pipeline.bind_group_layout)
+        else {
+            return Ok(());
+        };
+        let color = Target::new(gpu, "Weighted Blend Color", size, msaa_sample_count)?;
+        let light = Target::new(gpu, "Weighted Blend Light", size, msaa_sample_count)?;
+        let entry = |binding, target: &Target| {
+            BindGroupEntry::new(
+                binding,
+                BindGroupResource::TextureView(Cow::Owned(target.view.clone())),
+            )
+        };
         let descriptor = BindGroupDescriptor::new(
-            bind_group_layouts.get(self.layout_key)?,
+            bind_group_layouts.get(layout)?,
             Some("Weighted Blend"),
-            vec![
-                BindGroupEntry::new(
-                    0,
-                    BindGroupResource::TextureView(Cow::Borrowed(&color.view)),
-                ),
-                BindGroupEntry::new(
-                    1,
-                    BindGroupResource::TextureView(Cow::Borrowed(&weight.view)),
-                ),
-            ],
+            vec![entry(0, &color), entry(1, &light)],
         );
         let bind_group = gpu.create_bind_group(&descriptor.into());
         self.targets = Some(Targets {
             size,
             msaa_sample_count,
             color,
-            weight,
+            light,
             bind_group,
         });
         Ok(())
@@ -289,23 +276,27 @@ impl WeightedBlendRenderPass {
 
     pub(crate) fn retire_targets(&mut self, gpu: &AwsmRendererWebGpu) {
         if let Some(targets) = self.targets.take() {
-            targets.color.retire(gpu);
-            targets.weight.retire(gpu);
+            gpu.retire_texture(targets.color.texture);
+            gpu.retire_texture(targets.light.texture);
         }
     }
 
-    /// Draws `renderables` and lays them over the picture. The depth is tested
-    /// and stays as it is.
+    /// Draws `renderables` and lays them over the picture, under MSAA sample by
+    /// sample: the edge of something opaque in front of them stays clean. The
+    /// depth is tested and stays as it is.
     ///
     /// `keep_color`: under MSAA, something is drawn into the 4x picture
-    /// afterwards, so it is not enough to change what it was resolved to.
+    /// afterwards, so store it.
     pub fn render(
         &self,
         ctx: &RenderContext,
         renderables: &[Renderable],
         keep_color: bool,
     ) -> Result<()> {
-        let (Some(pipelines), Some(targets)) = (&self.pipelines, &self.targets) else {
+        let Some(targets) = &self.targets else {
+            return Ok(());
+        };
+        let Some(pipeline) = self.pipeline(targets.msaa_sample_count) else {
             return Ok(());
         };
         let views = &ctx.render_texture_views;
@@ -315,13 +306,13 @@ impl WeightedBlendRenderPass {
             b: 0.0,
             a: 1.0,
         };
-        let no_weight = Color {
+        let no_light = Color {
             a: 0.0,
             ..no_color.clone()
         };
         let mut color_attachments = vec![
             targets.color.attachment(&no_color),
-            targets.weight.attachment(&no_weight),
+            targets.light.attachment(&no_light),
         ];
         color_attachments.extend(ctx.reactive_attachment());
         let render_pass = ctx.command_encoder.begin_render_pass(
@@ -343,22 +334,19 @@ impl WeightedBlendRenderPass {
             .draw(ctx, &render_pass, renderables)?;
         render_pass.end();
 
-        let (pipeline, attachment) = match pipelines.multisampled {
-            // The world pass has resolved it already.
-            Some(_) if !keep_color => (
-                pipelines.single,
-                ColorAttachment::new(&views.composite, LoadOp::Load, StoreOp::Store),
-            ),
-            Some(multisampled) => (
-                multisampled,
-                ColorAttachment::new(&views.transparent, LoadOp::Load, StoreOp::Store)
-                    .with_resolve_target(&views.composite),
-            ),
-            None => (
-                pipelines.single,
-                ColorAttachment::new(&views.transparent, LoadOp::Load, StoreOp::Store),
-            ),
-        };
+        let msaa_on = targets.msaa_sample_count.is_some();
+        let mut attachment = ColorAttachment::new(
+            &views.transparent,
+            LoadOp::Load,
+            if msaa_on && !keep_color {
+                StoreOp::Discard
+            } else {
+                StoreOp::Store
+            },
+        );
+        if msaa_on {
+            attachment = attachment.with_resolve_target(&views.composite);
+        }
         let render_pass = ctx.command_encoder.begin_render_pass(
             &RenderPassDescriptor {
                 label: Some("Weighted Blend Composite"),
@@ -370,7 +358,7 @@ impl WeightedBlendRenderPass {
             }
             .into(),
         )?;
-        render_pass.set_pipeline(ctx.pipelines.render.get(pipeline)?);
+        render_pass.set_pipeline(ctx.pipelines.render.get(pipeline.key)?);
         render_pass.set_bind_group(0, &targets.bind_group, None)?;
         render_pass.draw(3);
         render_pass.end();

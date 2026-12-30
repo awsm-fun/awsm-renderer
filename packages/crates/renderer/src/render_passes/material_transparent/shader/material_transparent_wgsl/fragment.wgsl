@@ -43,8 +43,8 @@ fn taa_reactive(alpha: f32) -> f32 {
 struct FragmentOutput {
     // Rgba16float
     @location(0) color: vec4<f32>,{% if weighted %}
-    // Weighted blended transparency (R16float, added up).
-    @location(1) weight: f32,{% if reactive %}
+    // Weighted blended transparency: added light and weight (Rgba16float, summed).
+    @location(1) light: vec4<f32>,{% if reactive %}
     // TAA reactive mask, as below.
     @location(2) reactive: f32,
 {% endif %}{% else if reactive %}
@@ -70,16 +70,24 @@ fn blend_weight(world_position: vec3<f32>, brightest: f32) -> f32 {
     return min(weight, 2048.0 / max(brightest, 1.0));
 }
 
-// The two sums for a surface with this premultiplied colour.
+// The sums for a surface with this premultiplied colour. What it has more than a
+// white surface of its coverage would have is light that it adds, such as a glow or
+// a flame. An average by coverage makes that many times brighter as soon as
+// something else covers the pixel, so the less the surface covers, the more of it
+// goes into a sum of its own.
 fn weighted_output(color: vec4<f32>, world_position: vec3<f32>) -> FragmentOutput {
     var out: FragmentOutput;
-    let brightest = max(color.r, max(color.g, color.b));
-    // A surface that only adds light covers nothing, and an average weighted by
-    // coverage would lose it: it counts as covering a little.
-    let coverage = clamp(max(color.a, min(brightest, 1.0 / 1024.0)), 0.0, 1.0);
-    let weight = blend_weight(world_position, brightest);
-    out.color = vec4<f32>(color.rgb * weight, coverage);
-    out.weight = coverage * weight;
+    let coverage = clamp(color.a, 0.0, 1.0);
+    let light = max(color.rgb - coverage, vec3<f32>(0.0));
+    let surface = color.rgb - light * (1.0 - coverage);
+    let weight = blend_weight(world_position, max(surface.r, max(surface.g, surface.b)));
+    out.color = vec4<f32>(surface * weight, coverage);
+    // The composite dims it by the root of what all layers let through. This one
+    // must not dim its own: (1 - coverage) / sqrt(1 - coverage).
+    out.light = vec4<f32>(
+        min(light * sqrt(1.0 - coverage), vec3<f32>(2048.0)),
+        coverage * weight,
+    );
     return out;
 }
 {% endif %}

@@ -2021,7 +2021,7 @@ impl AwsmRenderer {
             .and_then(|h| h.after_transparent_pass.as_ref())
             .is_some()
             || !renderables.hud.is_empty();
-        let keep_color = !msaa_on || color_read_later;
+        let keep_color = !msaa_on || color_read_later || !renderables.weighted.is_empty();
         let lines_drawable = self.lines.has_drawable();
         // TAA: seed the reactive mask from `temporal: reactive` opaque
         // materials (03 §5.2) and from the HUD drawn with the scene (03
@@ -2863,7 +2863,6 @@ impl AwsmRenderer {
             prep: prepped.prep,
             joined,
             miss_mesh_keys,
-            sig,
         });
         Ok(())
     }
@@ -2897,7 +2896,6 @@ impl AwsmRenderer {
         let HudResolveInflight {
             mut prep,
             mut miss_mesh_keys,
-            sig,
             ..
         } = inflight;
         let mut results = results;
@@ -2947,9 +2945,9 @@ impl AwsmRenderer {
                 .pipelines
                 .install_per_mesh_keys(mesh_keys, std::iter::repeat_n(pipeline, count));
         }
-        // Forward path: a mesh added while this batch compiled leaves the same
-        // count of missing pipelines behind, so look again.
-        self.hud_resolve.last_sig = (!forward).then_some(sig);
+        // A mesh that lost its pipeline while this batch compiled leaves the
+        // same count of missing ones behind, so look again.
+        self.hud_resolve.last_sig = None;
         Ok(())
     }
 }
@@ -2994,9 +2992,6 @@ struct HudResolveInflight {
     /// Per-unique-miss (parallel to the prep inputs) list of HUD mesh
     /// keys whose pipeline key should be set to that resolved variant.
     miss_mesh_keys: Vec<Vec<crate::meshes::MeshKey>>,
-    /// The signature this batch resolves; written to `last_sig` on
-    /// install so a sig change *during* the compile re-triggers.
-    sig: HudResolveSig,
 }
 
 /// Auto-drive state for HUD transparent pipeline resolution. `Default`

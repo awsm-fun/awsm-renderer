@@ -197,6 +197,13 @@ impl MaterialTransparentPipelines {
         self.outdated.insert(mesh_key, ());
     }
 
+    /// Forgets the pipelines that draw into the targets of weighted blended
+    /// transparency. The frames look for new ones for these meshes.
+    pub(crate) fn forget_weighted(&mut self) {
+        self.render_pipeline_keys
+            .retain(|_, pipeline| !pipeline.weighted);
+    }
+
     /// Creates the pipelines of `requests` and files them under their meshes:
     /// one `Shaders::ensure_keys` + one `RenderPipelines::ensure_keys` for the
     /// entire list.

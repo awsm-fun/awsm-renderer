@@ -13,13 +13,17 @@ use crate::{
     path = "weighted_blend_wgsl/weighted_blend.wgsl",
     whitespace = "minimize"
 )]
-pub struct ShaderTemplateWeightedBlend {}
+pub struct ShaderTemplateWeightedBlend {
+    pub multisampled: bool,
+}
 
 impl TryFrom<&ShaderCacheKeyWeightedBlend> for ShaderTemplateWeightedBlend {
     type Error = AwsmShaderError;
 
-    fn try_from(_: &ShaderCacheKeyWeightedBlend) -> Result<Self> {
-        Ok(Self {})
+    fn try_from(key: &ShaderCacheKeyWeightedBlend) -> Result<Self> {
+        Ok(Self {
+            multisampled: key.multisampled,
+        })
     }
 }
 

@@ -455,8 +455,9 @@ fn back_to_front(a: &Renderable, b: &Renderable) -> Ordering {
 
 /// The depth of the nearest of these meshes, rounded down to a power of two so
 /// that the uniform it goes into rarely changes. The next frame weighs with it:
-/// it cancels out as long as it is about right. `None` when no mesh has a depth
-/// in front of the camera.
+/// it cancels out as long as it is about right. `None` without such a mesh, or when
+/// the camera is inside the bounds of one (smoke all around it): the camera's near
+/// plane takes its place.
 fn weighted_blend_near(renderables: &[Renderable]) -> Option<f32> {
     renderables
         .iter()

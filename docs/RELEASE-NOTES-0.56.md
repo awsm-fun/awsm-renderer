@@ -82,4 +82,4 @@ It is off by default, and then costs nothing and changes nothing.
 
 `PostProcessConfig` and `EditorCommand::SetPostProcess` have the field `transparency`: code that lists every field adds it, or
 ends with `..Default::default()`. Only for code that builds one itself: `ShaderCacheKeyMaterialTransparent` has `weighted`,
-and `Materials::new` takes the mode.
+and `Materials::new` takes the mode. Code that walks `renderables()` finds these meshes in the new list `weighted`.
