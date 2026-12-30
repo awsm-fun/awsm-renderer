@@ -927,6 +927,7 @@ return TransparentShadingOutput(vec4<f32>(color, alpha));
         .to_string();
 
         let dyn_info = DynamicShaderInfo {
+            wgsl_alpha: None,
             shader_includes: awsm_renderer_materials::ShaderIncludes::all(),
             struct_decl,
             loader_decl,
@@ -1085,6 +1086,7 @@ mod size_regression {
             pbr_features: awsm_renderer_materials::pbr::PbrFeatures::default().bits(),
             dispatch_hash: 1,
             dynamic_shader: Some(DynamicShaderInfo {
+                wgsl_alpha: None,
                 shader_includes: includes,
                 struct_decl: "struct MaterialData { _pad: u32, };".to_string(),
                 loader_decl:

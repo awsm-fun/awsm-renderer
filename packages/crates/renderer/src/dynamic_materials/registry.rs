@@ -929,8 +929,25 @@ impl DynamicMaterials {
                 ),
                 loader_decl: reg.module_decls(),
                 wgsl_fragment: reg.wgsl_fragment.clone(),
+                wgsl_alpha: self.forward_alpha_wgsl(shader_id),
             },
         )
+    }
+
+    /// The alpha-only fragment of a MASK material as the forward path can run
+    /// it: from interpolated values, without the triangle. `None` for one that
+    /// reads the triangle itself (`barycentric`, `triangle_indices`, the
+    /// attribute offsets), and for a material that isn't cut out.
+    pub(crate) fn forward_alpha_wgsl(&self, shader_id: MaterialShaderId) -> Option<String> {
+        const TRIANGLE: [&str; 5] = [
+            "barycentric",
+            "triangle_indices",
+            "attribute_data_offset",
+            "vertex_attribute_stride",
+            "color_sets_index",
+        ];
+        let alpha = self.alpha_info_for(shader_id)?.alpha_wgsl;
+        (!TRIANGLE.iter().any(|field| alpha.contains(field))).then_some(alpha)
     }
 
     /// Cheap existence check: does this registered material declare a non-empty
@@ -2607,6 +2624,44 @@ mod tests {
             "transparent custom-vertex shader failed naga validation:\n{}",
             errors.join("\n")
         );
+    }
+
+    /// The forward path cuts a MASK material out from interpolated values: it
+    /// takes an alpha fragment that reads only those, and no other.
+    #[test]
+    fn forward_alpha_is_only_what_needs_no_triangle() {
+        let mut dm = DynamicMaterials::new();
+        for (name, mode, alpha, cut) in [
+            (
+                "uv",
+                MaterialAlphaMode::Mask { cutoff: 0.5 },
+                "return input.uv.x;",
+                true,
+            ),
+            (
+                "triangle",
+                MaterialAlphaMode::Mask { cutoff: 0.5 },
+                "return input.barycentric.x;",
+                false,
+            ),
+            (
+                "opaque",
+                MaterialAlphaMode::Opaque,
+                "return input.uv.x;",
+                false,
+            ),
+        ] {
+            let mut r = reg(name, 1, 1);
+            r.alpha_mode = mode;
+            r.alpha_wgsl = Some(alpha.to_string());
+            let id = dm.insert(r).unwrap();
+            assert_eq!(dm.forward_alpha_wgsl(id).is_some(), cut, "{name}");
+            assert_eq!(
+                dm.shader_info_for(id).unwrap().wgsl_alpha.is_some(),
+                cut,
+                "{name}"
+            );
+        }
     }
 
     /// Combined masked + custom-vertex GEOMETRY: a material that is BOTH

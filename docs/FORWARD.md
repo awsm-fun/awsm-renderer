@@ -50,6 +50,10 @@ that material would be missing). Assigned to a running scene, it is logged as an
 only its own meshes are not drawn. Read vertex data through `material_uv` and `material_vertex_color`, which work on both
 paths.
 
+With MSAA, a pixel that a thin shape only grazes is shaded at its centre, which may lie outside of the shape. Texture
+coordinates and vertex colours are then extrapolated, and a colour can come out far beyond what any vertex has. A custom
+material that does more with it than multiply, such as squaring a baked light, should clamp it first, or single pixels flash.
+
 ## What it doesn't do
 
 | | |
@@ -62,7 +66,7 @@ paths.
 | Contact shadows, soft shadow masks | Shadow maps work, the screen-space parts don't |
 | Smooth cutout edges | Alpha is tested once per pixel, not per MSAA sample, so the edge of a cutout is harder. Geometry edges are as smooth as on the other path |
 | Transmission | Refracts the environment, not the opaque meshes behind it |
-| Custom materials with `AlphaMode::Mask` | Drawn without their cutout, with a warning. Built-in materials cut out as usual |
+| Custom materials with `AlphaMode::Mask` whose alpha WGSL reads the triangle (`barycentric`, `triangle_indices`, the attribute offsets) | Drawn without their cutout, with a warning. With only `uv` and `material` they cut out as usual |
 
 Meshes that cast shadows keep a second copy of their geometry, because the shadow passes draw from
 the visibility geometry.

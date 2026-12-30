@@ -4430,6 +4430,56 @@ async fn forward_live_changes(msaa: bool) -> Result<String> {
             .map_err(|e| anyhow!("set_mesh_material: {e}"))?;
         shows(r, &canvas, "a toon cutout", RED).await?;
 
+        // Custom cutouts: a hole in the middle, then one beside it, by an alpha
+        // WGSL that reads only what this path has.
+        for (name, alpha, strongest) in [
+            ("a custom cutout, cut", "abs(input.uv.x - 0.5)", RED),
+            (
+                "a custom cutout, whole",
+                "1.0 - abs(input.uv.x - 0.5)",
+                GREEN,
+            ),
+        ] {
+            let cut = custom_cutout(r, name, alpha)?;
+            let cut = insert(r, cut);
+            r.set_mesh_material(front, cut)
+                .map_err(|e| anyhow!("set_mesh_material: {e}"))?;
+            shows(r, &canvas, name, strongest).await?;
+        }
+        r.remove_mesh(front);
+
+        // Two looks of one shader: the mesh is there in the very next frame.
+        let front = add(r, 0.25, green)?;
+        shows(r, &canvas, "a quad to swap", GREEN).await?;
+        for (look, strongest) in [(blue, BLUE), (green, GREEN)] {
+            r.set_mesh_material(front, look)
+                .map_err(|e| anyhow!("set_mesh_material: {e}"))?;
+            r.render(None).map_err(|e| anyhow!("render: {e}"))?;
+            let pixel = read_canvas_pixel(
+                &canvas,
+                canvas.width() as i32 / 2,
+                canvas.height() as i32 / 2,
+            )?;
+            if !(0..3).all(|i| i == strongest || pixel[strongest] > pixel[i].saturating_add(60)) {
+                return Err(anyhow!("a swapped look misses a frame, rgba{pixel:?}"));
+            }
+        }
+        // The old material is gone before the swap: nothing of it is kept.
+        let gone = custom_cutout(r, "gone", "1.0")?;
+        let gone = insert(r, gone);
+        r.set_mesh_material(front, gone)
+            .map_err(|e| anyhow!("set_mesh_material: {e}"))?;
+        shows(r, &canvas, "a custom material", GREEN).await?;
+        r.remove_material(gone);
+        let mut plain = PbrMaterial::new(MaterialAlphaMode::Opaque, false);
+        plain.base_color_factor = [0.0, 0.0, 0.0, 1.0];
+        plain.emissive_factor = [0.0, 0.0, 1.0];
+        let plain = insert(r, Material::Pbr(Box::new(plain)));
+        r.set_mesh_material(front, plain)
+            .map_err(|e| anyhow!("set_mesh_material: {e}"))?;
+        shows(r, &canvas, "after a removed material", BLUE).await?;
+        r.remove_mesh(front);
+
         // Declared, not committed: it is not there yet, and the frame goes on.
         let geometry = r.register_geometry(quad(1.0).into_geometry_source(FrontFace::Ccw));
         let transform = r.transforms.insert(at(0.5), None);
@@ -4540,6 +4590,47 @@ fn broken_custom_material(
         DynamicMaterial {
             shader_id,
             alpha_mode: MaterialAlphaMode::Opaque,
+            double_sided: false,
+            uniform_overridden: Vec::new(),
+            values: Vec::new(),
+            textures: Vec::new(),
+            buffers: Vec::new(),
+        },
+    )))
+}
+
+/// A green custom MASK material (cutoff 0.5) with `alpha` as its alpha WGSL.
+fn custom_cutout(
+    renderer: &mut AwsmRenderer,
+    name: &str,
+    alpha: &str,
+) -> Result<awsm_renderer::materials::Material> {
+    use awsm_renderer::dynamic_materials::MaterialRegistration;
+    use awsm_renderer::materials::MaterialAlphaMode;
+    use awsm_renderer_materials::dynamic::DynamicMaterial;
+    let alpha_mode = MaterialAlphaMode::Mask { cutoff: 0.5 };
+    let shader_id = renderer
+        .register_material(MaterialRegistration {
+            name: name.to_string(),
+            alpha_mode,
+            double_sided: false,
+            layout: Default::default(),
+            layout_hash: 1,
+            wgsl_fragment: "return OpaqueShadingOutput(vec3<f32>(0.0, 1.0, 0.0), 1.0);".to_string(),
+            wgsl_hash: 1,
+            buffer_defaults: Vec::new(),
+            uniform_defaults: Vec::new(),
+            shader_includes: Default::default(),
+            fragment_inputs: Default::default(),
+            alpha_wgsl: Some(format!("return {alpha};")),
+            wgsl_vertex: None,
+            wgsl_helpers: None,
+        })
+        .map_err(|e| anyhow!("register_material: {e}"))?;
+    Ok(awsm_renderer::materials::Material::Custom(Box::new(
+        DynamicMaterial {
+            shader_id,
+            alpha_mode,
             double_sided: false,
             uniform_overridden: Vec::new(),
             values: Vec::new(),

@@ -361,6 +361,8 @@ pub struct ShaderTemplateTransparentMaterialFragment {
     /// (wrapped at template render time into
     /// `fn custom_shade_transparent_dynamic(input) -> TransparentShadingOutput`).
     pub dynamic_wgsl_fragment: String,
+    /// Forward path: the author's alpha-only fragment of a MASK material.
+    pub dynamic_wgsl_alpha: Option<String>,
     /// TAA: write the reactive mask too. See
     /// [`ShaderCacheKeyMaterialTransparent::reactive`].
     pub reactive: bool,
@@ -411,6 +413,11 @@ impl ShaderTemplateTransparentMaterialFragment {
                 .as_ref()
                 .map(|d| d.wgsl_fragment.clone())
                 .unwrap_or_default(),
+            dynamic_wgsl_alpha: cache_key
+                .dynamic_shader
+                .as_ref()
+                .filter(|_| cache_key.forward_opaque)
+                .and_then(|d| d.wgsl_alpha.clone()),
             reactive: cache_key.reactive,
             hud_post: cache_key.hud_post,
             forward_opaque: cache_key.forward_opaque,

@@ -114,6 +114,20 @@ fn custom_shade_dynamic(input: OpaqueShadingInput) -> OpaqueShadingOutput {
 {{ dynamic_wgsl_fragment|safe }}
 }
 
+{% if let Some(alpha) = dynamic_wgsl_alpha %}
+// What a MASK material's alpha WGSL gets here. On the visibility path it can
+// read the triangle too (masked_alpha.wgsl); one that does is not cut out here.
+struct MaskAlphaInput {
+    uv: vec2<f32>,
+    material_offset: u32,
+    material: MaterialData,
+};
+
+fn custom_alpha_dynamic(input: MaskAlphaInput) -> f32 {
+{{ alpha|safe }}
+}
+{% endif %}
+
 fn shade_forward_opaque_custom(
     input: FragmentInput,
     world_normal: vec3<f32>,
@@ -123,6 +137,18 @@ fn shade_forward_opaque_custom(
     {% if inc.textures && uv_sets > 0 %}
     // Here, in uniform control flow, so that the material may sample anywhere.
     g_material_uv_derivs = vec4<f32>(dpdx(input.uv_0), dpdy(input.uv_0));
+    {% endif %}
+    {% if dynamic_wgsl_alpha.is_some() %}
+    // Cut out where the masked raster of the visibility path does, except that a
+    // texture is sampled with its mips, as built-in cutouts are here.
+    let alpha = custom_alpha_dynamic(MaskAlphaInput(
+        {%+ if uv_sets > 0 %}input.uv_0{% else %}vec2<f32>(0.0){% endif %},
+        material_mesh_meta.material_offset,
+        material_data_load(material_mesh_meta.material_offset),
+    ));
+    if (alpha < material_mesh_meta.alpha_cutoff) {
+        discard;
+    }
     {% endif %}
     let n = normalize(world_normal);
     let t = normalize(world_tangent.xyz - n * dot(n, world_tangent.xyz));

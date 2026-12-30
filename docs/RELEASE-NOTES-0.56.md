@@ -35,3 +35,14 @@ Each part costs nothing when it is not there: no shader code, no texture, no upl
 
 Only for code that reaches into the display pass itself: `ShaderCacheKeyDisplay` has the fields `lut` and `grade_shader`,
 `DISPLAY_UNIFORM_SIZE` is 128, and `RenderContext` has `time`.
+
+### The forward path
+
+- **Custom materials with `AlphaMode::Mask` are cut out.** They were drawn solid there, with a warning. It works for alpha
+  WGSL that reads only `input.uv`, `input.material` and `input.material_offset`. One that reads the triangle itself
+  (`barycentric`, `triangle_indices`, the attribute offsets) is still drawn solid, and the warning says why.
+- **`set_mesh_material` keeps the mesh on screen** when both materials are drawn by the same pipeline: two looks of one custom
+  material, or of one built-in family with the same features. The mesh used to disappear until its pipeline had been
+  looked up again. Between materials that need different pipelines it still does.
+
+Only for code that builds one itself: `DynamicShaderInfo` has the new field `wgsl_alpha`.
