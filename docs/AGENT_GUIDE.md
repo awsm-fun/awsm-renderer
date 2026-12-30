@@ -46,7 +46,8 @@ stale or half-compiled frame.
   clips, project metadata. Call it to learn current ids before mutating.
 - `get_material_contract { transparent? }` — the exact WGSL ABI (inputs,
   outputs, helpers, legal keys) you must follow when writing a custom material.
-  **Read this before your first `set_material_wgsl`.**
+  **Read this before your first `set_material_wgsl`**, and `{ grade: true }` before a
+  colour-grading shader (`set_post_process { grade_shader }`).
 - Resources (`awsm://docs/...`) and prompts (`author_lit_material`,
   `setup_rotation_clip`, `import_and_frame_model`) are step-by-step templates.
 

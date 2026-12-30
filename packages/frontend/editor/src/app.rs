@@ -4,6 +4,7 @@
 
 use crate::controller::CameraAxis;
 use crate::prelude::*;
+use awsm_renderer_editor_protocol::{AssetId, AssetSource, ColorLutChoice, ColorLutSource};
 
 // The Outliner pane's width, user-draggable via the resize handle on its
 // right edge. A module-local rather than an EditorController field on
@@ -988,7 +989,8 @@ fn shadows_section() -> Dom {
         .render()
 }
 
-/// Global post-processing controls (tonemapping / bloom / DoF / exposure).
+/// Global post-processing controls (tonemapping / bloom / DoF / exposure / SSR /
+/// atmosphere / colour grade).
 /// Same model as [`shadows_section`]: these PERSIST — every change dispatches
 /// `SetPostProcess`, which merges into `scene.post_process` (serialized +
 /// bundled) and syncs live to the renderer via `settings_sync`. Seeded from the
@@ -1148,7 +1150,10 @@ fn post_processing_section() -> Dom {
             first = false;
             async move {
                 if fire {
-                    dispatch_grade(Some(on), None, None);
+                    dispatch_grade(GradePatch {
+                        enabled: Some(on),
+                        ..Default::default()
+                    });
                 }
             }
         }).await;
@@ -1192,6 +1197,15 @@ fn post_processing_section() -> Dom {
                      scenes but ghosts moving objects — leave off for gameplay cameras. \
                      Temporal weight = history kept per frame (0..1, higher = smoother \
                      but more ghosting).",
+                ),
+                (
+                    "Colour grade",
+                    "Grades the finished picture, after tonemapping: the CDL, then the LUT, then \
+                     the shader, then the vignette. Zero cost when off, and so are a LUT and a \
+                     shader that are not there. The LUT is a 3D .cube file for an sRGB picture. \
+                     The shader is WGSL that defines fn custom_grade(input: GradeInput) -> \
+                     vec3<f32>; it gets input.color, position, uv, resolution, time and \
+                     params[0] / params[1], the eight numbers below it.",
                 ),
             ],
         ))
@@ -1500,7 +1514,12 @@ fn post_processing_section() -> Dom {
             NumField::new(pp.grade.saturation as f64)
                 .min(0.0)
                 .step(0.05)
-                .on_change(|v| dispatch_grade(None, Some((v as f32).max(0.0)), None))
+                .on_change(|v| {
+                    dispatch_grade(GradePatch {
+                        saturation: Some((v as f32).max(0.0)),
+                        ..Default::default()
+                    })
+                })
                 .render(),
         ))
         .child(row(
@@ -1509,9 +1528,32 @@ fn post_processing_section() -> Dom {
                 .min(0.0)
                 .max(1.0)
                 .step(0.05)
-                .on_change(|v| dispatch_grade(None, None, Some((v as f32).clamp(0.0, 1.0))))
+                .on_change(|v| {
+                    dispatch_grade(GradePatch {
+                        vignette: Some((v as f32).clamp(0.0, 1.0)),
+                        ..Default::default()
+                    })
+                })
                 .render(),
         ))
+        .child(row("Grade LUT", grade_lut_control()))
+        .child(row(
+            "LUT strength",
+            NumField::new(pp.grade.lut_strength as f64)
+                .min(0.0)
+                .max(1.0)
+                .step(0.05)
+                .on_change(|v| {
+                    dispatch_grade(GradePatch {
+                        lut_strength: Some((v as f32).clamp(0.0, 1.0)),
+                        ..Default::default()
+                    })
+                })
+                .render(),
+        ))
+        .child(row("Grade shader", grade_shader_control()))
+        .child(row("Params [0]", grade_params_control(0)))
+        .child(row("Params [1]", grade_params_control(4)))
         .render()
 }
 
@@ -2200,6 +2242,10 @@ fn dispatch_post(
                 grade_power: None,
                 grade_saturation: None,
                 grade_vignette: None,
+                grade_lut: None,
+                grade_lut_strength: None,
+                grade_shader: None,
+                grade_params: None,
             })
             .await
         {
@@ -2265,6 +2311,10 @@ fn dispatch_ssr(
                 grade_power: None,
                 grade_saturation: None,
                 grade_vignette: None,
+                grade_lut: None,
+                grade_lut_strength: None,
+                grade_shader: None,
+                grade_params: None,
             })
             .await
         {
@@ -2328,6 +2378,10 @@ fn dispatch_atmosphere(
                 grade_power: None,
                 grade_saturation: None,
                 grade_vignette: None,
+                grade_lut: None,
+                grade_lut_strength: None,
+                grade_shader: None,
+                grade_params: None,
             })
             .await
         {
@@ -2336,57 +2390,207 @@ fn dispatch_atmosphere(
     });
 }
 
-/// Dispatch a colour-grade patch: sibling of [`dispatch_atmosphere`]. The
-/// per-channel numbers (slope, offset, power) are set through MCP or the
+/// The fields of a colour-grade patch: what stays `None` keeps its value.
+#[derive(Default)]
+struct GradePatch {
+    enabled: Option<bool>,
+    saturation: Option<f32>,
+    vignette: Option<f32>,
+    lut: Option<ColorLutChoice>,
+    lut_strength: Option<f32>,
+    shader: Option<String>,
+    params: Option<[f32; 8]>,
+}
+
+/// The command for a colour-grade patch: sibling of [`dispatch_atmosphere`]. The
+/// CDL's per-channel numbers (slope, offset, power) are set through MCP or the
 /// project file, like the haze colour.
-fn dispatch_grade(
-    grade_enabled: Option<bool>,
-    grade_saturation: Option<f32>,
-    grade_vignette: Option<f32>,
-) {
+fn grade_command(patch: GradePatch) -> EditorCommand {
+    EditorCommand::SetPostProcess {
+        tonemapping: None,
+        bloom: None,
+        dof: None,
+        exposure: None,
+        bloom_threshold: None,
+        bloom_knee: None,
+        bloom_intensity: None,
+        bloom_scatter: None,
+        ssr_enabled: None,
+        ssr_intensity: None,
+        ssr_max_distance: None,
+        ssr_thickness: None,
+        ssr_max_steps: None,
+        ssr_spread_cutoff: None,
+        ssr_edge_fade: None,
+        ssr_temporal: None,
+        ssr_resolution_scale: None,
+        ssr_temporal_weight: None,
+        ssr_debug: None,
+        ssr_bvh_reflections: None,
+        atmosphere_mode: None,
+        atmosphere_color: None,
+        atmosphere_density: None,
+        atmosphere_base_height: None,
+        atmosphere_height_falloff: None,
+        atmosphere_scattering_anisotropy: None,
+        atmosphere_volumetric_distance: None,
+        atmosphere_volumetric_temporal: None,
+        grade_enabled: patch.enabled,
+        grade_slope: None,
+        grade_offset: None,
+        grade_power: None,
+        grade_saturation: patch.saturation,
+        grade_vignette: patch.vignette,
+        grade_lut: patch.lut,
+        grade_lut_strength: patch.lut_strength,
+        grade_shader: patch.shader,
+        grade_params: patch.params,
+    }
+}
+
+fn dispatch_grade(patch: GradePatch) {
     spawn_local(async move {
-        if let Err(e) = controller()
-            .dispatch(EditorCommand::SetPostProcess {
-                tonemapping: None,
-                bloom: None,
-                dof: None,
-                exposure: None,
-                bloom_threshold: None,
-                bloom_knee: None,
-                bloom_intensity: None,
-                bloom_scatter: None,
-                ssr_enabled: None,
-                ssr_intensity: None,
-                ssr_max_distance: None,
-                ssr_thickness: None,
-                ssr_max_steps: None,
-                ssr_spread_cutoff: None,
-                ssr_edge_fade: None,
-                ssr_temporal: None,
-                ssr_resolution_scale: None,
-                ssr_temporal_weight: None,
-                ssr_debug: None,
-                ssr_bvh_reflections: None,
-                atmosphere_mode: None,
-                atmosphere_color: None,
-                atmosphere_density: None,
-                atmosphere_base_height: None,
-                atmosphere_height_falloff: None,
-                atmosphere_scattering_anisotropy: None,
-                atmosphere_volumetric_distance: None,
-                atmosphere_volumetric_temporal: None,
-                grade_enabled,
-                grade_slope: None,
-                grade_offset: None,
-                grade_power: None,
-                grade_saturation,
-                grade_vignette,
-            })
-            .await
-        {
+        if let Err(e) = controller().dispatch(grade_command(patch)).await {
             tracing::error!("SetPostProcess (grade): {e}");
+            Toast::error(format!("Colour grade: {e}"));
         }
     });
+}
+
+/// Pick a `.cube` file, import it and use it, as one undo step. Turns the grade
+/// on: somebody who picks a LUT wants to see it.
+fn pick_color_lut() {
+    use wasm_bindgen::{closure::Closure, JsCast};
+    let Some(input) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.create_element("input").ok())
+        .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok())
+    else {
+        return;
+    };
+    input.set_type("file");
+    let _ = input.set_attribute("accept", ".cube");
+    let picked = input.clone();
+    let on_change = Closure::once_into_js(move || {
+        let Some(file) = picked.files().and_then(|files| files.get(0)) else {
+            return;
+        };
+        spawn_local(async move {
+            let Ok(buffer) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await else {
+                Toast::error(format!("Cannot read {}", file.name()));
+                return;
+            };
+            let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+            let id = AssetId::new();
+            let import = EditorCommand::ImportColorLut {
+                id,
+                name: Some(file.name()),
+                source: ColorLutSource::Cube(String::from_utf8_lossy(&bytes).into_owned()),
+            };
+            let apply = grade_command(GradePatch {
+                enabled: Some(true),
+                lut: Some(ColorLutChoice::Asset(id)),
+                ..Default::default()
+            });
+            if let Err(e) = controller()
+                .dispatch(EditorCommand::Batch(vec![import, apply]))
+                .await
+            {
+                Toast::error(format!("{}: {e}", file.name()));
+            }
+        });
+    });
+    input.set_onchange(Some(on_change.unchecked_ref()));
+    input.click();
+}
+
+/// The LUT in use, with buttons to pick another one and to clear it.
+fn grade_lut_control() -> Dom {
+    let lut = controller()
+        .scene
+        .post_process
+        .signal_ref(|pp| pp.grade.lut)
+        .dedupe();
+    html!("div", {
+        .style("display", "flex").style("align-items", "center").style("gap", "6px")
+        .child_signal(lut.map(|lut| {
+            let name = lut.map(|id| {
+                match controller().scene.assets.lock().unwrap().entries.get(&id).map(|e| &e.source) {
+                    Some(AssetSource::Filename(name)) => name.clone(),
+                    _ => "LUT".to_string(),
+                }
+            });
+            Some(html!("div", {
+                .style("display", "flex").style("align-items", "center").style("gap", "6px").style("min-width", "0")
+                .apply_if(name.is_some(), |dom| dom
+                    .child(html!("span", {
+                        .style("font-size", "12px").style("color", "var(--text-1)")
+                        .style("overflow", "hidden").style("text-overflow", "ellipsis").style("white-space", "nowrap")
+                        .text(name.as_deref().unwrap_or_default())
+                    }))
+                    .child(Btn::new().label("Clear").variant(BtnVariant::Ghost).size(BtnSize::Sm)
+                        .on_click(|| dispatch_grade(GradePatch {
+                            lut: Some(ColorLutChoice::None),
+                            ..Default::default()
+                        }))
+                        .render()))
+            }))
+        }))
+        .child(Btn::new().label("Import .cube\u{2026}").variant(BtnVariant::Ghost).size(BtnSize::Sm)
+            .on_click(pick_color_lut)
+            .render())
+    })
+}
+
+/// The grading shader's text. It is applied when the field loses the focus;
+/// WGSL that does not compile is reported and leaves the shader in use alone.
+fn grade_shader_control() -> Dom {
+    let initial = controller()
+        .scene
+        .post_process
+        .lock_ref()
+        .grade
+        .shader
+        .clone()
+        .unwrap_or_default();
+    html!("textarea" => web_sys::HtmlTextAreaElement, {
+        .class("mono")
+        .attr("spellcheck", "false").attr("wrap", "off").attr("rows", "6")
+        .attr("placeholder", "fn custom_grade(input: GradeInput) -> vec3<f32> {\n    return input.color;\n}")
+        .prop("value", &initial)
+        .style("width", "100%").style("box-sizing", "border-box").style("padding", "6px 8px")
+        .style("background", "var(--bg-3)").style("border", "1px solid var(--line-soft)").style("resize", "vertical")
+        .style("color", "var(--text-0)").style("font-size", "11.5px").style("line-height", "16px")
+        .style("white-space", "pre").style("tab-size", "4")
+        .with_node!(area => {
+            .event(move |_: events::Change| dispatch_grade(GradePatch {
+                shader: Some(area.value()),
+                ..Default::default()
+            }))
+        })
+    })
+}
+
+/// Four of the shader's eight numbers, starting with `first`.
+fn grade_params_control(first: usize) -> Dom {
+    let params = controller().scene.post_process.lock_ref().grade.params;
+    html!("div", {
+        .style("display", "grid").style("grid-template-columns", "repeat(4, 1fr)").style("gap", "4px")
+        .children((first..first + 4).map(|index| {
+            NumField::new(params[index] as f64)
+                .step(0.05)
+                .on_change(move |v| {
+                    // The others as they are now, not as the drawer opened.
+                    let mut params = controller().scene.post_process.lock_ref().grade.params;
+                    params[index] = v as f32;
+                    dispatch_grade(GradePatch {
+                        params: Some(params),
+                        ..Default::default()
+                    });
+                })
+                .render()
+        }))
+    })
 }
 
 /// Dispatch a single-field (or multi-field) SSCS patch — only the `Some` fields

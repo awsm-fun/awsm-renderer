@@ -1,6 +1,8 @@
 //! Post-processing configuration and updates.
 
-use crate::{error::Result, AwsmRenderer};
+use std::sync::Arc;
+
+use crate::{color_lut::ColorLut, error::Result, AwsmRenderer};
 
 /// Post-processing settings for the renderer.
 #[derive(Clone, Debug, PartialEq)]
@@ -158,14 +160,22 @@ impl Default for Atmosphere {
     }
 }
 
-/// Colour grade, applied to the tonemapped picture in the display pass: an ASC
-/// CDL (`(in * slope + offset) ^ power` per channel, then saturation) on the
-/// sRGB-encoded colour, which is the space graders work in, then a vignette
-/// and dither against banding. HUD meshes are part of the picture; what a
-/// `RenderHooks::last_pass` draws is not.
+/// Colour grade, applied to the tonemapped picture in the display pass. All of
+/// it works on the sRGB-encoded colour, which is the space graders work in, in
+/// this order:
 ///
-/// `enabled` is **structural**: off compiles nothing. The rest is live.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// 1. an ASC CDL: `(in * slope + offset) ^ power` per channel, then
+///    `saturation`,
+/// 2. a 3D LUT ([`lut`](Self::lut)),
+/// 3. your own WGSL ([`shader`](Self::shader)),
+/// 4. the vignette, and dither against banding.
+///
+/// HUD meshes are part of the picture; what a `RenderHooks::last_pass` draws is
+/// not.
+///
+/// `enabled` is **structural**: off compiles nothing and makes no texture. So
+/// are whether there is a LUT, and the text of the shader. The rest is live.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ColorGrade {
     pub enabled: bool,
     /// Gain per channel: moves the highlights most. `1` is neutral.
@@ -179,6 +189,88 @@ pub struct ColorGrade {
     pub saturation: f32,
     /// How much darker the corners are: `0` none, `1` black.
     pub vignette: f32,
+    /// A 3D LUT for a display-referred picture (sRGB in, sRGB out), for example
+    /// from [`ColorLut::from_cube`]. Another LUT in the place of this one only
+    /// uploads its texture.
+    pub lut: Option<ColorLut>,
+    /// How much of the LUT is used: `0` nothing, `1` all of it.
+    pub lut_strength: f32,
+    /// WGSL that defines `fn custom_grade(input: GradeInput) -> vec3<f32>`; what
+    /// it gets and may do is in `docs/dynamic-materials/contract-grade.md`.
+    /// Blank text counts as none.
+    pub shader: Option<Arc<str>>,
+    /// Numbers for the shader: `input.params[0]` is the first four of them,
+    /// `input.params[1]` the others.
+    pub params: [f32; 8],
+}
+
+impl ColorGrade {
+    /// The LUT, if the grade is on and has one.
+    pub fn active_lut(&self) -> Option<&ColorLut> {
+        self.lut.as_ref().filter(|_| self.enabled)
+    }
+
+    /// The shader, if the grade is on and has one.
+    pub fn active_shader(&self) -> Option<&Arc<str>> {
+        self.shader
+            .as_ref()
+            .filter(|shader| self.enabled && !shader.trim().is_empty())
+    }
+
+    /// Whether `self` and `other` are the same compiled display shader.
+    fn same_variant(&self, other: &Self) -> bool {
+        self.enabled == other.enabled
+            && self.active_lut().is_some() == other.active_lut().is_some()
+            && self.active_shader() == other.active_shader()
+    }
+
+    /// Checks a [`shader`](Self::shader) without a GPU. Returns what is wrong
+    /// with it, with line numbers of `wgsl`; empty when it is fine. Always
+    /// empty without the feature `dynamic-material-validation`.
+    pub fn validate_shader(wgsl: &str) -> Vec<String> {
+        #[cfg(not(feature = "dynamic-material-validation"))]
+        {
+            let _ = wgsl;
+            Vec::new()
+        }
+        #[cfg(feature = "dynamic-material-validation")]
+        {
+            use crate::render_passes::display::shader::{
+                cache_key::ShaderCacheKeyDisplay, template::ShaderTemplateDisplay,
+            };
+            let grade = Self {
+                enabled: true,
+                shader: Some(wgsl.into()),
+                ..Default::default()
+            };
+            if grade.active_shader().is_none() {
+                return Vec::new();
+            }
+            let key = ShaderCacheKeyDisplay::new(
+                &PostProcessing {
+                    grade,
+                    ..Default::default()
+                },
+                false,
+            );
+            match ShaderTemplateDisplay::try_from(&key).and_then(|t| t.into_source()) {
+                Ok(source) => {
+                    let mut errors = crate::dynamic_materials::naga_validate_module(&source);
+                    // Valid WGSL, but the pass has no bind group for it.
+                    if errors.is_empty()
+                        && crate::dynamic_materials::naga_has_bindings_in(&source, wgsl.len())
+                    {
+                        errors.push(
+                            "a grading shader cannot declare bindings of its own (@group, @binding)"
+                                .to_string(),
+                        );
+                    }
+                    errors
+                }
+                Err(e) => vec![e.to_string()],
+            }
+        }
+    }
 }
 
 impl Default for ColorGrade {
@@ -190,6 +282,10 @@ impl Default for ColorGrade {
             power: [1.0; 3],
             saturation: 1.0,
             vignette: 0.0,
+            lut: None,
+            lut_strength: 1.0,
+            shader: None,
+            params: [0.0; 8],
         }
     }
 }
@@ -230,11 +326,13 @@ pub(crate) struct FailedPostProcess {
     pub bloom: bool,
     /// A pipeline of the froxel volumetrics pass.
     pub volumetrics: bool,
-    /// The effects pass's plain variant (tone mapping, haze term) or the
-    /// display pipeline — both compiled for the config as a whole, so a
-    /// failure cannot be pinned on one effect. (Its bloom-BLEND variant can:
-    /// that one counts as `bloom`.)
+    /// The effects pass's plain variant (tone mapping, haze term), compiled
+    /// for the config as a whole, so a failure cannot be pinned on one effect.
+    /// (Its bloom-BLEND variant can: that one counts as `bloom`.)
     pub effects: bool,
+    /// The display pipeline. It is compiled for the config as a whole too, but
+    /// with an app's grading shader in it, that shader is what failed.
+    pub display: bool,
 }
 
 /// The pipeline keys the post-process passes hold right now.
@@ -277,7 +375,7 @@ impl PostProcessPipelineKeys {
         }
         for key in failed_render {
             if self.display.contains(&key) {
-                failed.effects = true;
+                failed.display = true;
             } else {
                 return None;
             }
@@ -293,13 +391,15 @@ impl PostProcessing {
     /// A failed effects / display variant belongs to no single effect, so it
     /// falls back to `fallback` as a whole (the config the renderer was built
     /// with). `None` when that is already the config in use — there is
-    /// nothing left to fall back to, and the failure is an error.
+    /// nothing left to fall back to, and the failure is an error. A display
+    /// variant with a grading shader only loses that shader.
     pub(crate) fn degraded(
         &self,
         failed: FailedPostProcess,
         fallback: &PostProcessing,
     ) -> Option<PostProcessing> {
-        let mut degraded = if failed.effects {
+        let drop_shader = failed.display && self.grade.active_shader().is_some();
+        let mut degraded = if failed.effects || (failed.display && !drop_shader) {
             if self == fallback {
                 return None;
             }
@@ -307,6 +407,9 @@ impl PostProcessing {
         } else {
             self.clone()
         };
+        if drop_shader && !failed.effects {
+            degraded.grade.shader = None;
+        }
         if failed.ssr {
             degraded.ssr.enabled = false;
         }
@@ -346,7 +449,26 @@ impl AwsmRenderer {
     /// cannot be built is turned off with a warning rather than failing the
     /// load (`AwsmRenderer::degrade_failed_post_processing`). Read
     /// `renderer.post_processing` back after the commit if you mirror it.
+    ///
+    /// When a new [`ColorGrade::shader`] does not compile, the error quotes the
+    /// lines, and the config from before the call stays in use.
     pub async fn set_post_processing(&mut self, pp: PostProcessing) -> Result<()> {
+        let new_shader = pp
+            .grade
+            .active_shader()
+            .is_some_and(|new| Some(new) != self.post_processing.grade.active_shader());
+        if !new_shader {
+            return self.apply_post_processing(pp).await;
+        }
+        let before = self.post_processing.clone();
+        let result = self.apply_post_processing(pp).await;
+        if result.is_err() {
+            self.apply_post_processing(before).await?;
+        }
+        result
+    }
+
+    async fn apply_post_processing(&mut self, pp: PostProcessing) -> Result<()> {
         // Race policy per https://github.com/dakom/awsm-renderer/pull/99: config-change
         // APIs return NotReady when called before build() finishes its
         // eager batch.
@@ -368,8 +490,9 @@ impl AwsmRenderer {
         let recompile_needed = self.post_processing.tonemapping != pp.tonemapping
             || self.post_processing.bloom != pp.bloom
             || self.post_processing.dof != pp.dof
-            // Only whether there is a grade; its numbers are live uniforms.
-            || self.post_processing.grade.enabled != pp.grade.enabled
+            // Whether there is a grade, a LUT and which shader; the grade's
+            // numbers are live uniforms.
+            || !self.post_processing.grade.same_variant(&pp.grade)
             // SSR structural axes select compiled variants (§5a); the scalar
             // SSR knobs are live uniforms and must NOT recompile.
             || self.post_processing.ssr.enabled != pp.ssr.enabled
@@ -415,7 +538,25 @@ impl AwsmRenderer {
         // shader is keyed on the tonemapper (exposure is a live uniform).
         let taa_resolve_rebuild_needed =
             self.post_processing.tonemapping != pp.tonemapping && self.render_passes.taa.is_some();
+        let lut_changed = self.post_processing.grade.active_lut() != pp.grade.active_lut();
         self.post_processing = pp;
+
+        if lut_changed {
+            let display = &mut self.render_passes.display;
+            display.bind_groups.set_lut(
+                &self.gpu,
+                &mut self.bind_group_layouts,
+                self.post_processing.grade.active_lut(),
+            )?;
+            display.pipelines.set_layout(
+                &self.gpu,
+                &self.bind_group_layouts,
+                &mut self.pipeline_layouts,
+                &display.bind_groups,
+            )?;
+            self.bind_groups
+                .mark_create(crate::bind_groups::BindGroupCreate::TextureViewRecreate);
+        }
 
         if taa_resolve_rebuild_needed {
             self.rebuild_taa_resolve_pipeline().await?;
@@ -692,14 +833,19 @@ mod degrade_tests {
                 ..Default::default()
             })
         );
-        // The effects variant and the display pipeline are both "the config
-        // as a whole".
+        // The effects variant is "the config as a whole".
         let effects = Some(FailedPostProcess {
             effects: true,
             ..Default::default()
         });
         assert_eq!(keys.attribute([keys.effects[0]], []), effects);
-        assert_eq!(keys.attribute([], [keys.display[0]]), effects);
+        assert_eq!(
+            keys.attribute([], [keys.display[0]]),
+            Some(FailedPostProcess {
+                display: true,
+                ..Default::default()
+            })
+        );
         // …except the effects pass's bloom-blend variant, which only bloom
         // dispatches: losing it costs bloom, not the whole config.
         assert_eq!(
@@ -784,6 +930,79 @@ mod degrade_tests {
         assert_eq!(authored.degraded(failed, &fallback), Some(fallback.clone()));
         // Already on the built config: nothing left to fall back to.
         assert_eq!(fallback.degraded(failed, &fallback), None);
+        // The display pipeline is compiled for the config as a whole too.
+        let failed = FailedPostProcess {
+            display: true,
+            ..Default::default()
+        };
+        assert_eq!(authored.degraded(failed, &fallback), Some(fallback.clone()));
+        assert_eq!(fallback.degraded(failed, &fallback), None);
+    }
+
+    #[test]
+    fn a_failed_grading_shader_is_dropped_and_the_rest_kept() {
+        let mut authored = everything_on();
+        authored.grade.enabled = true;
+        authored.grade.shader = Some("broken".into());
+        let failed = FailedPostProcess {
+            display: true,
+            ..Default::default()
+        };
+        let mut expected = authored.clone();
+        expected.grade.shader = None;
+        // Also when it is the config the renderer was built with.
+        for fallback in [PostProcessing::default(), authored.clone()] {
+            assert_eq!(authored.degraded(failed, &fallback), Some(expected.clone()));
+        }
+    }
+
+    #[test]
+    fn only_a_grade_that_is_on_has_a_lut_and_a_shader() {
+        let lut = ColorLut::new(2, [0.0; 3], [1.0; 3], vec![[0.5; 3]; 8]).unwrap();
+        let mut grade = ColorGrade {
+            lut: Some(lut.clone()),
+            shader: Some("fn custom_grade".into()),
+            ..Default::default()
+        };
+        assert!(grade.active_lut().is_none() && grade.active_shader().is_none());
+        assert!(grade.same_variant(&ColorGrade::default()));
+        grade.enabled = true;
+        assert!(grade.active_lut().is_some() && grade.active_shader().is_some());
+
+        let same = |change: fn(&mut ColorGrade)| {
+            let mut other = grade.clone();
+            change(&mut other);
+            grade.same_variant(&other)
+        };
+        // Live: numbers, and another LUT.
+        assert!(same(|g| {
+            g.params[7] = 1.0;
+            g.lut_strength = 0.5;
+            g.lut = ColorLut::new(2, [0.0; 3], [1.0; 3], vec![[0.1; 3]; 8]).ok();
+        }));
+        assert!(!same(|g| g.lut = None));
+        assert!(!same(|g| g.shader = Some("another".into())));
+        // Blank text is no shader.
+        grade.shader = Some(" \n".into());
+        assert!(grade.active_shader().is_none());
+    }
+
+    #[cfg(feature = "dynamic-material-validation")]
+    #[test]
+    fn a_grading_shader_is_checked_without_a_gpu() {
+        let errors = ColorGrade::validate_shader;
+        let fine = "fn grey(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.3333)); }\n\
+                    fn custom_grade(input: GradeInput) -> vec3<f32> {\n\
+                    return mix(input.color, vec3<f32>(grey(input.color)), input.params[1].w);\n}";
+        assert_eq!(errors(fine), Vec::<String>::new());
+        assert_eq!(errors(""), Vec::<String>::new());
+        // The line is the one of the app's text.
+        let wrong = "fn custom_grade(input: GradeInput) -> vec3<f32> {\n    return nothing;\n}";
+        let found = errors(wrong);
+        assert!(found[0].contains("wgsl:2:"), "{found:?}");
+        assert!(!errors("fn another_name() {}").is_empty());
+        let bound = format!("@group(1) @binding(0) var<uniform> mine: vec4<f32>;\n{fine}");
+        assert!(errors(&bound)[0].contains("@binding"));
     }
 
     #[test]

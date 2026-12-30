@@ -15,6 +15,8 @@
 //! (`CameraMatrices`), not part of this global block — `dof` here only gates
 //! the effect pass. Per-camera focus knobs are a follow-on.
 
+use crate::assets::AssetId;
+
 /// Mirrors `awsm_renderer::post_process::PostProcessing`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -488,10 +490,11 @@ impl Default for PostProcessConfig {
 
 /// Colour grade of the finished picture. Nested in [`PostProcessConfig`].
 ///
-/// An ASC CDL, as grading tools export it: `(in * slope + offset) ^ power` per
-/// channel on the tonemapped, sRGB-encoded colour, then saturation; then a
-/// vignette. While it is on, the picture is also dithered against banding.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// On the tonemapped, sRGB-encoded colour, in this order: an ASC CDL as grading
+/// tools export it (`(in * slope + offset) ^ power` per channel, then
+/// saturation), a 3D LUT, WGSL of your own, a vignette. While it is on, the
+/// picture is also dithered against banding.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct ColorGradeConfig {
@@ -514,12 +517,41 @@ pub struct ColorGradeConfig {
     /// How much darker the corners are: `0` none, `1` black. Live.
     #[serde(default)]
     pub vignette: f32,
+    /// A 3D LUT for a display-referred picture (sRGB in, sRGB out): the asset
+    /// whose `.cube` file is at [`color_lut_path`](crate::color_lut_path).
+    /// STRUCTURAL: without one no texture is made. (No `skip_serializing_if`,
+    /// like [`AntiAliasingConfig::taa`].)
+    #[serde(default)]
+    pub lut: Option<AssetId>,
+    /// How much of the LUT is used: `0` nothing, `1` all of it. Live.
+    #[serde(default = "default_grade_lut_strength")]
+    pub lut_strength: f32,
+    /// WGSL that defines `fn custom_grade(input: GradeInput) -> vec3<f32>`; see
+    /// `docs/dynamic-materials/contract-grade.md`. STRUCTURAL: without it
+    /// nothing is compiled.
+    #[serde(default)]
+    pub shader: Option<String>,
+    /// Numbers for the shader: `input.params[0]` is the first four of them,
+    /// `input.params[1]` the others. Live.
+    #[serde(default)]
+    pub params: [f32; 8],
+}
+
+impl ColorGradeConfig {
+    /// The LUT, if the grade is on and has one. Only then does a bundle carry
+    /// its file, and a player fetch it.
+    pub fn active_lut(&self) -> Option<AssetId> {
+        self.lut.filter(|_| self.enabled)
+    }
 }
 
 fn default_grade_ones() -> [f32; 3] {
     [1.0; 3]
 }
 fn default_grade_saturation() -> f32 {
+    1.0
+}
+fn default_grade_lut_strength() -> f32 {
     1.0
 }
 
@@ -532,6 +564,10 @@ impl Default for ColorGradeConfig {
             power: default_grade_ones(),
             saturation: default_grade_saturation(),
             vignette: 0.0,
+            lut: None,
+            lut_strength: default_grade_lut_strength(),
+            shader: None,
+            params: [0.0; 8],
         }
     }
 }
@@ -849,11 +885,31 @@ exposure = 1.5
                 power: [1.1, 1.1, 1.05],
                 saturation: 0.9,
                 vignette: 0.2,
+                lut: Some(AssetId::new()),
+                lut_strength: 0.7,
+                shader: Some(
+                    "fn custom_grade(input: GradeInput) -> vec3<f32> {\n    \
+                     return input.color; // \"as is\"\n}\n"
+                        .to_string(),
+                ),
+                params: [1.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, -2.0],
             },
             ..PostProcessConfig::default()
         };
         let back: PostProcessConfig = toml::from_str(&toml::to_string(&authored).unwrap()).unwrap();
         assert_eq!(back.grade, authored.grade);
+        // The editor's project format too.
+        let bytes = bitcode::serialize(&authored).unwrap();
+        assert_eq!(
+            bitcode::deserialize::<PostProcessConfig>(&bytes).unwrap(),
+            authored
+        );
+        assert_eq!(back.grade.active_lut(), authored.grade.lut);
+        let off = ColorGradeConfig {
+            enabled: false,
+            ..authored.grade
+        };
+        assert_eq!(off.active_lut(), None);
         let half: PostProcessConfig =
             toml::from_str("[grade]\nenabled = true\nvignette = 0.2\n").unwrap();
         assert_eq!(

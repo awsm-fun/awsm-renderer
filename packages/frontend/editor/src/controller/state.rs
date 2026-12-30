@@ -10,8 +10,8 @@ use super::*;
 use crate::engine::scene::{mutate, AssetId, ColliderShape, NodeId, NodeKind, Scene};
 use crate::error::EditorResult;
 use awsm_renderer_editor_protocol::{
-    AssetEntry, AssetSource as SceneAssetSource, BoundedHistory, MaterialDef, ModifierStack,
-    ProceduralTextureDef, TextureColorKind, TextureDef,
+    AssetEntry, AssetSource as SceneAssetSource, BoundedHistory, ColorLutChoice, ColorLutSource,
+    MaterialDef, ModifierStack, ProceduralTextureDef, TextureColorKind, TextureDef,
 };
 use std::sync::Arc;
 
@@ -1810,6 +1810,7 @@ impl EditorController {
                 crate::engine::bridge::cluster_cache::clear();
                 crate::engine::bridge::mesh_cache::clear();
                 crate::engine::bridge::env_sync::clear_ktx_stash();
+                crate::engine::bridge::lut_cache::clear();
                 let view = self.active_camera.get();
                 persistence::apply_inmem(self, toml, byte_map).await?;
                 self.active_camera.set_neq(view);
@@ -3840,9 +3841,31 @@ impl EditorController {
                 grade_power,
                 grade_saturation,
                 grade_vignette,
+                grade_lut,
+                grade_lut_strength,
+                grade_shader,
+                grade_params,
             } => {
                 let prev = self.scene.post_process.get_cloned();
                 let mut next = prev.clone();
+                // What can be wrong, before anything changes: the renderer
+                // applies this later, where the caller would not hear of it.
+                if let Some(ColorLutChoice::Asset(id)) = grade_lut {
+                    if !crate::engine::bridge::lut_cache::contains(id) {
+                        return Err(crate::error::EditorError::msg(format!(
+                            "{id} is not an imported colour LUT (see import_color_lut)"
+                        )));
+                    }
+                }
+                if let Some(wgsl) = &grade_shader {
+                    let errors = awsm_renderer::post_process::ColorGrade::validate_shader(wgsl);
+                    if !errors.is_empty() && prev.grade.shader.as_ref() != Some(wgsl) {
+                        return Err(crate::error::EditorError::msg(format!(
+                            "the grading shader does not compile:\n{}",
+                            errors.join("\n")
+                        )));
+                    }
+                }
                 if let Some(v) = tonemapping {
                     next.tonemapping = v;
                 }
@@ -3945,6 +3968,18 @@ impl EditorController {
                 if let Some(v) = grade_vignette {
                     next.grade.vignette = v;
                 }
+                if let Some(v) = grade_lut {
+                    next.grade.lut = v.into();
+                }
+                if let Some(v) = grade_lut_strength {
+                    next.grade.lut_strength = v;
+                }
+                if let Some(v) = grade_shader {
+                    next.grade.shader = Some(v).filter(|wgsl| !wgsl.trim().is_empty());
+                }
+                if let Some(v) = grade_params {
+                    next.grade.params = v;
+                }
                 self.scene.post_process.set(next);
                 self.scene.bump_revision();
                 self.dirty.set_neq(true);
@@ -3984,6 +4019,10 @@ impl EditorController {
                     grade_power: Some(prev.grade.power),
                     grade_saturation: Some(prev.grade.saturation),
                     grade_vignette: Some(prev.grade.vignette),
+                    grade_lut: Some(prev.grade.lut.into()),
+                    grade_lut_strength: Some(prev.grade.lut_strength),
+                    grade_shader: Some(prev.grade.shader.unwrap_or_default()),
+                    grade_params: Some(prev.grade.params),
                 }))
             }
             EditorCommand::SetViewOptions {
@@ -4668,6 +4707,46 @@ impl EditorController {
                     .filter(|s| !s.is_empty())
                     .unwrap_or("env.ktx2")
                     .to_string();
+                self.scene
+                    .assets
+                    .lock()
+                    .unwrap()
+                    .entries
+                    .insert(id, AssetEntry::new(SceneAssetSource::Filename(name)));
+                self.scene.bump_revision();
+                self.dirty.set_neq(true);
+                Ok(Some(EditorCommand::DeleteAsset { id }))
+            }
+            EditorCommand::ImportColorLut { id, name, source } => {
+                // Idempotent (cross-tab replay): skip if this id already exists.
+                if self.scene.assets.lock().unwrap().entries.contains_key(&id) {
+                    return Ok(None);
+                }
+                let (file, from) = match source {
+                    ColorLutSource::Cube(text) => (text.into_bytes(), None),
+                    ColorLutSource::Url(url) => {
+                        let failed =
+                            |e: String| crate::error::EditorError::msg(format!("fetch {url}: {e}"));
+                        let response = gloo_net::http::Request::get(&url)
+                            .send()
+                            .await
+                            .map_err(|e| failed(e.to_string()))?;
+                        if !response.ok() {
+                            return Err(failed(format!("HTTP {}", response.status())));
+                        }
+                        let file = response.binary().await.map_err(|e| failed(e.to_string()))?;
+                        let path = url.split(['?', '#']).next().unwrap_or_default();
+                        let from = path.rsplit('/').next().unwrap_or_default().to_string();
+                        (file, Some(from))
+                    }
+                };
+                crate::engine::bridge::lut_cache::store(id, file).map_err(|e| {
+                    crate::error::EditorError::msg(format!("the LUT cannot be used: {e}"))
+                })?;
+                let name = name
+                    .or(from)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| "lut.cube".to_string());
                 self.scene
                     .assets
                     .lock()
@@ -10060,7 +10139,7 @@ fn ext_slot_color_kind(slot: &str) -> TextureColorKind {
 /// `assets/<hash>.<ext>` side file (also dedups identical assets across the
 /// project: textures, buffer-slot data, …).
 /// The asset ids reachable from the live scene: walked from the node tree, the
-/// environment, and every animation clip, then transitively through each reachable
+/// environment, the post-processing, and every animation clip, then transitively through each reachable
 /// asset entry (glTF child material/image ids, a captured mesh's source asset, a
 /// material asset's own texture refs). Robust by construction — it serializes each
 /// root/entry and keeps every UUID that is an asset-table key, so no
@@ -10119,7 +10198,7 @@ fn reachable_assets(ctrl: &EditorController) -> std::collections::HashSet<AssetI
     let mut reachable: HashSet<AssetId> = HashSet::new();
 
     // Roots: node tree (each node's kind carries its geometry/material/texture
-    // refs), the environment, and every animation clip.
+    // refs), the environment, the post-processing, and every animation clip.
     fn walk_nodes(
         nodes: &[std::sync::Arc<crate::engine::scene::node::Node>],
         keys: &HashSet<AssetId>,
@@ -10132,6 +10211,8 @@ fn reachable_assets(ctrl: &EditorController) -> std::collections::HashSet<AssetI
     }
     walk_nodes(&ctrl.scene.nodes.lock_ref(), &keys, &mut reachable);
     scan(&ctrl.scene.environment.get_cloned(), &keys, &mut reachable);
+    // (The colour grade's LUT.)
+    scan(&ctrl.scene.post_process.get_cloned(), &keys, &mut reachable);
     for c in ctrl.custom_animations.lock_ref().iter() {
         scan(
             &crate::controller::animation::stored_from_live(c),

@@ -1,7 +1,10 @@
 //! Shader cache key for the display pass.
 
+use std::sync::Arc;
+
 use crate::{
-    post_process::ToneMapping, render_passes::shader_cache_key::ShaderCacheKeyRenderPass,
+    post_process::{PostProcessing, ToneMapping},
+    render_passes::shader_cache_key::ShaderCacheKeyRenderPass,
     shaders::ShaderCacheKey,
 };
 
@@ -16,6 +19,24 @@ pub struct ShaderCacheKeyDisplay {
     pub supersample: bool,
     /// Compiles the colour grade ([`crate::post_process::ColorGrade`]).
     pub grade: bool,
+    /// The grade has a LUT. Never without `grade`.
+    pub lut: bool,
+    /// The grade's own WGSL. Never without `grade`.
+    pub grade_shader: Option<Arc<str>>,
+}
+
+impl ShaderCacheKeyDisplay {
+    /// The variant `post_processing` needs.
+    pub fn new(post_processing: &PostProcessing, supersample: bool) -> Self {
+        let grade = &post_processing.grade;
+        Self {
+            tonemapping: post_processing.tonemapping,
+            supersample,
+            grade: grade.enabled,
+            lut: grade.active_lut().is_some(),
+            grade_shader: grade.active_shader().cloned(),
+        }
+    }
 }
 
 impl From<ShaderCacheKeyDisplay> for ShaderCacheKey {

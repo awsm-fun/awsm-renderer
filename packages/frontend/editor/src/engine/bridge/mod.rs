@@ -12,6 +12,7 @@ pub mod collider_wire;
 pub mod dynamic;
 pub mod env_sync;
 pub mod gltf;
+pub mod lut_cache;
 pub mod material;
 pub mod mesh_cache;
 pub mod mesh_sync;

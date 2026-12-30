@@ -56,7 +56,25 @@ impl DisplayRenderPass {
         // `pow(0, 0)` is undefined in WGSL, and a negative power turns black
         // into infinity.
         let [pr, pg, pb] = grade.power.map(|p| p.max(1e-3));
-        let words: [f32; 16] = [
+        let [p0, p1, p2, p3, p4, p5, p6, p7] = grade.params;
+        let ([lr, lg, lb], [kr, kg, kb]) = match grade.active_lut() {
+            Some(lut) => {
+                let (min, max) = (lut.domain_min(), lut.domain_max());
+                let last = (lut.size() - 1) as f32;
+                (
+                    min,
+                    std::array::from_fn(|channel| last / (max[channel] - min[channel])),
+                )
+            }
+            None => ([0.0; 3], [0.0; 3]),
+        };
+        // Only a shader of the app's own reads the time. Without one it stays
+        // 0, so that nothing is uploaded on a frame where nothing changed.
+        let time = match grade.active_shader() {
+            Some(_) => ctx.time,
+            None => 0.0,
+        };
+        let words: [f32; 32] = [
             exposure_scale,
             scale_x,
             scale_y,
@@ -73,6 +91,22 @@ impl DisplayRenderPass {
             pg,
             pb,
             0.0,
+            lr,
+            lg,
+            lb,
+            grade.lut_strength,
+            kr,
+            kg,
+            kb,
+            time,
+            p0,
+            p1,
+            p2,
+            p3,
+            p4,
+            p5,
+            p6,
+            p7,
         ];
         let mut bytes = [0u8; super::bind_group::DISPLAY_UNIFORM_SIZE];
         for (to, word) in bytes.chunks_exact_mut(4).zip(words) {

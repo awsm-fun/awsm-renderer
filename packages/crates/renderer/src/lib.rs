@@ -42,6 +42,7 @@ pub mod bvh;
 pub mod camera;
 #[cfg(feature = "lod")]
 pub mod cluster_lod;
+pub mod color_lut;
 pub mod coverage;
 pub mod debug;
 pub mod decals;

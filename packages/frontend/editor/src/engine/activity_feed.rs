@@ -235,7 +235,8 @@ pub fn command_mode(cmd: &EditorCommand) -> Option<EditorMode> {
         | C::DropSkinning { .. }
         | C::ConvertToEditableMesh { .. }
         | C::SetEnvironment { .. }
-        | C::ImportKtxEnvFromUrl { .. } => Some(EditorMode::Scene),
+        | C::ImportKtxEnvFromUrl { .. }
+        | C::ImportColorLut { .. } => Some(EditorMode::Scene),
 
         // Selection, camera, transport, project-level loads → stay put.
         _ => None,
@@ -459,6 +460,8 @@ fn describe(cmd: &EditorCommand) -> Option<(FocusTarget, String)> {
         EditorCommand::SetEnvironment { .. } | EditorCommand::ImportKtxEnvFromUrl { .. } => {
             (F::Inspector, "set the environment".to_string())
         }
+
+        EditorCommand::ImportColorLut { .. } => (F::Inspector, "imported a colour LUT".to_string()),
 
         // ── Animation ─────────────────────────────────────────────────────
         EditorCommand::AddClip { .. } => (F::None, "added a clip".to_string()),

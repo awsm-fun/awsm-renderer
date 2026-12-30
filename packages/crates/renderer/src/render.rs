@@ -1230,6 +1230,7 @@ impl AwsmRenderer {
             anti_aliasing: &self.anti_aliasing,
             post_processing: &self.post_processing,
             clear_color: &self._clear_color,
+            time: self.frame_globals.snapshot().time,
             scene_spatial: &self.scene_spatial,
             material_classify_buffers: &self.material_classify_buffers,
             light_culling_buffers: &self.light_culling_buffers,
@@ -3119,6 +3120,9 @@ pub struct RenderContext<'a> {
     pub anti_aliasing: &'a AntiAliasing,
     pub post_processing: &'a PostProcessing,
     pub clear_color: &'a Color,
+    /// This frame's time in seconds, the one materials see in
+    /// `frame_globals.time`.
+    pub time: f32,
     /// Renderer-owned spatial index. Per-pass culling (camera + shadow)
     /// descends through this instead of walking `meshes` linearly.
     pub scene_spatial: &'a SceneSpatial,

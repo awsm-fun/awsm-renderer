@@ -106,6 +106,7 @@ const EXPECTED_COMMANDS: &[&str] = &[
     "duplicate_clip",
     "frame_node",
     "import_ktx_env_from_url",
+    "import_color_lut",
     "import_model_from_file",
     "import_model_from_url",
     "import_cluster_asset",

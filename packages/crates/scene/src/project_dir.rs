@@ -10,6 +10,7 @@
 //!   assets/
 //!     <id>.glb                  # baked mesh geometry + skin-rig + morph targets
 //!     <hash>.png / .ktx2 / …    # textures our materials reference
+//!     <id>.cube                 # the colour grade's LUT
 //!     materials/<name>/…        # custom-material wgsl + layout side files
 //! ```
 
@@ -44,6 +45,13 @@ pub fn scene_from_toml(text: &str) -> Result<Scene, toml::de::Error> {
 /// drift would silently play the built-in default environment).
 pub fn env_ktx_path(id: AssetId) -> String {
     format!("{ASSETS_DIR}/{}.ktx2", id.0)
+}
+
+/// Bundle/project-relative path of a colour LUT, the `.cube` file of a
+/// [`ColorGradeConfig::lut`](crate::ColorGradeConfig::lut): `assets/<id>.cube`.
+/// Shared by everything that reads or writes one, like [`env_ktx_path`].
+pub fn color_lut_path(id: AssetId) -> String {
+    format!("{ASSETS_DIR}/{}.cube", id.0)
 }
 
 /// One file in a baked bundle: a bundle-relative path + its bytes. The editor's
