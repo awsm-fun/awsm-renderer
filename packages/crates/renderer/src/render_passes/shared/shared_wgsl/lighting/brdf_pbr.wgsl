@@ -7,9 +7,8 @@
 {% if write_ssr_descriptor %}
 // ssr-spread-gate: spread at-or-above this keeps FULL IBL specular; below it
 // SSR owns the reflection (trace hit OR skybox env fallback on miss) and the
-// IBL specular is suppressed in proportion to the reflectivity handed to SSR,
-// so environment reflections aren't counted twice. Keep in sync with the
-// same-named constant in ssr_wgsl/resolve.wgsl (travel-blur ramp) and
+// IBL specular is suppressed, so environment reflections aren't counted
+// twice. Keep in sync with the same-named constant in ssr_wgsl/resolve.wgsl (travel-blur ramp) and
 // ssr_wgsl/temporal.wgsl (history-blend ramp) — grep "ssr-spread-gate".
 // Compiled ONLY when the material writes the SSR descriptor
 // (write_ssr_descriptor), so SSR-off builds are byte-identical.
@@ -68,6 +67,87 @@ struct PbrDirectSurface {
     {% endif %}
 };
 
+// F0: base reflectivity at normal incidence
+// KHR_materials_ior: dielectric_f0_base = ((ior - 1) / (ior + 1))^2
+// KHR_materials_specular: dielectric_f0 = min(f0_base * specular_color, 1.0) * specular
+fn pbr_f0(color: PbrMaterialColor, n_dot_v: f32) -> vec3<f32> {
+    let metallic = clamp(color.metallic_roughness.x, 0.0, 1.0);
+    let dielectric_f0_base = ior_to_f0(color.ior);
+    let dielectric_f0 = min(vec3<f32>(dielectric_f0_base) * color.specular_color, vec3<f32>(1.0)) * color.specular;
+    var F0 = mix(dielectric_f0, color.base.rgb, metallic);
+
+    // KHR_materials_iridescence: thin-film interference modulates F0.
+    // Compile-time gated: stripped entirely from a specialized bucket that
+    // lacks the extension (the all-features config keeps it).
+    {% if pbr_features.iridescence %}
+    let iri_f0 = iridescence_fresnel(n_dot_v, color.iridescence_ior, color.iridescence_thickness, F0);
+    F0 = mix(F0, iri_f0, color.iridescence);
+    {% endif %}
+    return F0;
+}
+
+// f90: grazing angle reflectivity (specular for dielectrics, 1.0 for metals per spec)
+fn pbr_f90(color: PbrMaterialColor) -> f32 {
+    return mix(color.specular, 1.0, clamp(color.metallic_roughness.x, 0.0, 1.0));
+}
+
+// How much of the environment the base layer reflects: F0 * scale + f90 * bias
+// from the BRDF LUT. The LUT counts only light that bounces once, so rough
+// metal would lose up to two thirds of it: the last factor gives the further
+// bounces back (Turquin 2019; `sample_ibl` in ibl.wgsl does the same).
+// Occlusion is at reduced strength to avoid over-darkening reflections. The IBL specular term and the SSR descriptor both use it, so
+// SSR replaces exactly what the material gives up.
+fn pbr_env_reflectivity(
+    color: PbrMaterialColor,
+    F0: vec3<f32>,
+    f90: f32,
+    n_dot_v: f32,
+    brdf_lut_tex: texture_2d<f32>,
+    brdf_lut_sampler: sampler,
+) -> vec3<f32> {
+    let roughness = max(clamp(color.metallic_roughness.y, 0.0, 1.0), 0.04);
+    let brdf_lut = sampleBRDFLUT(n_dot_v, roughness, brdf_lut_tex, brdf_lut_sampler);
+    let single = F0 * brdf_lut.x + vec3<f32>(f90) * brdf_lut.y;
+    let bounces = 1.0 + F0 * (1.0 / max(brdf_lut.x + brdf_lut.y, 0.1) - 1.0);
+    return single * bounces * mix(1.0, color.occlusion, 0.5);
+}
+
+{% if write_ssr_descriptor %}
+// The SSR reflection descriptor of built-in PBR. RGB = what the SSR pass
+// multiplies its reflection by: the material's own environment reflectivity
+// (fresnel, ior, specular and iridescence included) times ssr_mask. The mask
+// scales the finished value, not F0: masking F0 alone is invisible at grazing
+// angles. 0 = opted out (the trace skips the pixel, and brdf_ibl keeps its IBL
+// specular because `ssr_ibl_keep` reads the same mask).
+// A = GGX roughness as reflection spread (0 mirror … 1 diffuse).
+// `n_dot_v` is at the GEOMETRY normal, the one the trace reflects about.
+// Single source of truth for the three shading arms of compute.wgsl
+// (cs_opaque / shade_sample / cs_shade interior).
+fn ssr_pbr_descriptor(
+    color: PbrMaterialColor,
+    n_dot_v: f32,
+    brdf_lut_tex: texture_2d<f32>,
+    brdf_lut_sampler: sampler,
+) -> vec4<f32> {
+    var reflectivity = pbr_env_reflectivity(
+        color,
+        pbr_f0(color, n_dot_v),
+        pbr_f90(color),
+        n_dot_v,
+        brdf_lut_tex,
+        brdf_lut_sampler,
+    );
+    // The coat takes its share first, as it does from the IBL specular.
+    {% if pbr_features.clearcoat %}
+    reflectivity *= 1.0 - clearcoat_fresnel(color.clearcoat, n_dot_v);
+    {% endif %}
+    return vec4<f32>(
+        reflectivity * clamp(color.ssr_mask, 0.0, 1.0),
+        color.metallic_roughness.y,
+    );
+}
+{% endif %}
+
 fn pbr_direct_surface(color: PbrMaterialColor, surface_to_camera: vec3<f32>) -> PbrDirectSurface {
     let n = safe_normalize(color.normal);
     let v = safe_normalize(surface_to_camera);
@@ -80,23 +160,8 @@ fn pbr_direct_surface(color: PbrMaterialColor, surface_to_camera: vec3<f32>) -> 
 
     let n_dot_v = max(dot(n, v), 1e-4);
 
-    // F0: base reflectivity at normal incidence
-    // KHR_materials_ior: dielectric_f0_base = ((ior - 1) / (ior + 1))^2
-    // KHR_materials_specular: dielectric_f0 = min(f0_base * specular_color, 1.0) * specular
-    let dielectric_f0_base = ior_to_f0(color.ior);
-    let dielectric_f0 = min(vec3<f32>(dielectric_f0_base) * color.specular_color, vec3<f32>(1.0)) * color.specular;
-    var F0 = mix(dielectric_f0, base_color, metallic);
-
-    // f90: grazing angle reflectivity (specular for dielectrics, 1.0 for metals per spec)
-    let f90 = mix(color.specular, 1.0, metallic);
-
-    // KHR_materials_iridescence: thin-film interference modulates F0.
-    // Compile-time gated: stripped entirely from a specialized bucket that
-    // lacks the extension (the all-features config keeps it).
-    {% if pbr_features.iridescence %}
-    let iri_f0 = iridescence_fresnel(n_dot_v, color.iridescence_ior, color.iridescence_thickness, F0);
-    F0 = mix(F0, iri_f0, color.iridescence);
-    {% endif %}
+    let F0 = pbr_f0(color, n_dot_v);
+    let f90 = pbr_f90(color);
 
     return PbrDirectSurface(
         n,
@@ -302,21 +367,8 @@ fn brdf_ibl_with_transmission(
 
     let n_dot_v = saturate(dot(n, v));
 
-    // F0: base reflectivity at normal incidence
-    // KHR_materials_ior: dielectric_f0_base = ((ior - 1) / (ior + 1))^2
-    // KHR_materials_specular: dielectric_f0 = min(f0_base * specular_color, 1.0) * specular
-    let dielectric_f0_base = ior_to_f0(color.ior);
-    let dielectric_f0 = min(vec3<f32>(dielectric_f0_base) * color.specular_color, vec3<f32>(1.0)) * color.specular;
-    var F0 = mix(dielectric_f0, base_color, metallic);
-
-    // f90: grazing angle reflectivity (specular for dielectrics, 1.0 for metals per spec)
-    let f90 = mix(color.specular, 1.0, metallic);
-
-    // KHR_materials_iridescence: thin-film modulates F0 before Fresnel.
-    {% if pbr_features.iridescence %}
-    let iri_f0 = iridescence_fresnel(n_dot_v, color.iridescence_ior, color.iridescence_thickness, F0);
-    F0 = mix(F0, iri_f0, color.iridescence);
-    {% endif %}
+    let F0 = pbr_f0(color, n_dot_v);
+    let f90 = pbr_f90(color);
 
     // Fresnel at view direction
     let F_view = fresnel_schlick_f90(n_dot_v, F0, f90);
@@ -417,33 +469,27 @@ fn brdf_ibl_with_transmission(
     // inside the probe volume (grep box-projected-probe in wgsl_validation).
     let R_env = box_project_env_dir(R, world_position, ibl_info.probe_center_enabled, ibl_info.probe_half);
     let prefiltered = samplePrefilteredEnv(R_env, ibl_roughness, ibl_filtered_env_tex, ibl_filtered_env_sampler, ibl_info);
-    let brdf_lut = sampleBRDFLUT(n_dot_v, roughness, brdf_lut_tex, brdf_lut_sampler);
     {% if write_ssr_descriptor %}
     // ssr-spread-gate (wgsl_validation pins this term): SSR is on and this
     // surface writes the reflection descriptor, so for low-spread (near-
     // mirror) pixels SSR supplies the reflection — scene geometry on a hit,
     // the skybox env fallback on a miss. Adding the prefiltered-env IBL
     // specular on top would double-count the environment (washed-out mirror
-    // images), so scale it down by the reflectivity actually handed to SSR.
-    // `ssr_fresnel`/`ssr_spread` mirror `ssr_pbr_descriptor` in compute.wgsl
-    // (the exact value the descriptor stores): Schlick fresnel at the shading
-    // n·v times the material's ssr_mask; spread = raw GGX roughness (NOT the
-    // 0.04-floored `roughness` above — a mirror's spread is exactly 0).
-    // The mask MUST be in this factor: suppression tracks what SSR actually
-    // adds, and an unmasked factor would kill IBL specular on ssr_mask=0
-    // mirrors that SSR no longer covers (black-mirror bug). Mirrors (spread
-    // 0, fresnel→1) fully suppress; by spread ≥ SSR_SPREAD_GATE the IBL
-    // specular is fully back (matching the resolve/temporal ramps); diffuse
-    // IBL is untouched.
-    let ssr_f0 = mix(vec3<f32>(0.04), base_color, metallic);
-    let ssr_fresnel = (ssr_f0 + (vec3<f32>(1.0) - ssr_f0) * pow(1.0 - n_dot_v, 5.0))
-        * clamp(color.ssr_mask, 0.0, 1.0);
-    let ssr_mask_factor = max(ssr_fresnel.r, max(ssr_fresnel.g, ssr_fresnel.b));
+    // images).
+    // SSR adds the whole reflection (`ssr_pbr_descriptor`) times (1 - ramp),
+    // so that is the share to take away here. The reflectivity must NOT be in
+    // this factor: both sides already carry it, and a weak reflection would
+    // be counted almost twice (a wet floor, varnished wood).
+    // The mask MUST be in it: an unmasked factor would kill IBL specular on
+    // ssr_mask=0 mirrors that SSR doesn't cover (black-mirror bug).
+    // spread = raw GGX roughness (NOT the 0.04-floored `roughness` above — a
+    // mirror's spread is exactly 0). Diffuse IBL is untouched.
     let ssr_spread = saturate(color.metallic_roughness.y);
-    let ssr_ibl_keep = 1.0 - ssr_mask_factor * (1.0 - smoothstep(SSR_SPREAD_GATE, SSR_SPREAD_CUTOFF, ssr_spread));
+    let ssr_ibl_keep = 1.0 - clamp(color.ssr_mask, 0.0, 1.0)
+        * (1.0 - smoothstep(SSR_SPREAD_GATE, SSR_SPREAD_CUTOFF, ssr_spread));
     {% endif %}
-    // Apply occlusion to specular with reduced strength to avoid over-darkening reflections
-    let specular = prefiltered * (F0 * brdf_lut.x + vec3<f32>(f90) * brdf_lut.y) * mix(1.0, color.occlusion, 0.5){% if write_ssr_descriptor %} * ssr_ibl_keep{% endif %};
+    let env_reflectivity = pbr_env_reflectivity(color, F0, f90, n_dot_v, brdf_lut_tex, brdf_lut_sampler);
+    let specular = prefiltered * env_reflectivity{% if write_ssr_descriptor %} * ssr_ibl_keep{% endif %};
 
     // Sheen contribution for IBL (approximate) — compile-time gated; the
     // else keeps the unscaled base (sheen-absent scaling == 1).

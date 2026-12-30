@@ -505,7 +505,7 @@ pub struct ColorGradeConfig {
     #[serde(default)]
     pub offset: [f32; 3],
     /// Exponent per channel: above `1` darkens the midtones, below `1` lifts
-    /// them. Live.
+    /// them. Must be above `0`. Live.
     #[serde(default = "default_grade_ones")]
     pub power: [f32; 3],
     /// `1` is neutral, `0` greyscale. Live.
@@ -667,7 +667,8 @@ pub struct SsrConfig {
     /// Master toggle. `false` ⇒ SSR pass not recorded, targets not allocated.
     #[serde(default)]
     pub enabled: bool,
-    /// Reflection strength multiplier (~0..2). Live uniform.
+    /// How strongly the traced scene replaces the environment in a reflection
+    /// (~0..2): 0 leaves the environment, 1 is what is there. Live uniform.
     #[serde(default = "default_ssr_intensity")]
     pub intensity: f32,
     /// Maximum ray length in world units. Live uniform.
@@ -680,8 +681,8 @@ pub struct SsrConfig {
     /// Linear-march step budget (the fallback trace / short rays). Live uniform.
     #[serde(default = "default_ssr_max_steps")]
     pub max_steps: u32,
-    /// Skip SSR above this reflection spread (0 mirror … 1 diffuse); hands off to
-    /// IBL. Live uniform.
+    /// Don't trace above this reflection spread (0 mirror … 1 diffuse): such a
+    /// pixel reflects the environment. From 0.6 nothing is traced. Live uniform.
     #[serde(default = "default_ssr_spread_cutoff")]
     pub spread_cutoff: f32,
     /// Screen-border fade width (0..1) hiding the screen-space seam. Live uniform.

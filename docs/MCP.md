@@ -354,6 +354,8 @@ heightmaps (`displace_from_texture { node, url, strength }`). See the
   blocks (patch semantics). `atmosphere_mode` is three-way — `off` / `fog`
   (analytic) / `volumetric` (froxel, light shafts) — not an enable plus a
   style flag: volumetric REPLACES fog, since both describe the same air.
+  `grade_*` is a colour grade of the finished picture: an ASC CDL (slope, offset,
+  power, saturation) plus a vignette.
 - `set_anti_aliasing { mode?, taa_preset?, taa_render_scale?, taa_sharpen?, taa_disocclusion?, taa_bloom_source?, taa_dof_order?, taa_<tuning>?, taa_debug_view? }`:
   `mode` is `none` / `msaa` / `smaa` / `msaa_smaa` / `taa` (exclusive; a mode
   change recompiles, so `wait_render_settled` after). `taa_preset` is

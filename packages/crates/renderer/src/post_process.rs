@@ -49,11 +49,13 @@ impl Eq for PostProcessing {}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ssr {
     pub enabled: bool,
+    /// How strongly the traced scene replaces the environment (0..2, 1 = as is).
     pub intensity: f32,
     pub max_distance: f32,
     pub thickness: f32,
     pub max_steps: u32,
-    /// Skip SSR above this reflection spread (0 mirror … 1 diffuse) → IBL.
+    /// Don't trace above this reflection spread (0 mirror … 1 diffuse): such a
+    /// pixel reflects the environment. From 0.6 nothing is traced.
     pub spread_cutoff: f32,
     pub edge_fade: f32,
     /// 0.5 = half-res + upsample, 1.0 = full. Structural (recompiles).
@@ -159,7 +161,8 @@ impl Default for Atmosphere {
 /// Colour grade, applied to the tonemapped picture in the display pass: an ASC
 /// CDL (`(in * slope + offset) ^ power` per channel, then saturation) on the
 /// sRGB-encoded colour, which is the space graders work in, then a vignette
-/// and half a step of dither against banding.
+/// and dither against banding. HUD meshes are part of the picture; what a
+/// `RenderHooks::last_pass` draws is not.
 ///
 /// `enabled` is **structural**: off compiles nothing. The rest is live.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -170,6 +173,7 @@ pub struct ColorGrade {
     /// Added per channel: moves the shadows most. `0` is neutral.
     pub offset: [f32; 3],
     /// Exponent per channel: above `1` darkens the midtones, below lifts them.
+    /// Must be above `0`.
     pub power: [f32; 3],
     /// `1` is neutral, `0` greyscale.
     pub saturation: f32,

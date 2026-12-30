@@ -544,8 +544,11 @@ fn ssr_ibl_suppression_gated_on_descriptor_axis() {
     // must not reference the suppression at all (SSR-off builds stay
     // byte-identical). The `ssr-spread-gate` tag marks every copy of the
     // shared 0.15 constant (resolve / temporal / brdf_pbr).
-    const SUPPRESSION_TERM: &str = "let ssr_ibl_keep = 1.0 - ssr_mask_factor * \
-         (1.0 - smoothstep(SSR_SPREAD_GATE, SSR_SPREAD_CUTOFF, ssr_spread));";
+    // The mask is in it, or ssr_mask=0 mirrors that SSR no longer covers lose
+    // their IBL specular (black-mirror bug). The reflectivity is not: both
+    // sides carry it already, and weak reflections would count nearly twice.
+    const SUPPRESSION_TERM: &str = "let ssr_ibl_keep = 1.0 - clamp(color.ssr_mask, 0.0, 1.0) \
+         * (1.0 - smoothstep(SSR_SPREAD_GATE, SSR_SPREAD_CUTOFF, ssr_spread));";
     for (msaa, mips) in CONFIGS {
         // ON: PBR opaque with the descriptor axis set.
         let mut key = first_party_key(MaterialShaderId::PBR, ShadingBase::Pbr, false, msaa, mips);
@@ -559,7 +562,10 @@ fn ssr_ibl_suppression_gated_on_descriptor_axis() {
              IBL-specular suppression"
         );
         assert!(
-            src.contains(SUPPRESSION_TERM),
+            src.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains(SUPPRESSION_TERM),
             "{label}: write_ssr_descriptor module must compute the exact suppression term \
              `{SUPPRESSION_TERM}`"
         );
@@ -582,28 +588,17 @@ fn ssr_ibl_suppression_gated_on_descriptor_axis() {
             "{label}: descriptor reflectivity must be scaled by the material's \
              MSAA sample coverage (ssr_descriptor_coverage)"
         );
-        // Per-material SSR receive mask: the descriptor rgb must be the FULL
-        // Schlick fresnel (baked at the shading n·v) times the material's
-        // ssr_mask (word 39 of the PBR core header). Masking F0 alone is NOT
-        // enough — the trace's unmasked (1-F0) grazing term would erase
-        // fractional damping at grazing angles. ssr_mask=0 zeroes the
-        // descriptor (rgb < 1/255 = SSR opt-out) and the brdf_pbr suppression
-        // below reads the same masked value so IBL specular is kept.
+        // The descriptor and the IBL specular term must weigh the environment
+        // with the same function, or switching SSR on changes how bright a
+        // surface is. The mask scales the finished value: masking F0 alone
+        // does nothing at grazing angles.
         assert!(
-            src.contains(
-                "let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - saturate(n_dot_v), 5.0);"
-            ) && src.contains("fresnel * clamp(ssr_mask, 0.0, 1.0)")
-                && src.contains("pbr_material.ssr_mask,"),
-            "{label}: the reflection descriptor must bake Schlick fresnel and scale it \
-             by the material's ssr_mask"
-        );
-        // ...and the IBL suppression factor must carry the SAME mask — an
-        // unmasked factor kills IBL specular on ssr_mask=0 mirrors that SSR
-        // no longer covers (black-mirror bug).
-        assert!(
-            src.contains("* clamp(color.ssr_mask, 0.0, 1.0)"),
-            "{label}: brdf_pbr's ssr_ibl_keep factor must be scaled by the material's \
-             ssr_mask"
+            src.contains("reflectivity * clamp(color.ssr_mask, 0.0, 1.0),")
+                && src.contains("var reflectivity = pbr_env_reflectivity(")
+                && src.contains("let specular = prefiltered * env_reflectivity * ssr_ibl_keep;")
+                && src.contains("let env_reflectivity = pbr_env_reflectivity("),
+            "{label}: the reflection descriptor and the IBL specular term must share \
+             pbr_env_reflectivity, and the descriptor must be scaled by ssr_mask"
         );
 
         // OFF: the identical key without the axis must not reference any of it.
@@ -2022,7 +2017,7 @@ fn ssr_bvh_shaders_validate() {
         naga_validate(&src, &label);
         if bvh {
             assert!(
-                src.contains("select(env, bvh_sample.rgb, bvh_sample.a > 0.5)"),
+                src.contains("select(env, bvh_color, bvh_sample.a > 0.5 && march_steps > 0)"),
                 "{label}: miss fallback must prefer a real BVH hit over the env"
             );
         } else {
@@ -2255,6 +2250,20 @@ fn ssr_shaders_validate() {
                             src.contains("mix(env_reflection, hit_reflection, confidence)"),
                             "{label}: trace must blend hits toward the env fallback by \
                              fade * travel_fade * hit_conf"
+                        );
+                        // The material has given up its own environment
+                        // reflection, so no live setting may take the
+                        // stand-in away: `intensity` only weighs the traced
+                        // scene against it, and `spread_cutoff` only skips
+                        // the march.
+                        assert!(
+                            src.contains("let env_reflection = env_fb * fresnel;")
+                                && src.contains("mix(env_fb, hit_color, params.intensity)")
+                                && src.contains(
+                                    "let march_steps = select(steps, 0, spread > params.spread_cutoff);"
+                                )
+                                && !src.contains("i < steps;"),
+                            "{label}: SSR settings must not weaken the environment fallback"
                         );
                         // Depth is single-sample under every AA mode (MSAA
                         // reads the sample-0 copy, ssr/depth_copy.rs); the

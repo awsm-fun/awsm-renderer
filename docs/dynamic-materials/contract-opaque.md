@@ -427,8 +427,7 @@ adds the rest, with the same environment where a ray hits nothing. Keeping all o
 as well would count it twice.
 
 - Multiply your environment by the same reflectivity you pass in. Then switching
-  SSR on leaves the brightness under an open sky as it was. (With SSR's
-  `intensity` at 1 and its `spread_cutoff` at 0.6, the defaults.)
+  SSR on leaves the brightness under an open sky as it was.
 - `keep` is 0 up to a spread of 0.15, where SSR does all of it, and 1 from 0.6,
   where SSR does nothing. In between they share it.
 - With SSR off, on the forward path and in a blended material, it returns 1.

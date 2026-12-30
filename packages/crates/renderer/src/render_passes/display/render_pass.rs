@@ -53,7 +53,9 @@ impl DisplayRenderPass {
         let grade = &ctx.post_processing.grade;
         let [sr, sg, sb] = grade.slope;
         let [or, og, ob] = grade.offset;
-        let [pr, pg, pb] = grade.power;
+        // `pow(0, 0)` is undefined in WGSL, and a negative power turns black
+        // into infinity.
+        let [pr, pg, pb] = grade.power.map(|p| p.max(1e-3));
         let words: [f32; 16] = [
             exposure_scale,
             scale_x,

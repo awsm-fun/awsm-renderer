@@ -904,7 +904,7 @@ emissive = [
 ]
 normal_scale = 0.800000011920929
 occlusion_strength = 1.0
-ssr_mask = 0.699999988079071
+ssr_mask = 0.949999988079071
 double_sided = false
 vertex_colors_enabled = false
 shading = "pbr"
