@@ -1,10 +1,49 @@
 # Release notes 0.56
 
-## Unreleased
+## 0.56.0
 
-- **The forward path cuts out custom materials with `AlphaMode::Mask`.** They were drawn solid there, with a warning. It works for
-  alpha WGSL that reads only `input.uv`, `input.material` and `input.material_offset`. One that reads the triangle itself
+### A LUT and a shader of your own in the colour grade
+
+`post_process.grade` has two more ways to make a look, after the CDL and before the vignette:
+
+- **A 3D LUT**: a `.cube` file as DaVinci Resolve, Photoshop and most other tools export it, with `lut_strength` to mix it
+  in. It has to be made for a display-referred sRGB picture. 1D LUTs are not supported.
+- **WGSL**: `fn custom_grade(input: GradeInput) -> vec3<f32>` gets the colour, the position, the resolution, the time and
+  eight live numbers (`params`). See [contract-grade.md](dynamic-materials/contract-grade.md).
+
+```toml
+[post_process.grade]
+enabled = true
+lut = "3f0c1b9e-5d0e-4b43-9d3e-0a5a6c1f7d21" # assets/<id>.cube
+lut_strength = 0.8
+```
+
+Each part costs nothing when it is not there: no shader code, no texture, no upload per frame. Scenes look as they did.
+`lut_strength` and `params` are live, and so is another LUT in the place of the first one.
+
+- **Renderer**: `ColorGrade::{lut, lut_strength, shader, params}`, with `color_lut::ColorLut::from_cube` for the file. When
+  `set_post_processing` fails, because of a shader that does not compile or anything else, the config from before the call
+  stays in use.
+- **Scenes**: the LUT is in the bundle as `assets/<id>.cube`, and the scene loader applies it. When it is missing, or the
+  shader does not compile, the scene is shown without that part and there is a warning. Code that calls
+  `post_process_to_renderer` itself gets no LUT from it: `load_color_lut` reads it.
+- **Editor**: the post-processing drawer imports a `.cube` file and has the strength, the shader and its numbers.
+- **MCP**: `import_color_lut`, `grade_lut`, `grade_lut_strength`, `grade_shader` and `grade_params` of `set_post_process`,
+  and `get_material_contract { grade: true }`.
+
+`ColorGrade` and `ColorGradeConfig` are no longer `Copy`. They have the new fields, and so has
+`EditorCommand::SetPostProcess`: code that builds one of them without `..Default::default()` has to name them.
+
+Only for code that reaches into the display pass itself: `ShaderCacheKeyDisplay` has the fields `lut` and `grade_shader`,
+`DISPLAY_UNIFORM_SIZE` is 128, and `RenderContext` has `time`.
+
+### The forward path
+
+- **Custom materials with `AlphaMode::Mask` are cut out.** They were drawn solid there, with a warning. It works for alpha
+  WGSL that reads only `input.uv`, `input.material` and `input.material_offset`. One that reads the triangle itself
   (`barycentric`, `triangle_indices`, the attribute offsets) is still drawn solid, and the warning says why.
-- **On the forward path, `set_mesh_material` keeps the mesh on screen** when both materials are drawn by the same pipeline: two
-  looks of one custom material, or of one built-in family with the same features. The mesh used to disappear until its pipeline
-  had been looked up again. Between materials that need different pipelines it still does.
+- **`set_mesh_material` keeps the mesh on screen** when both materials are drawn by the same pipeline: two looks of one custom
+  material, or of one built-in family with the same features. The mesh used to disappear until its pipeline had been
+  looked up again. Between materials that need different pipelines it still does.
+
+Only for code that builds one itself: `DynamicShaderInfo` has the new field `wgsl_alpha`.

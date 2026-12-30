@@ -1035,6 +1035,22 @@ pub async fn bake_player_bundle(
     //    environment references no KTX and emits nothing here.
     progress("bundling environment cubemaps");
     files.extend(env_ktx_bundle_files(ctrl, bundle_options.env_max_face_size).await?);
+
+    // The colour grade's LUT, as strictly: without its file the player would
+    // show another look. A grade that is off doesn't ship one.
+    let lut = ctrl.scene.post_process.lock_ref().grade.active_lut();
+    if let Some(id) = lut {
+        let file = crate::engine::bridge::lut_cache::file(id).ok_or_else(|| {
+            format!(
+                "the colour grade's LUT {id} has no file to export: import it again, or \
+                 clear it (set_post_process grade_lut \"none\")"
+            )
+        })?;
+        files.push(awsm_renderer_editor_protocol::BundleFile::new(
+            awsm_renderer_editor_protocol::color_lut_path(id),
+            file,
+        ));
+    }
     progress("assembling scene.toml");
 
     // 8. Completeness guard — "editor has it ⇒ the bundle ships it". Every

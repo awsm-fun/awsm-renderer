@@ -162,7 +162,8 @@ every command/query, and each tool self-describes over the MCP schema.
 - `get_material_wgsl { asset }` — a custom material's WGSL source.
 - `get_material_diagnostics { asset }` — `{ registered, ok, errors }` (tell a
   compile failure from a successful-but-dark shader).
-- `get_material_contract { transparent? }` — the WGSL authoring ABI + legal keys.
+- `get_material_contract { transparent?, vertex?, grade? }` — the WGSL authoring ABI + legal keys;
+  `grade: true` is the one for `set_post_process { grade_shader }`.
 - `get_track_data { clip, track }` — a track's full keyframes/sampler/mute/solo.
 - `get_frame_globals` — renderer `time`/`delta_time`/`frame_count`/`resolution`.
 - `canvas_stats { region? }` — mean/min/max luma over a region or the whole canvas.
@@ -355,7 +356,12 @@ heightmaps (`displace_from_texture { node, url, strength }`). See the
   (analytic) / `volumetric` (froxel, light shafts) — not an enable plus a
   style flag: volumetric REPLACES fog, since both describe the same air.
   `grade_*` is a colour grade of the finished picture: an ASC CDL (slope, offset,
-  power, saturation) plus a vignette.
+  power, saturation), then a 3D LUT (`grade_lut`, `grade_lut_strength`), then WGSL
+  of your own (`grade_shader`, `grade_params`), then a vignette. Each part is free
+  when it is not there.
+- `import_color_lut { cube? | url?, name? }` — a 3D `.cube` LUT as a project asset,
+  from its text or a URL; returns the id for `set_post_process { grade_enabled: true,
+  grade_lut }`. (`grade_lut` also takes a `.cube` URL directly, and `"none"` removes it.)
 - `set_anti_aliasing { mode?, taa_preset?, taa_render_scale?, taa_sharpen?, taa_disocclusion?, taa_bloom_source?, taa_dof_order?, taa_<tuning>?, taa_debug_view? }`:
   `mode` is `none` / `msaa` / `smaa` / `msaa_smaa` / `taa` (exclusive; a mode
   change recompiles, so `wait_render_settled` after). `taa_preset` is
@@ -473,7 +479,7 @@ heightmaps (`displace_from_texture { node, url, strength }`). See the
 `awsm://docs/asset-workflows`, `awsm://docs/material-recipes`,
 `awsm://docs/animation`, `awsm://docs/mesh-tools`,
 `awsm://docs/material-contract-opaque`, `awsm://docs/material-contract-transparent`,
-`awsm://docs/material-contract-vertex`.
+`awsm://docs/material-contract-vertex`, `awsm://docs/grade-contract`.
 
 **Prompts** (workflow templates): `author_lit_material`, `setup_rotation_clip`,
 `import_and_frame_model`.

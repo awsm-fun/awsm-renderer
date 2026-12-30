@@ -650,7 +650,7 @@ pub struct DynamicMaterials {
 /// Returns the compile error message(s) — empty = valid. Shared by every
 /// `validate_dynamic_*_wgsl` accessor so they all surface errors identically.
 #[cfg(feature = "dynamic-material-validation")]
-fn naga_validate_module(src: &str) -> Vec<String> {
+pub(crate) fn naga_validate_module(src: &str) -> Vec<String> {
     match naga::front::wgsl::parse_str(src) {
         Err(e) => vec![e.emit_to_string(src)],
         Ok(module) => {
@@ -664,6 +664,22 @@ fn naga_validate_module(src: &str) -> Vec<String> {
             }
         }
     }
+}
+
+/// Whether something in the first `len` bytes of a module that validates is
+/// bound with `@group` and `@binding`.
+#[cfg(feature = "dynamic-material-validation")]
+pub(crate) fn naga_has_bindings_in(src: &str, len: usize) -> bool {
+    naga::front::wgsl::parse_str(src).is_ok_and(|module| {
+        module.global_variables.iter().any(|(handle, var)| {
+            var.binding.is_some()
+                && module
+                    .global_variables
+                    .get_span(handle)
+                    .to_range()
+                    .is_some_and(|range| range.start < len)
+        })
+    })
 }
 
 impl DynamicMaterials {

@@ -16,6 +16,9 @@ use crate::{EditorCommand, EditorMode, EditorQuery, QueryResult};
 
 /// Server → editor. What the editor should do / report.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+// One request at a time is on its way, so the size of the command in it doesn't
+// matter.
+#[allow(clippy::large_enum_variant)]
 pub enum Request {
     /// Apply a mutation through `EditorController::dispatch`.
     Dispatch(EditorCommand),

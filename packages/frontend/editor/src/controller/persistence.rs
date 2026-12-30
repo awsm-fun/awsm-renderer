@@ -789,6 +789,64 @@ where
     }
 }
 
+/// The colour LUTs of a project: every imported one, and the grade's.
+fn lut_ids<'a>(
+    assets: impl Iterator<Item = (&'a AssetId, &'a AssetSource)>,
+    in_use: Option<AssetId>,
+) -> std::collections::HashSet<AssetId> {
+    use crate::scene_mode::content_browser::is_color_lut;
+    assets
+        .filter(|(_, source)| matches!(source, AssetSource::Filename(name) if is_color_lut(name)))
+        .map(|(id, _)| *id)
+        .chain(in_use)
+        .collect()
+}
+
+fn live_lut_ids(ctrl: &EditorController) -> std::collections::HashSet<AssetId> {
+    let in_use = ctrl.scene.post_process.lock_ref().grade.lut;
+    let assets = ctrl.scene.assets.lock().unwrap();
+    lut_ids(assets.entries.iter().map(|(id, e)| (id, &e.source)), in_use)
+}
+
+/// The imported colour LUTs as side files, at the shared
+/// [`awsm_renderer_editor_protocol::color_lut_path`]. Like [`ktx_files`], a miss
+/// is skipped here and counted by the save census.
+pub fn lut_files(ctrl: &EditorController) -> Vec<(String, Vec<u8>)> {
+    live_lut_ids(ctrl)
+        .into_iter()
+        .filter_map(|id| {
+            let file = crate::engine::bridge::lut_cache::file(id)?;
+            Some((awsm_renderer_editor_protocol::color_lut_path(id), file))
+        })
+        .collect()
+}
+
+/// Read the colour LUTs of a loaded project back into the `lut_cache`.
+/// Call BEFORE [`apply_project`], like [`restore_ktx`]: `settings_sync` looks it
+/// up when the grade is set.
+async fn restore_luts<F, Fut>(project: &EditorProject, mut read: F)
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
+{
+    let ids = lut_ids(
+        project.assets.entries.iter().map(|(id, e)| (id, &e.source)),
+        project.post_process.grade.lut,
+    );
+    let reads: Vec<Fut> = ids
+        .iter()
+        .map(|id| read(awsm_renderer_editor_protocol::color_lut_path(*id)))
+        .collect();
+    for (id, file) in ids.into_iter().zip(futures::future::join_all(reads).await) {
+        let stored = file.and_then(|file| {
+            crate::engine::bridge::lut_cache::store(id, file).map_err(|err| err.to_string())
+        });
+        if let Err(err) = stored {
+            tracing::warn!("the colour LUT {id} cannot be used: {err}");
+        }
+    }
+}
+
 /// Per-clip animation side files — the full authored model serialized as TOML
 /// (mirrors `material_files`). Each path matches the `CustomAnimationRef.file` in
 /// `project.toml` via the shared [`animation_file_path`] (so the writer can't
@@ -965,6 +1023,8 @@ pub struct SaveCensus {
     pub buffer_missing_cache: usize,
     pub env_ktx_assets: usize,
     pub env_ktx_missing_stash: usize,
+    pub lut_assets: usize,
+    pub lut_missing_cache: usize,
     /// Material assets in the Studio list (custom WGSL + built-in variants) —
     /// persisted inline in `project.toml`, so the count must survive a reload.
     pub material_count: usize,
@@ -983,6 +1043,7 @@ impl SaveCensus {
             && self.texture_unhashed == 0
             && self.buffer_missing_cache == 0
             && self.env_ktx_missing_stash == 0
+            && self.lut_missing_cache == 0
     }
 }
 
@@ -1047,6 +1108,13 @@ pub fn save_census(ctrl: &EditorController) -> SaveCensus {
             c.env_ktx_missing_stash += 1;
         }
     }
+    // The colour LUTs: their files live only in the `lut_cache`.
+    for id in live_lut_ids(ctrl) {
+        c.lut_assets += 1;
+        if !crate::engine::bridge::lut_cache::contains(id) {
+            c.lut_missing_cache += 1;
+        }
+    }
     // Authoring-side counts (materials / clips / tracks / keyframes) — all
     // persisted inline in `project.toml` + side TOMLs, so a lossless
     // save→reload must reproduce every one. The `VerifyRoundtrip` self-test
@@ -1068,7 +1136,7 @@ pub fn check_save_complete(ctrl: &EditorController) -> Result<(), String> {
     tracing::info!(
         "save census: mesh_assets={} (missing_cache={}) texture_assets={} \
          (missing_cache={} unhashed={}) buffer_assets={} (missing_cache={}) \
-         env_ktx_assets={} (missing_stash={})",
+         env_ktx_assets={} (missing_stash={}) lut_assets={} (missing_cache={})",
         c.mesh_assets,
         c.mesh_missing_cache,
         c.texture_assets,
@@ -1077,7 +1145,9 @@ pub fn check_save_complete(ctrl: &EditorController) -> Result<(), String> {
         c.buffer_assets,
         c.buffer_missing_cache,
         c.env_ktx_assets,
-        c.env_ktx_missing_stash
+        c.env_ktx_missing_stash,
+        c.lut_assets,
+        c.lut_missing_cache
     );
     if c.is_complete() {
         return Ok(());
@@ -1107,11 +1177,14 @@ pub fn check_save_complete(ctrl: &EditorController) -> Result<(), String> {
             c.env_ktx_missing_stash
         ));
     }
+    if c.lut_missing_cache > 0 {
+        parts.push("the colour grade's LUT".to_string());
+    }
     Err(format!(
         "refusing to save — {} have no persistable bytes yet (import not fully \
          settled). Nothing was written, so your existing save is untouched. Wait \
          for the import to finish (or re-import the model / re-apply the \
-         environment) and Save again.",
+         environment / re-import or clear the LUT) and Save again.",
         parts.join(", ")
     ))
 }
@@ -1145,6 +1218,7 @@ pub async fn save_to_dir(ctrl: &EditorController, dir: &crate::fs::ProjectDir) -
         .chain(texture_files(ctrl))
         .chain(cluster_files(ctrl))
         .chain(ktx_files(ctrl))
+        .chain(lut_files(ctrl))
         .chain(buffer_files(ctrl))
         .collect();
     let total = text_files.len() + byte_files.len();
@@ -1233,6 +1307,10 @@ pub async fn load_from_dir(
         dir.read_bytes(&path).await.map_err(|e| e.to_string())
     })
     .await;
+    restore_luts(&project, |path| async move {
+        dir.read_bytes(&path).await.map_err(|e| e.to_string())
+    })
+    .await;
     // Rehydrate custom-material buffer assets BEFORE apply_project (their words
     // must be in the buffer cache the first time a mesh materializes).
     let missing_buffers = restore_buffers(&project, |path| async move {
@@ -1279,6 +1357,7 @@ pub fn serialize_inmem(
     byte_files.extend(texture_files(ctrl));
     byte_files.extend(cluster_files(ctrl));
     byte_files.extend(ktx_files(ctrl));
+    byte_files.extend(lut_files(ctrl));
     byte_files.extend(buffer_files(ctrl));
     Ok((toml, byte_files))
 }
@@ -1328,6 +1407,11 @@ pub async fn apply_inmem(
     restore_ktx(&project, |path| {
         let bytes = byte_files.get(&path).cloned();
         async move { bytes.ok_or_else(|| format!("missing in-memory ktx: {path}")) }
+    })
+    .await;
+    restore_luts(&project, |path| {
+        let bytes = byte_files.get(&path).cloned();
+        async move { bytes.ok_or_else(|| format!("missing in-memory LUT: {path}")) }
     })
     .await;
     // Rehydrate custom-material buffer assets BEFORE apply_project (their words
@@ -1435,6 +1519,7 @@ pub async fn load_project_from_url(ctrl: &EditorController, base_url: &str) -> E
     // Re-read cluster ("cluster") DAGs BEFORE apply_project (so ClusterMesh nodes render).
     restore_cluster_meshes(&project, http_bytes!()).await;
     restore_ktx(&project, http_bytes!()).await;
+    restore_luts(&project, http_bytes!()).await;
     // Rehydrate custom-material buffer assets BEFORE apply_project.
     let missing_buffers = restore_buffers(&project, http_bytes!()).await;
     apply_project(ctrl, project);

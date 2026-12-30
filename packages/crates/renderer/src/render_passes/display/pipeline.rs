@@ -6,6 +6,7 @@ use awsm_renderer_core::{
 };
 
 use crate::{
+    bind_group_layout::BindGroupLayouts,
     error::Result,
     pipeline_layouts::{PipelineLayoutCacheKey, PipelineLayoutKey, PipelineLayouts},
     pipelines::{
@@ -41,13 +42,10 @@ impl DisplayPipelines {
         ctx: &mut RenderPassInitContext<'_>,
         bind_groups: &DisplayBindGroups,
     ) -> Result<Self> {
-        let pipeline_layout_cache_key =
-            PipelineLayoutCacheKey::new(vec![bind_groups.bind_group_layout_key]);
-
         let pipeline_layout_key = ctx.pipeline_layouts.get_key(
             ctx.gpu,
             ctx.bind_group_layouts,
-            pipeline_layout_cache_key,
+            PipelineLayoutCacheKey::new(vec![bind_groups.bind_group_layout_key]),
         )?;
 
         Ok(Self {
@@ -56,17 +54,33 @@ impl DisplayPipelines {
         })
     }
 
+    /// Follows the bind group layout, which changes when a colour LUT comes or
+    /// goes. The pipeline has to be built again after it.
+    pub(crate) fn set_layout(
+        &mut self,
+        gpu: &AwsmRendererWebGpu,
+        bind_group_layouts: &BindGroupLayouts,
+        pipeline_layouts: &mut PipelineLayouts,
+        bind_groups: &DisplayBindGroups,
+    ) -> Result<()> {
+        self.pipeline_layout_key = pipeline_layouts.get_key(
+            gpu,
+            bind_group_layouts,
+            PipelineLayoutCacheKey::new(vec![bind_groups.bind_group_layout_key]),
+        )?;
+        Ok(())
+    }
+
     /// Returns the shader cache key for the current PP config. Folded
     /// into the cross-tail `Shaders::ensure_keys` batch.
     pub fn shader_cache_keys_for(
         post_processing: &PostProcessing,
         supersample: bool,
     ) -> Vec<ShaderCacheKey> {
-        vec![ShaderCacheKey::from(ShaderCacheKeyDisplay {
-            tonemapping: post_processing.tonemapping,
+        vec![ShaderCacheKey::from(ShaderCacheKeyDisplay::new(
+            post_processing,
             supersample,
-            grade: post_processing.grade.enabled,
-        })]
+        ))]
     }
 
     /// Builds the (shader-cache-key, render-pipeline-cache-key) pair.
@@ -78,11 +92,7 @@ impl DisplayPipelines {
         gpu: &AwsmRendererWebGpu,
         shaders: &mut Shaders,
     ) -> Result<DisplayPipelinesDescriptors> {
-        let shader_cache_key = ShaderCacheKeyDisplay {
-            tonemapping: post_processing.tonemapping,
-            supersample,
-            grade: post_processing.grade.enabled,
-        };
+        let shader_cache_key = ShaderCacheKeyDisplay::new(post_processing, supersample);
         let shader_key = shaders.get_key(gpu, shader_cache_key.clone()).await?;
         let render_pipeline_cache_key =
             RenderPipelineCacheKey::new(shader_key, self.pipeline_layout_key)
@@ -128,9 +138,7 @@ impl DisplayPipelines {
         _render_texture_formats: &RenderTextureFormats,
     ) -> Result<()> {
         let shader_cache_keys = Self::shader_cache_keys_for(post_processing, supersample);
-        shaders
-            .ensure_keys(gpu, shader_cache_keys.iter().cloned())
-            .await?;
+        shaders.ensure_keys(gpu, shader_cache_keys).await?;
         let descs = self
             .build_descriptors(post_processing, supersample, gpu, shaders)
             .await?;
@@ -140,6 +148,14 @@ impl DisplayPipelines {
             .await?;
         let displaced = self.install_resolved(resolved);
         pipelines.render.release_reserved(displaced);
+
+        // Nobody else uses the modules with an app's grading shader in them, so
+        // they go when another one is in use: while a shader is being written,
+        // each edit is one more, also when it does not make a pipeline.
+        let old = shaders.take_other_grade_shaders(post_processing.grade.active_shader());
+        if !old.is_empty() {
+            pipelines.render.remove_by_shader_keys(&old);
+        }
         Ok(())
     }
 }

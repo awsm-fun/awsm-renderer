@@ -253,7 +253,7 @@ pub fn start() {
     });
 
     // Global post-processing: the authored, persisted `scene.post_process`
-    // (tonemapping / bloom / DoF / exposure) → renderer. Tonemapper/bloom/DoF
+    // (tonemapping / bloom / DoF / exposure / grade) → renderer. Tonemapper/bloom/DoF
     // flips recompile the effects + display pipelines inside
     // `set_post_processing` (it awaits until GPU-resident); exposure is a live
     // uniform. `set_post_processing` no-ops on an equal config, so unrelated
@@ -279,9 +279,18 @@ pub fn start() {
                     // The SHARED schema→runtime mapping (scene-loader) — the
                     // player's load path uses the same fn, so the editor
                     // viewport and a bundle playback tonemap identically.
-                    let rpp = awsm_renderer_scene_loader::post_process_to_renderer(&pp);
+                    let mut rpp = awsm_renderer_scene_loader::post_process_to_renderer(&pp);
+                    // The LUT's file: the editor's is in the `lut_cache`, a
+                    // bundle's comes from `scene_loader::load_color_lut`.
+                    rpp.grade.lut = pp
+                        .grade
+                        .active_lut()
+                        .and_then(crate::engine::bridge::lut_cache::lut);
                     if let Err(e) = r.set_post_processing(rpp).await {
-                        tracing::warn!("set_post_processing: {e}");
+                        // The renderer keeps what it had. Most likely a grading
+                        // shader that the command's check let through.
+                        tracing::error!("set_post_processing: {e}");
+                        Toast::error(format!("Post-processing was not applied: {e}"));
                     }
                 }
             })

@@ -486,12 +486,32 @@ fn collect_cards(cat: Cat, query: &str) -> Vec<Card> {
                     anim: false,
                 });
             }
+            // Colour LUTs of the grade (`import_color_lut`).
+            AssetSource::Filename(name)
+                if is_color_lut(name)
+                    && matches!(cat, Cat::All | Cat::Texture)
+                    && matches(name) =>
+            {
+                cards.push(Card {
+                    cat: Cat::Texture,
+                    id: Some(*id),
+                    name: name.clone(),
+                    swatch: "linear-gradient(135deg, oklch(0.60 0.12 40), oklch(0.45 0.10 200))"
+                        .to_string(),
+                    badge: Some(("LUT".to_string(), Tone::Accent)),
+                    meta: "colour LUT".to_string(),
+                    builtin: false,
+                    custom: false,
+                    anim: false,
+                });
+            }
             // Imported glTF/glb model files — the deconstructed scene tree lives
             // in the Outliner; this is the browsable source-file asset. Cubemap
             // files are excluded so a .ktx that fails the ENV guard above (wrong
             // tab / filter) never falls through and cards as a MODEL.
             AssetSource::Filename(name)
                 if !is_env_cubemap(name)
+                    && !is_color_lut(name)
                     && matches!(cat, Cat::All | Cat::Model)
                     && matches(name) =>
             {
@@ -522,6 +542,11 @@ fn collect_cards(cat: Cat, query: &str) -> Vec<Card> {
 pub(crate) fn is_env_cubemap(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.ends_with(".ktx2") || lower.ends_with(".ktx")
+}
+
+/// A colour LUT (`.cube`), by its name as well.
+pub(crate) fn is_color_lut(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".cube")
 }
 
 fn material_name(def: &MaterialDef) -> String {
@@ -645,13 +670,19 @@ fn cat_count_signal(cat: Cat) -> impl Signal<Item = String> {
                 .entries
                 .values()
                 .filter(|e| {
-                    matches!(
-                        (&e.source, cat),
+                    // The same split as the cards'.
+                    match (&e.source, cat) {
                         (AssetSource::Material(_), Cat::Material)
-                            | (AssetSource::Texture(_), Cat::Texture)
-                            | (AssetSource::Mesh(_), Cat::Mesh)
-                            | (AssetSource::Filename(_), Cat::Model)
-                    )
+                        | (AssetSource::Texture(_), Cat::Texture)
+                        | (AssetSource::Mesh(_), Cat::Mesh) => true,
+                        (AssetSource::Filename(name), Cat::Texture) => {
+                            is_env_cubemap(name) || is_color_lut(name)
+                        }
+                        (AssetSource::Filename(name), Cat::Model) => {
+                            !is_env_cubemap(name) && !is_color_lut(name)
+                        }
+                        _ => false,
+                    }
                 })
                 .count();
             // Custom (user-created) materials count toward Materials.

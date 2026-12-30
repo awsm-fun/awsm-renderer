@@ -106,6 +106,31 @@ impl Shaders {
         existed
     }
 
+    /// Evicts the display modules with an app's grading shader other than
+    /// `current`, and returns their keys, so that the caller can remove their
+    /// pipelines.
+    pub(crate) fn take_other_grade_shaders(
+        &mut self,
+        current: Option<&std::sync::Arc<str>>,
+    ) -> std::collections::HashSet<ShaderKey> {
+        use crate::render_passes::shader_cache_key::ShaderCacheKeyRenderPass as Rp;
+        let old: std::collections::HashSet<_> = self
+            .cache
+            .iter()
+            .filter_map(|(cache_key, key)| match cache_key {
+                ShaderCacheKey::RenderPass(Rp::Display(display)) => {
+                    let shader = display.grade_shader.as_ref();
+                    (shader.is_some() && shader != current).then_some(*key)
+                }
+                _ => None,
+            })
+            .collect();
+        for key in &old {
+            self.remove(*key);
+        }
+        old
+    }
+
     /// Evict every cached shader module that is STALE relative to the current
     /// dynamic-material set (see [`ShaderCacheKey::is_stale_dynamic_set`]). Drops
     /// the slotmap entries and cache rows and returns the freed [`ShaderKey`]s so

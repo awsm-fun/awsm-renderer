@@ -45,8 +45,8 @@ pub use assets::{
 };
 pub use bake::{lower_mesh, project_to_scene};
 pub use command::{
-    BuiltinTextureSlot, CameraAxis, CustomAlphaMode, EditorCommand, EditorMode, ProceduralKind,
-    SkinWeightEntry, SlotSpec,
+    BuiltinTextureSlot, CameraAxis, ColorLutChoice, ColorLutSource, CustomAlphaMode, EditorCommand,
+    EditorMode, ProceduralKind, SkinWeightEntry, SlotSpec,
 };
 pub use history::{estimate_command_bytes, BoundedHistory, DEFAULT_HISTORY_BUDGET_BYTES};
 pub use merge_patch::{coerce_patch, json_merge_patch};

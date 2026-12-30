@@ -883,8 +883,12 @@ impl AwsmRenderer {
         {
             tracing::warn!("post-processing pipeline failed to compile: {err}");
         }
+        // `degraded` turns only the shader off then (see there).
+        let shader_dropped = failed.display
+            && !failed.effects
+            && self.post_processing.grade.active_shader().is_some();
         tracing::warn!(
-            "post-processing degraded after {} failed pipeline compile(s): {}{}{}{}",
+            "post-processing degraded after {} failed pipeline compile(s): {}{}{}{}{}",
             pending.failed_compute.len()
                 + pending.failed_render.len()
                 + usize::from(ssr_composite_error.is_some()),
@@ -895,7 +899,12 @@ impl AwsmRenderer {
             } else {
                 ""
             },
-            if failed.effects {
+            if shader_dropped {
+                "the grading shader off; "
+            } else {
+                ""
+            },
+            if failed.effects || (failed.display && !shader_dropped) {
                 "effects variant unavailable, using the renderer's built post-processing config"
             } else {
                 "everything else as authored"

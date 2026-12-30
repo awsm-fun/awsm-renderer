@@ -26,10 +26,10 @@ tool AND the capability arguably deserves one — those rows are marked ⚠.
    field, or a query) — write-only state is undiagnosable for agents.
 5. Update the relevant `awsm://docs/*` resource if the workflow changed.
 
-## Summary (2026-07)
+## Summary (2026-12)
 
-- **EditorCommand**: 142 wire tags. 113 covered by dedicated tools/wrappers
-  (2 of those partial: `set_kind`, `set_environment` full-replace), 28 fine as
+- **EditorCommand**: 154 wire tags. 123 covered by dedicated tools/wrappers
+  (2 of those partial: `set_kind`, `set_environment` full-replace), 30 fine as
   dispatch-only, 1 not exposable (`import_model_from_file`), **0 flagged gaps**
   (the two 2026-07 flags — `set_texture_export`, `set_clip_direction` — now
   have dedicated tools).
@@ -84,6 +84,7 @@ dedicated tool reaches it indirectly · **dispatch** = escape hatch only ·
 | `set_physics_params` | `set_physics_params` | tool | Collider contact params: universal core + optional `mujoco` extension block. Whole-value replace; omit `params` to clear. |
 | `import_mujoco_capture` | `import_mujoco_capture` | tool | Bakes a recorded capture into an ordinary animation clip on a sim instance; rejects a model-fingerprint mismatch. |
 | `import_texture_from_url` | `import_texture_from_url` | tool | |
+| `import_color_lut` | `import_color_lut` (+ `set_post_process` `grade_lut` with a URL) | tool | A `.cube` LUT from its text or a URL. Rejects what is not a 3D LUT. |
 | `import_ktx_env_from_url` | `set_environment` (URL args) | wrapper | The tool mints the asset + patches the slot in one call; direct dispatch works for pre-registering. |
 | `add_material_asset` | — | dispatch | Content-Browser generic create; agents use `add_builtin_material` / `add_custom_material` (typed, id-echoing). Fine as dispatch-only. |
 | `add_texture_asset` | `add_texture_asset` | tool | |
@@ -138,7 +139,7 @@ dedicated tool reaches it indirectly · **dispatch** = escape hatch only ·
 | `patch_environment` | `set_environment` | tool | Partial semantics: omitted slots keep bindings. |
 | `set_shadows` | `set_shadows` (+ `set_sscs` subset) | tool | Full `ShadowsConfig` patch; read via `get_shadows`. |
 | `set_shadows_sscs` | — | dispatch | LEGACY: kept so old MCP binaries / recorded histories still apply; `set_sscs` now dispatches `set_shadows`. Fine as dispatch-only. |
-| `set_post_process` | `set_post_process` | tool | Flat `ssr_*`, `atmosphere_*` and `grade_*` fields; read via `get_post_process`. |
+| `set_post_process` | `set_post_process` | tool | Flat `ssr_*`, `atmosphere_*` and `grade_*` fields; read via `get_post_process`. `grade_lut` is an asset id, a `.cube` URL or `"none"` (raw command: `{"asset":"<id>"}` or `"none"`). `grade_shader` is checked before anything changes; its ABI is `get_material_contract {grade:true}`. |
 | `set_view_options` | `set_view_options` | tool | Read via `get_view_options`. |
 | `set_anti_aliasing` | `set_anti_aliasing` | tool | AA mode (none / msaa / smaa / msaa_smaa / taa) + TAA preset, sharpen, flat `taa_*` tuning knobs, transient `taa_debug_view`. Read via `get_post_process` (`anti_aliasing`) and `get_view_options`. |
 

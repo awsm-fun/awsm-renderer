@@ -319,6 +319,15 @@ pub async fn run_all() {
         report.emit_result("gpu-memory", gpu_memory().await);
     }
 
+    // ── 27. a LUT and a shader in the colour grade of a running scene. ──────
+    if filter
+        .as_ref()
+        .is_none_or(|f| f.iter().any(|f| f == "grade-live-changes"))
+    {
+        set_hud("player-tests: grade-live-changes");
+        report.emit_result("grade-live-changes", grade_live_changes().await);
+    }
+
     // ── 26. the forward path follows changes to a running scene. ────────────
     if filter
         .as_ref()
@@ -4273,6 +4282,159 @@ async fn gpu_memory() -> Result<String> {
     preallocated?;
     Ok(format!(
         "{checked}; preallocated: the pool stays, cube maps without a light"
+    ))
+}
+
+/// Check 27 — `grade-live-changes`. The colour grade's LUT and shader come, go
+/// and are replaced on a running scene, alone and together. One that cannot be
+/// used is this call's error, twice in a row, and the frame keeps the look from
+/// before, also when the same call would have added or removed the LUT.
+///
+/// Every step is read from the middle of the canvas in the very next frame.
+async fn grade_live_changes() -> Result<String> {
+    use awsm_renderer::color_lut::ColorLut;
+    use awsm_renderer::materials::unlit::UnlitMaterial;
+    use awsm_renderer::materials::{Material, MaterialAlphaMode};
+    use awsm_renderer::post_process::{ColorGrade, PostProcessing, ToneMapping};
+    use awsm_renderer::raw_mesh::RawMeshData;
+    use awsm_renderer::transforms::Transform;
+    use glam::Vec3;
+
+    /// A LUT of size 2 that puts the channels in another order.
+    fn swizzle(order: [usize; 3]) -> Result<ColorLut> {
+        let mut cube = "LUT_3D_SIZE 2\n".to_string();
+        for i in 0..8 {
+            let rgb = [i & 1, (i >> 1) & 1, i >> 2];
+            let [r, g, b] = order.map(|c| rgb[c]);
+            cube.push_str(&format!("{r} {g} {b}\n"));
+        }
+        ColorLut::from_cube(&cube).map_err(|e| anyhow!("LUT: {e}"))
+    }
+    fn look(lut: Option<&ColorLut>, shader: Option<&str>) -> PostProcessing {
+        PostProcessing {
+            tonemapping: ToneMapping::None,
+            grade: ColorGrade {
+                enabled: true,
+                lut: lut.cloned(),
+                shader: shader.map(Into::into),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+    const HALF: &str =
+        "fn custom_grade(i: GradeInput) -> vec3<f32> { return i.color * 0.5 + 0.5; }";
+    const ROLL: &str = "fn custom_grade(i: GradeInput) -> vec3<f32> { return i.color.brg; }";
+    const TYPO: &str = "fn custom_grade(i: GradeInput) -> vec3<f32> { return nope; }";
+    const BINDS: &str = "@group(0) @binding(7) var<uniform> mine: vec4<f32>;\n\
+        fn custom_grade(i: GradeInput) -> vec3<f32> { return mine.xyz; }";
+
+    let (mut renderer, canvas) = create_renderer(RendererFeatures::default()).await?;
+    let r = &mut renderer;
+    let mut red = UnlitMaterial::new(MaterialAlphaMode::Opaque, true);
+    red.base_color_factor = [1.0, 0.0, 0.0, 1.0];
+    let red = r.materials.insert(
+        Material::Unlit(red),
+        &r.textures,
+        &r.dynamic_materials,
+        &r.extras_pool,
+    );
+    let transform = r.transforms.insert(Transform::IDENTITY, None);
+    let quad = RawMeshData {
+        positions: vec![
+            [-1.0, -1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+        ],
+        normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
+        indices: vec![0, 1, 2, 0, 2, 3],
+        ..Default::default()
+    };
+    r.add_raw_mesh(quad, transform, red)
+        .map_err(|e| anyhow!("add_raw_mesh: {e}"))?;
+    r.commit_load(|_| {})
+        .await
+        .map_err(|e| anyhow!("commit_load: {e}"))?;
+
+    let to_green = swizzle([1, 0, 2])?;
+    let to_blue = swizzle([2, 1, 0])?;
+    // What is asked for, whether it can be used, and the pixel after it.
+    let steps = [
+        ("no LUT, no shader", look(None, None), true, [255, 0, 0]),
+        ("a LUT", look(Some(&to_green), None), true, [0, 255, 0]),
+        ("another LUT", look(Some(&to_blue), None), true, [0, 0, 255]),
+        (
+            "a typo",
+            look(Some(&to_blue), Some(TYPO)),
+            false,
+            [0, 0, 255],
+        ),
+        (
+            "a typo, LUT gone",
+            look(None, Some(TYPO)),
+            false,
+            [0, 0, 255],
+        ),
+        ("own bindings", look(None, Some(BINDS)), false, [0, 0, 255]),
+        (
+            "LUT + shader",
+            look(Some(&to_green), Some(ROLL)),
+            true,
+            [0, 0, 255],
+        ),
+        (
+            "only the shader",
+            look(None, Some(HALF)),
+            true,
+            [255, 128, 128],
+        ),
+        (
+            "a typo, new LUT",
+            look(Some(&to_blue), Some(TYPO)),
+            false,
+            [255, 128, 128],
+        ),
+        (
+            "none again",
+            PostProcessing {
+                tonemapping: ToneMapping::None,
+                ..Default::default()
+            },
+            true,
+            [255, 0, 0],
+        ),
+    ];
+    let shaders_at_start = r.shaders.len();
+    let count = steps.len();
+    for (name, pp, usable, expected) in steps {
+        // A broken one twice: the second call must not take it for the one in use.
+        for _ in 0..if usable { 1 } else { 2 } {
+            let result = r.set_post_processing(pp.clone()).await;
+            if result.is_ok() != usable {
+                return Err(anyhow!("{name}: {result:?}"));
+            }
+        }
+        push_validation_scope(r)?;
+        crate::harness::next_frame().await;
+        crate::harness::set_camera(r, Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO, 3.0)?;
+        r.update_transforms();
+        r.render(None).map_err(|e| anyhow!("{name}: render: {e}"))?;
+        let pixel = read_canvas_pixel(
+            &canvas,
+            canvas.width() as i32 / 2,
+            canvas.height() as i32 / 2,
+        )?;
+        if let Some(message) = pop_validation_scope(r).await? {
+            return Err(anyhow!("{name}: GPU validation error: {message}"));
+        }
+        if (0..3).any(|i| pixel[i].abs_diff(expected[i]) > 2) {
+            return Err(anyhow!("{name}: rgba{pixel:?}, not {expected:?}"));
+        }
+    }
+    Ok(format!(
+        "{count} looks, 4 of them refused; shader modules {shaders_at_start} -> {}",
+        r.shaders.len()
     ))
 }
 

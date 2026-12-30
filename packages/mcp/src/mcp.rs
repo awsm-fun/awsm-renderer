@@ -30,9 +30,9 @@ use rmcp::{
 use serde_json::Value;
 
 use awsm_renderer_editor_protocol::{
-    CameraAxis, CompileError, CustomAlphaMode, EditorCommand, EditorMode, EditorQuery, InsertSpec,
-    ProceduralKind, QueryResult, Request, Response, ShadowsPatch, SlotSpec, StepKind,
-    TextureExport,
+    CameraAxis, ColorLutChoice, ColorLutSource, CompileError, CustomAlphaMode, EditorCommand,
+    EditorMode, EditorQuery, InsertSpec, ProceduralKind, QueryResult, Request, Response,
+    ShadowsPatch, SlotSpec, StepKind, TextureExport,
 };
 use awsm_renderer_scene::animation::{
     BuiltinParamKind, ClipDirection, ClipLoop, Interp, LightParamKind, SamplerKind, TexSlot,
@@ -879,6 +879,10 @@ pub struct ContractParams {
     /// WGSL window's ABI) instead of the fragment contract.
     #[serde(default)]
     pub vertex: bool,
+    /// When true, return the COLOUR-GRADING contract instead: the ABI of
+    /// set_post_process's `grade_shader`. Wins over the others.
+    #[serde(default)]
+    pub grade: bool,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -1596,6 +1600,38 @@ pub struct PostProcessParams {
     /// to leave unchanged.
     #[serde(default)]
     pub grade_vignette: Option<f32>,
+    /// Grade: a 3D LUT, applied after the CDL. An asset id from
+    /// import_color_lut, the URL of a .cube file (imported by this call), or
+    /// "none" to remove it. STRUCTURAL. Omit to leave unchanged.
+    #[serde(default)]
+    pub grade_lut: Option<String>,
+    /// How much of the LUT is used (default 1; 0 nothing). Live uniform. Omit to
+    /// leave unchanged.
+    #[serde(default)]
+    pub grade_lut_strength: Option<f32>,
+    /// Grade: WGSL applied after the LUT, a whole module that defines
+    /// `fn custom_grade(input: GradeInput) -> vec3<f32>`. Read
+    /// get_material_contract {grade:true} first. "" removes it. STRUCTURAL. Omit
+    /// to leave unchanged.
+    #[serde(default)]
+    pub grade_shader: Option<String>,
+    /// Eight numbers for the grading shader, its `input.params` (default all 0).
+    /// Live uniform. Omit to leave unchanged.
+    #[serde(default)]
+    pub grade_params: Option<[f32; 8]>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct ColorLutParams {
+    /// The text of the .cube file.
+    #[serde(default)]
+    pub cube: Option<String>,
+    /// Where to fetch the .cube file.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// What to call the asset (default: the URL's file name).
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -2325,12 +2361,15 @@ impl EditorMcp {
     }
 
     #[tool(
-        description = "The dynamic-material WGSL authoring contract (the shader ABI): input.* fields, return type, time/camera access, legal shader_include + fragment_input keys. Pass transparent:true for the blend contract. Pass vertex:true for the VERTEX-displacement contract (the third, vertex WGSL window). Read this before authoring a custom material."
+        description = "The dynamic-material WGSL authoring contract (the shader ABI): input.* fields, return type, time/camera access, legal shader_include + fragment_input keys. Pass transparent:true for the blend contract. Pass vertex:true for the VERTEX-displacement contract (the third, vertex WGSL window). Pass grade:true for the COLOUR-GRADING shader (set_post_process grade_shader). Read this before authoring a custom material or a grading shader."
     )]
     async fn get_material_contract(
         &self,
         Parameters(p): Parameters<ContractParams>,
     ) -> Result<CallToolResult, McpError> {
+        if p.grade {
+            return Ok(text(CONTRACT_GRADE.to_string()));
+        }
         if p.vertex {
             // The vertex hook owns its own (narrower) include set; the
             // fragment-only key list does not apply, so return the vertex
@@ -5076,7 +5115,7 @@ impl EditorMcp {
     }
 
     #[tool(
-        description = "Set the global post-processing settings: tonemapping ('none' | 'khronos_neutral_pbr' | 'aces'), bloom (bool), dof (bool — depth of field, uses the active camera's focus/aperture), exposure (f32, EV stops pre-tonemap: 0 unity, +1 twice as bright), and the bloom tuning knobs bloom_threshold / bloom_knee / bloom_intensity / bloom_scatter (all f32). Bloom is a COD/Jimenez-style mip-pyramid glow: bloom_threshold (default 1.0) is the HDR luminance above which pixels glow, bloom_knee (0.5) softens the fade-in, bloom_intensity (1.0) is the mix strength, bloom_scatter (1.0) widens the halo toward coarser mips. Also SCREEN-SPACE REFLECTIONS via the ssr_* fields: ssr_enabled (bool, default off — zero cost when off), ssr_intensity / ssr_max_distance / ssr_thickness / ssr_max_steps / ssr_spread_cutoff / ssr_edge_fade / ssr_temporal_weight (LIVE uniforms), ssr_temporal + ssr_resolution_scale (0.5 half-res default / 1.0 full — STRUCTURAL, recompile the SSR pass). Glossy/metallic PBR surfaces reflect on-screen content; roughness beyond ssr_spread_cutoff reflects the environment. Also a COLOUR GRADE of the finished picture (HUD meshes included) via the grade_* fields: grade_enabled (bool, default off, STRUCTURAL), then live grade_slope / grade_offset / grade_power (RGB each, an ASC CDL on the tonemapped, sRGB-encoded colour), grade_saturation and grade_vignette. Persisted on scene.post_process + carried in the player bundle; applied to the live renderer immediately. Every field is optional (patch semantics — only the ones you pass change). tonemapping/bloom/dof/ssr_enabled/ssr_temporal/ssr_resolution_scale/grade_enabled recompile pipelines (wait_render_settled after); everything else is a LIVE uniform (no recompile). Defaults: khronos_neutral_pbr, bloom off, dof off, exposure 0, threshold 1.0, knee 0.5, intensity 1.0, scatter 1.0. Also structural: ssr_debug (0-4 trace debug views: confidence/travel/source/steps — TRANSIENT, never persisted, absent from get_post_process) and ssr_bvh_reflections (software-BVH off-screen reflection hits for polished pixels, spread < 0.25; default off, high-end tier). Also ATMOSPHERIC HAZE via the atmosphere_* fields. atmosphere_mode is the one structural switch and it is THREE-WAY, not on/off: 'off' (default — no haze term compiled at all, zero cost), 'fog' (closed-form fog along the view ray; cheap aerial perspective, NO light shafts), or 'volumetric' (froxel scattering volume with per-light in-scatter — beams, shafts, lit haze under a fixture; substantially more expensive). 'volumetric' REPLACES 'fog' rather than adding to it: both describe the same air, so they are alternatives, not layers. The medium itself is shared by both modes: atmosphere_color ([f32;3] linear RGB an infinitely distant surface fades to, default [0.5,0.6,0.7]), atmosphere_density (extinction per meter, default 0.02 — a surface at 1/density meters is 63% hazed), atmosphere_base_height (world Y where density is full, default 0), atmosphere_height_falloff (exponential thinning per meter ABOVE base_height, default 0 = uniform medium). With a falloff > 0 the haze pools below base_height and thins above, so the sky keeps a finite haze while the horizon saturates. Volumetric-only: atmosphere_volumetric_distance (how far the froxel volume reaches, meters, default 80 — the medium is NOT simulated past it; deliberately much nearer than the light-culling far plane the volume borrows its slicing from, since 32 slices over ~10km makes the far ones kilometres thick and they saturate to solid haze), atmosphere_scattering_anisotropy (Henyey-Greenstein g, default 0.3 — > 0 forward-scatters so a beam aimed at the camera flares; LIVE) and atmosphere_volumetric_temporal (bool, default off, STRUCTURAL — reprojects the volume across frames, turning banding into smooth haze at the cost of ghosting behind fast movers). Per-LIGHT participation is separate: see set_light_volumetric_intensity. GOTCHA: the ssr_*, atmosphere_* and grade_* params are FLAT top-level fields — a nested {\"ssr\":{...}} or {\"atmosphere\":{...}} object is SILENTLY IGNORED (unknown fields don't error); verify with get_post_process after setting (except ssr_debug, which is transient and unreported). Read the current values back with get_post_process."
+        description = "Set the global post-processing settings: tonemapping ('none' | 'khronos_neutral_pbr' | 'aces'), bloom (bool), dof (bool — depth of field, uses the active camera's focus/aperture), exposure (f32, EV stops pre-tonemap: 0 unity, +1 twice as bright), and the bloom tuning knobs bloom_threshold / bloom_knee / bloom_intensity / bloom_scatter (all f32). Bloom is a COD/Jimenez-style mip-pyramid glow: bloom_threshold (default 1.0) is the HDR luminance above which pixels glow, bloom_knee (0.5) softens the fade-in, bloom_intensity (1.0) is the mix strength, bloom_scatter (1.0) widens the halo toward coarser mips. Also SCREEN-SPACE REFLECTIONS via the ssr_* fields: ssr_enabled (bool, default off — zero cost when off), ssr_intensity / ssr_max_distance / ssr_thickness / ssr_max_steps / ssr_spread_cutoff / ssr_edge_fade / ssr_temporal_weight (LIVE uniforms), ssr_temporal + ssr_resolution_scale (0.5 half-res default / 1.0 full — STRUCTURAL, recompile the SSR pass). Glossy/metallic PBR surfaces reflect on-screen content; roughness beyond ssr_spread_cutoff reflects the environment. Also a COLOUR GRADE of the finished picture (HUD meshes included) via the grade_* fields: grade_enabled (bool, default off, STRUCTURAL), then live grade_slope / grade_offset / grade_power (RGB each, an ASC CDL on the tonemapped, sRGB-encoded colour), grade_saturation and grade_vignette. After the CDL come, each optional and free when absent: grade_lut (a 3D LUT: an id from import_color_lut, a .cube URL, or 'none' to remove it) with the live grade_lut_strength, then grade_shader (WGSL of your own, a whole module with `fn custom_grade(input: GradeInput) -> vec3<f32>`; read get_material_contract {grade:true} first; '' removes it; WGSL that does not compile fails this call and changes nothing) with the live grade_params (eight numbers it reads as input.params[0] and input.params[1]). None of it shows while grade_enabled is false. Persisted on scene.post_process + carried in the player bundle; applied to the live renderer immediately. Every field is optional (patch semantics — only the ones you pass change). tonemapping/bloom/dof/ssr_enabled/ssr_temporal/ssr_resolution_scale/grade_enabled/grade_shader, and adding or removing a grade_lut, recompile pipelines (wait_render_settled after); everything else is a LIVE uniform (no recompile). Defaults: khronos_neutral_pbr, bloom off, dof off, exposure 0, threshold 1.0, knee 0.5, intensity 1.0, scatter 1.0. Also structural: ssr_debug (0-4 trace debug views: confidence/travel/source/steps — TRANSIENT, never persisted, absent from get_post_process) and ssr_bvh_reflections (software-BVH off-screen reflection hits for polished pixels, spread < 0.25; default off, high-end tier). Also ATMOSPHERIC HAZE via the atmosphere_* fields. atmosphere_mode is the one structural switch and it is THREE-WAY, not on/off: 'off' (default — no haze term compiled at all, zero cost), 'fog' (closed-form fog along the view ray; cheap aerial perspective, NO light shafts), or 'volumetric' (froxel scattering volume with per-light in-scatter — beams, shafts, lit haze under a fixture; substantially more expensive). 'volumetric' REPLACES 'fog' rather than adding to it: both describe the same air, so they are alternatives, not layers. The medium itself is shared by both modes: atmosphere_color ([f32;3] linear RGB an infinitely distant surface fades to, default [0.5,0.6,0.7]), atmosphere_density (extinction per meter, default 0.02 — a surface at 1/density meters is 63% hazed), atmosphere_base_height (world Y where density is full, default 0), atmosphere_height_falloff (exponential thinning per meter ABOVE base_height, default 0 = uniform medium). With a falloff > 0 the haze pools below base_height and thins above, so the sky keeps a finite haze while the horizon saturates. Volumetric-only: atmosphere_volumetric_distance (how far the froxel volume reaches, meters, default 80 — the medium is NOT simulated past it; deliberately much nearer than the light-culling far plane the volume borrows its slicing from, since 32 slices over ~10km makes the far ones kilometres thick and they saturate to solid haze), atmosphere_scattering_anisotropy (Henyey-Greenstein g, default 0.3 — > 0 forward-scatters so a beam aimed at the camera flares; LIVE) and atmosphere_volumetric_temporal (bool, default off, STRUCTURAL — reprojects the volume across frames, turning banding into smooth haze at the cost of ghosting behind fast movers). Per-LIGHT participation is separate: see set_light_volumetric_intensity. GOTCHA: the ssr_*, atmosphere_* and grade_* params are FLAT top-level fields — a nested {\"ssr\":{...}} or {\"atmosphere\":{...}} object is SILENTLY IGNORED (unknown fields don't error); verify with get_post_process after setting (except ssr_debug, which is transient and unreported). Read the current values back with get_post_process."
     )]
     async fn set_post_process(
         &self,
@@ -5110,7 +5149,18 @@ impl EditorMcp {
                 ))
             }
         };
-        self.dispatch(EditorCommand::SetPostProcess {
+        let mut import = None;
+        let grade_lut = match p.grade_lut.as_deref() {
+            None => None,
+            Some("none") => Some(ColorLutChoice::None),
+            Some(url) if url.starts_with("http://") || url.starts_with("https://") => {
+                let id = AssetId::new();
+                import = Some((id, url.to_string()));
+                Some(ColorLutChoice::Asset(id))
+            }
+            Some(id) => Some(ColorLutChoice::Asset(parse_asset(id)?)),
+        };
+        let set = EditorCommand::SetPostProcess {
             tonemapping,
             bloom: p.bloom,
             dof: p.dof,
@@ -5145,13 +5195,60 @@ impl EditorMcp {
             grade_power: p.grade_power,
             grade_saturation: p.grade_saturation,
             grade_vignette: p.grade_vignette,
-        })
-        .await
+            grade_lut,
+            grade_lut_strength: p.grade_lut_strength,
+            grade_shader: p.grade_shader,
+            grade_params: p.grade_params,
+        };
+        let Some((id, url)) = import else {
+            return self.dispatch(set).await;
+        };
+        // The import and its use: one undo step, and nothing left of the one
+        // when the other fails.
+        let import = EditorCommand::ImportColorLut {
+            id,
+            name: None,
+            source: ColorLutSource::Url(url),
+        };
+        match self.req(Request::DispatchBatch(vec![import, set])).await? {
+            Response::Ok => Ok(text("ok")),
+            Response::Err(e) => {
+                // An error when the import itself failed: there is no asset.
+                let _ = self
+                    .req(Request::Dispatch(EditorCommand::DeleteAsset { id }))
+                    .await;
+                Err(McpError::internal_error(e, None))
+            }
+            other => Err(unexpected(other)),
+        }
+    }
+
+    #[tool(
+        description = "Import a 3D colour LUT (.cube file) as a project asset, from its text (`cube`) or a `url` (exactly one of the two; a URL on another origin needs CORS headers). Returns the asset id; use it with set_post_process {grade_enabled:true, grade_lut:<id>}. Importing alone changes nothing on screen. The LUT must be made for a display-referred sRGB picture (sRGB in, sRGB out), not for log or linear footage. Rejected when it is not a valid 3D LUT: 1D LUTs and files with a 1D shaper are not supported. Format: optional `TITLE`, `DOMAIN_MIN r g b`, `DOMAIN_MAX r g b`, then `LUT_3D_SIZE n` and n^3 lines `r g b`, RED changing fastest, then green, then blue. To write one yourself, a size of 9 to 17 is enough for a smooth look; for a look that is a formula, prefer grade_shader."
+    )]
+    async fn import_color_lut(
+        &self,
+        Parameters(p): Parameters<ColorLutParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let source = match (p.cube, p.url) {
+            (Some(cube), None) => ColorLutSource::Cube(cube),
+            (None, Some(url)) => ColorLutSource::Url(url),
+            _ => {
+                return Err(McpError::invalid_params(
+                    "pass exactly one of `cube` and `url`",
+                    None,
+                ))
+            }
+        };
+        let id = AssetId::new();
+        let name = p.name;
+        self.dispatch_echo_asset(EditorCommand::ImportColorLut { id, name, source }, id)
+            .await
     }
 
     #[tool(
         annotations(read_only_hint = true),
-        description = "Current global post-processing settings as JSON (the read half of set_post_process): tonemapping, bloom, dof, exposure, bloom_threshold/knee/intensity/scatter, the full ssr block (enabled, intensity, max_distance, thickness, max_steps, spread_cutoff, edge_fade, resolution_scale, temporal, temporal_weight, bvh_reflections), the atmosphere block (mode, color, density, base_height, height_falloff, scattering_anisotropy, volumetric_distance, volumetric_temporal), and the grade block (enabled, slope, offset, power, saturation, vignette). ssr debug views are transient and NOT reported. Pure read."
+        description = "Current global post-processing settings as JSON (the read half of set_post_process): tonemapping, bloom, dof, exposure, bloom_threshold/knee/intensity/scatter, the full ssr block (enabled, intensity, max_distance, thickness, max_steps, spread_cutoff, edge_fade, resolution_scale, temporal, temporal_weight, bvh_reflections), the atmosphere block (mode, color, density, base_height, height_falloff, scattering_anisotropy, volumetric_distance, volumetric_temporal), and the grade block (enabled, slope, offset, power, saturation, vignette, lut (asset id or null), lut_strength, shader (its WGSL or null), params). ssr debug views are transient and NOT reported. Pure read."
     )]
     async fn get_post_process(&self) -> Result<CallToolResult, McpError> {
         self.query(EditorQuery::PostProcess).await
@@ -6209,6 +6306,8 @@ impl ServerHandler for EditorMcp {
              variants per mesh; custom WGSL materials (get_material_contract first).\n\
              • Animation: clips/tracks/keyframes over transforms, morphs, uniforms, texture \
              transforms; two-bone IK; playback transport.\n\
+             • Look of the picture: set_post_process (tonemapping, bloom, DoF, SSR, haze, and a \
+             colour grade: CDL, a 3D .cube LUT via import_color_lut, or your own WGSL).\n\
              • Verification: screenshot_scene/material/texture, canvas_stats, get_mesh_stats/\
              cross_section/uv_layout/vertex_data, get_console_logs, verify_roundtrip, \
              load_player_bundle player preview (plays clips + particles, scene cameras; \
@@ -6330,6 +6429,12 @@ impl ServerHandler for EditorMcp {
                 "The WGSL ABI for the vertex-displacement hook (the third, \
                  vertex WGSL window) — input.*, return type, normal ownership.",
             ),
+            res(
+                "awsm://docs/grade-contract",
+                "Colour-grading shader contract",
+                "The WGSL ABI for set_post_process grade_shader — input.*, colour \
+                 space, order in the grade, limits.",
+            ),
         ]))
     }
 
@@ -6348,6 +6453,7 @@ impl ServerHandler for EditorMcp {
             "awsm://docs/material-contract-opaque" => CONTRACT_OPAQUE,
             "awsm://docs/material-contract-transparent" => CONTRACT_TRANSPARENT,
             "awsm://docs/material-contract-vertex" => CONTRACT_VERTEX,
+            "awsm://docs/grade-contract" => CONTRACT_GRADE,
             other => {
                 return Err(McpError::resource_not_found(
                     format!("unknown resource {other}"),
@@ -6782,6 +6888,7 @@ const CONTRACT_OPAQUE: &str = include_str!("../../../docs/dynamic-materials/cont
 const CONTRACT_TRANSPARENT: &str =
     include_str!("../../../docs/dynamic-materials/contract-transparent.md");
 const CONTRACT_VERTEX: &str = include_str!("../../../docs/dynamic-materials/contract-vertex.md");
+const CONTRACT_GRADE: &str = include_str!("../../../docs/dynamic-materials/contract-grade.md");
 const MCP_DOC: &str = include_str!("../../../docs/MCP.md");
 const ASSET_WORKFLOWS: &str = include_str!("../../../docs/ASSET_WORKFLOWS.md");
 const AGENT_GUIDE: &str = include_str!("../../../docs/AGENT_GUIDE.md");

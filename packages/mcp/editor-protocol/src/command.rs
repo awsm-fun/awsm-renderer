@@ -137,6 +137,41 @@ pub struct SlotSpec {
     pub color_kind: crate::TextureColorKind,
 }
 
+/// Where `ImportColorLut` gets its `.cube` file from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub enum ColorLutSource {
+    /// Fetched by the editor's page: another origin needs CORS headers.
+    Url(String),
+    /// The text of the file.
+    Cube(String),
+}
+
+/// The colour LUT `SetPostProcess` sets: `"none"` or `{"asset": "<id>"}`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub enum ColorLutChoice {
+    None,
+    Asset(AssetId),
+}
+
+impl From<Option<AssetId>> for ColorLutChoice {
+    fn from(id: Option<AssetId>) -> Self {
+        id.map_or(Self::None, Self::Asset)
+    }
+}
+
+impl From<ColorLutChoice> for Option<AssetId> {
+    fn from(choice: ColorLutChoice) -> Self {
+        match choice {
+            ColorLutChoice::None => None,
+            ColorLutChoice::Asset(id) => Some(id),
+        }
+    }
+}
+
 /// Which texture slot of a built-in/inline `MaterialDef` a `SetBuiltinTexture`
 /// targets (mirrors the glTF PBR texture set).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -539,6 +574,18 @@ pub enum EditorCommand {
     /// `DeleteAsset` of the new id.
     ImportKtxEnvFromUrl { id: AssetId, url: String },
 
+    /// Import a 3D colour LUT (a `.cube` file) as an asset, for
+    /// `SetPostProcess::grade_lut`. It is read right away, so a file that is not
+    /// a 3D LUT fails this command. Importing does not apply it. **Carries its
+    /// `id`** (caller-minted, idempotent). Inverse: `DeleteAsset` of the new id.
+    ImportColorLut {
+        id: AssetId,
+        /// What the asset is called; without one, the file name in the URL.
+        #[serde(default)]
+        name: Option<String>,
+        source: ColorLutSource,
+    },
+
     /// Create a fresh custom material asset (Content Browser "+ Material") of the
     /// given shading family. Inserts a `MaterialDef` into the project asset table
     /// and selects it. **Carries its `id`** (caller-minted, idempotent) so the
@@ -843,6 +890,21 @@ pub enum EditorCommand {
         /// Grade: how much darker the corners are, 0 .. 1 (live uniform).
         #[serde(default)]
         grade_vignette: Option<f32>,
+        /// Grade: an imported 3D LUT, applied after the CDL (whether there is
+        /// one is STRUCTURAL).
+        #[serde(default)]
+        grade_lut: Option<ColorLutChoice>,
+        /// Grade: how much of the LUT is used, 0 .. 1 (live uniform).
+        #[serde(default)]
+        grade_lut_strength: Option<f32>,
+        /// Grade: WGSL that defines `custom_grade`, applied after the LUT
+        /// (STRUCTURAL). An empty string removes it. WGSL that does not compile
+        /// fails the command.
+        #[serde(default)]
+        grade_shader: Option<String>,
+        /// Grade: numbers for the shader, its `input.params` (live uniform).
+        #[serde(default)]
+        grade_params: Option<[f32; 8]>,
     },
 
     /// Set editor viewport view options — partial update, every field
@@ -1892,6 +1954,7 @@ impl EditorCommand {
             EditorCommand::ImportModelFromFile { .. } => "Import model",
             EditorCommand::ImportTextureFromUrl { .. } => "Import texture",
             EditorCommand::ImportKtxEnvFromUrl { .. } => "Import environment",
+            EditorCommand::ImportColorLut { .. } => "Import colour LUT",
             EditorCommand::AddMaterialAsset { .. } => "Add material",
             EditorCommand::AddTextureAsset { .. } => "Add texture",
             EditorCommand::PurgeUnusedAssets => "Purge unused assets",

@@ -1193,6 +1193,9 @@ pub fn anti_aliasing_to_scene(
 /// by the player load path ([`populate_awsm_scene`]) and the editor's live
 /// `settings_sync`, so an authored tonemapper/bloom/DoF/exposure lowers
 /// identically in both (the round-trip premise, same as lights/cameras).
+///
+/// The colour grade's LUT is a file, which this does not have: `grade.lut` is
+/// `None` here. [`load_color_lut`] gets it from the bundle.
 pub fn post_process_to_renderer(
     pp: &awsm_renderer_scene::PostProcessConfig,
 ) -> awsm_renderer::post_process::PostProcessing {
@@ -1252,7 +1255,57 @@ pub fn post_process_to_renderer(
             power: pp.grade.power,
             saturation: pp.grade.saturation,
             vignette: pp.grade.vignette,
+            lut: None,
+            lut_strength: pp.grade.lut_strength,
+            shader: pp.grade.shader.as_deref().map(Into::into),
+            params: pp.grade.params,
         },
+    }
+}
+
+/// Reads the LUT of the scene's colour grade from the bundle. `None` when the
+/// grade is off or has none.
+pub async fn load_color_lut(
+    pp: &awsm_renderer_scene::PostProcessConfig,
+    assets: &impl SceneAssets,
+) -> Result<Option<awsm_renderer::color_lut::ColorLut>> {
+    let Some(id) = pp.grade.active_lut() else {
+        return Ok(None);
+    };
+    let path = awsm_renderer_scene::color_lut_path(id);
+    let bytes = assets
+        .fetch(&path)
+        .await
+        .map_err(|err| err.context(format!("fetch colour LUT {path}")))?;
+    awsm_renderer::color_lut::ColorLut::from_cube(&String::from_utf8_lossy(&bytes))
+        .map(Some)
+        .map_err(|err| anyhow::anyhow!("parse colour LUT {path}: {err}"))
+}
+
+/// Applies the scene's post-processing, its colour LUT included. A part of the
+/// grade that cannot be used here (the file is missing, the shader does not
+/// compile) is left out with a warning: the scene is shown without it rather
+/// than without any of its post-processing.
+async fn apply_post_processing(
+    renderer: &mut AwsmRenderer,
+    pp: &awsm_renderer_scene::PostProcessConfig,
+    assets: &impl SceneAssets,
+) {
+    let mut runtime = post_process_to_renderer(pp);
+    runtime.grade.lut = load_color_lut(pp, assets).await.unwrap_or_else(|err| {
+        tracing::warn!("the colour grade is shown without its LUT: {err:#}");
+        None
+    });
+    let mut result = renderer.set_post_processing(runtime.clone()).await;
+    if runtime.grade.active_shader().is_some() {
+        if let Err(err) = &result {
+            tracing::warn!("the colour grade is shown without its shader: {err}");
+            runtime.grade.shader = None;
+            result = renderer.set_post_processing(runtime).await;
+        }
+    }
+    if let Err(err) = result {
+        tracing::warn!("post-processing apply failed, using renderer default: {err}");
     }
 }
 
@@ -1346,7 +1399,8 @@ async fn load_scene_for_player_inner(
 ) -> Result<LoadedScene> {
     // ── Asset prefetch ───────────────────────────────────────────────────────
     // Wrap the source so the bundle files we can ENUMERATE up front — mesh
-    // glbs, their LOD manifests, the environment cubemaps — are fetched
+    // glbs, their LOD manifests, the environment cubemaps, the colour LUT — are
+    // fetched
     // concurrently now and served from memory when the (serial, renderer-
     // holding) walk below consumes them. The wrapper also dedupes: a glb
     // shared by N nodes downloads once, not N times.
@@ -1376,6 +1430,13 @@ async fn load_scene_for_player_inner(
             .into_iter()
             .map(awsm_renderer_scene::env_ktx_path)
             .collect();
+        paths.extend(
+            scene
+                .post_process
+                .grade
+                .active_lut()
+                .map(awsm_renderer_scene::color_lut_path),
+        );
         collect_prefetch_paths(&scene.nodes, scene, &mut paths);
         assets
             .seed(paths, |done, total| {
@@ -1632,12 +1693,7 @@ async fn load_scene_for_player_inner(
     //    effects/display pipelines it selects compile in the same batch. `#[serde
     //    (default)]` matches the renderer defaults, so pre-schema bundles no-op.
     //    Non-fatal like the environment apply.
-    if let Err(err) = renderer
-        .set_post_processing(post_process_to_renderer(&scene.post_process))
-        .await
-    {
-        tracing::warn!("post-processing apply failed, using renderer default: {err}");
-    }
+    apply_post_processing(renderer, &scene.post_process, assets).await;
     // ── Shadows: the scene's authored `[shadows]` (contact shadows, atlas and
     //    point-shadow budgets, the shadow-mask resolution). Before the commit:
     //    SSCS and the mask resolution select pipeline variants. Settings the
@@ -5366,6 +5422,61 @@ mod cluster_streaming_tests {
             assert_eq!(p.lod_error, 0.0); // always-drawn frontier
             assert_eq!(p.parent_error, f32::MAX);
         }
+    }
+}
+
+#[cfg(test)]
+mod color_grade_tests {
+    use super::{load_color_lut, post_process_to_renderer};
+    use awsm_renderer_scene::{color_lut_path, AssetId, ColorGradeConfig, PostProcessConfig};
+    use std::collections::HashMap;
+
+    fn authored(lut: Option<AssetId>) -> PostProcessConfig {
+        PostProcessConfig {
+            grade: ColorGradeConfig {
+                enabled: true,
+                lut,
+                lut_strength: 0.4,
+                shader: Some("fn custom_grade".to_string()),
+                params: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_schema_defaults_are_the_renderers() {
+        assert_eq!(
+            post_process_to_renderer(&PostProcessConfig::default()).grade,
+            awsm_renderer::post_process::ColorGrade::default()
+        );
+        let grade = post_process_to_renderer(&authored(None)).grade;
+        assert_eq!(grade.lut_strength, 0.4);
+        assert_eq!(grade.shader.as_deref(), Some("fn custom_grade"));
+        assert_eq!(grade.params[4], 5.0);
+    }
+
+    #[test]
+    fn the_lut_comes_from_the_bundle() {
+        let id = AssetId::new();
+        let mut files = HashMap::new();
+        let load = |pp: &PostProcessConfig, files: &HashMap<String, Vec<u8>>| {
+            futures::executor::block_on(load_color_lut(pp, files))
+        };
+        assert!(load(&authored(Some(id)), &files).is_err());
+        files.insert(color_lut_path(id), b"not a LUT".to_vec());
+        assert!(load(&authored(Some(id)), &files).is_err());
+        let cube = format!("LUT_3D_SIZE 2\n{}", "0 0.5 1\n".repeat(8));
+        files.insert(color_lut_path(id), cube.into_bytes());
+        let lut = load(&authored(Some(id)), &files).unwrap().unwrap();
+        assert_eq!(lut.texels()[7], [0.0, 0.5, 1.0]);
+
+        assert!(load(&authored(None), &files).unwrap().is_none());
+        // Off: not even fetched.
+        let mut off = authored(Some(AssetId::new()));
+        off.grade.enabled = false;
+        assert!(load(&off, &files).unwrap().is_none());
     }
 }
 

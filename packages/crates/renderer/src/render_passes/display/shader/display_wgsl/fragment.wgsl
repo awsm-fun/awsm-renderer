@@ -18,8 +18,72 @@ fn finite_exposed(c: vec3<f32>) -> vec3<f32> {
     return select(clamp(c, vec3<f32>(-65504.0), vec3<f32>(65504.0)), vec3<f32>(0.0), is_nan);
 }
 
+{% if lut %}
+fn lut_texel(at: vec3<i32>) -> vec3<f32> {
+    return textureLoad(lut_texture, at, 0).rgb;
+}
+
+// Tetrahedral interpolation, as grading tools do it: a grey is made of greys
+// only, where the eight corners of a trilinear cell would tint it. The input
+// is clamped to the LUT's domain.
+fn grade_lut(color: vec3<f32>) -> vec3<f32> {
+    let g = display_uniform;
+    let last = f32(textureDimensions(lut_texture).x - 1u);
+    let p = clamp((color - g.lut_domain_min) * g.lut_scale, vec3<f32>(0.0), vec3<f32>(last));
+    let base = min(floor(p), vec3<f32>(last - 1.0));
+    let f = p - base;
+    let cell = vec3<i32>(base);
+    // From the cell's first corner to its last one along the axes, the one with
+    // the largest fraction first.
+    var first = vec3<i32>(1, 0, 0);
+    var second = vec3<i32>(1, 1, 0);
+    var s = f.xyz;
+    if (f.x >= f.y) {
+        if (f.y < f.z) {
+            if (f.x >= f.z) {
+                second = vec3<i32>(1, 0, 1);
+                s = f.xzy;
+            } else {
+                first = vec3<i32>(0, 0, 1);
+                second = vec3<i32>(1, 0, 1);
+                s = f.zxy;
+            }
+        }
+    } else if (f.z >= f.y) {
+        first = vec3<i32>(0, 0, 1);
+        second = vec3<i32>(0, 1, 1);
+        s = f.zyx;
+    } else if (f.z >= f.x) {
+        first = vec3<i32>(0, 1, 0);
+        second = vec3<i32>(0, 1, 1);
+        s = f.yzx;
+    } else {
+        first = vec3<i32>(0, 1, 0);
+        s = f.yxz;
+    }
+    return lut_texel(cell) * (1.0 - s.x)
+        + lut_texel(cell + first) * (s.x - s.y)
+        + lut_texel(cell + second) * (s.y - s.z)
+        + lut_texel(cell + vec3<i32>(1)) * s.z;
+}
+{% endif %}
+
+{% if grade_shader %}
+// What `custom_grade` gets. docs/dynamic-materials/contract-grade.md describes
+// it: change them together.
+struct GradeInput {
+    color: vec3<f32>,
+    position: vec2<f32>,
+    uv: vec2<f32>,
+    resolution: vec2<f32>,
+    time: f32,
+    params: array<vec4<f32>, 2>,
+}
+{% endif %}
+
 {% if grade %}
-// ASC CDL on the encoded colour, then the vignette and the dither.
+// On the encoded colour: ASC CDL, then the LUT, then the app's own shader, then
+// the vignette and the dither.
 fn color_grade(encoded: vec3<f32>, at: vec2<f32>) -> vec3<f32> {
     let g = display_uniform;
     // A CDL is clamped to 1 before its saturation. A pixel that is brighter
@@ -29,9 +93,16 @@ fn color_grade(encoded: vec3<f32>, at: vec2<f32>) -> vec3<f32> {
     // Rec. 709 weights: what the CDL defines its saturation with.
     let luma = dot(graded, vec3<f32>(0.2126, 0.7152, 0.0722));
     var out = max(vec3<f32>(luma) + (graded - luma) * g.saturation, vec3<f32>(0.0));
+    {% if lut %}
+    // A LUT may have entries below 0, which `pow` in a shader cannot take.
+    out = max(mix(out, grade_lut(out), g.lut_strength), vec3<f32>(0.0));
+    {% endif %}
+    let size = vec2<f32>(textureDimensions(composite_texture)) / vec2<f32>(g.scale_x, g.scale_y);
+    {% if grade_shader %}
+    out = max(custom_grade(GradeInput(out, at, at / size, size, g.time, g.params)), vec3<f32>(0.0));
+    {% endif %}
     // Darker with the fourth power of the distance from the middle, as in a
     // lens; the corners are 1 away.
-    let size = vec2<f32>(textureDimensions(composite_texture)) / vec2<f32>(g.scale_x, g.scale_y);
     let p = at / size * 2.0 - 1.0;
     let r2 = dot(p, p) * 0.5;
     out *= 1.0 - g.vignette * r2 * r2;

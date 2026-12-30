@@ -510,6 +510,27 @@ impl RenderPipelines {
         self.release_reserved(stale)
     }
 
+    /// Drop every pipeline, reserved or compiled, that is built from one of
+    /// `shader_keys`. The caller must no longer hold their keys. Returns how
+    /// many there were.
+    pub fn remove_by_shader_keys(
+        &mut self,
+        shader_keys: &std::collections::HashSet<ShaderKey>,
+    ) -> usize {
+        let mut removed = Vec::new();
+        self.cache.retain(|cache_key, slot| {
+            let remove = shader_keys.contains(&cache_key.shader_key);
+            if remove {
+                removed.push(*slot);
+            }
+            !remove
+        });
+        for slot in &removed {
+            self.lookup.remove(*slot);
+        }
+        removed.len()
+    }
+
     /// Number of reserved slots still awaiting their compile.
     pub fn pending_count(&self) -> usize {
         self.lookup.values().filter(|v| v.is_none()).count()

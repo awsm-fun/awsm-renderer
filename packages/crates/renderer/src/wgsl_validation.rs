@@ -2712,26 +2712,61 @@ fn display_shaders_validate() {
         cache_key::ShaderCacheKeyDisplay, template::ShaderTemplateDisplay,
     };
 
-    for (supersample, grade) in [(false, false), (true, false), (false, true), (true, true)] {
+    let hook: std::sync::Arc<str> = "fn custom_grade(input: GradeInput) -> vec3<f32> {\n    \
+         let away = length(input.position / input.resolution - input.uv) * input.time;\n    \
+         return input.color * input.params[0].rgb + input.params[1].w + away;\n}"
+        .into();
+    // Whether there is a grade, a LUT in it, a shader in it.
+    let grades = [
+        (false, false, None),
+        (true, false, None),
+        (true, true, None),
+        (true, false, Some(&hook)),
+        (true, true, Some(&hook)),
+    ];
+    for (supersample, (grade, lut, grade_shader)) in [false, true]
+        .into_iter()
+        .flat_map(|supersample| grades.map(|grade| (supersample, grade)))
+    {
         for tonemapping in [
             ToneMapping::KhronosNeutralPbr,
             ToneMapping::Aces,
             ToneMapping::None,
         ] {
             let label = format!(
-                "display supersample={supersample} grade={grade} tonemapping={tonemapping:?}"
+                "display supersample={supersample} grade={grade} lut={lut} shader={} \
+                 tonemapping={tonemapping:?}",
+                grade_shader.is_some()
             );
             let src = ShaderTemplateDisplay::try_from(&ShaderCacheKeyDisplay {
                 tonemapping,
                 supersample,
                 grade,
+                lut,
+                grade_shader: grade_shader.cloned(),
             })
             .unwrap_or_else(|e| panic!("{label}: template dispatch failed: {e:?}"))
             .into_source()
             .unwrap_or_else(|e| panic!("{label}: render failed: {e:?}"));
             naga_validate(&src, &label);
-            // Without a grade nothing of it is in the shader.
+            // Each part of the grade is in the shader only when it is used.
             assert_eq!(src.contains("fn color_grade"), grade, "{label}");
+            assert_eq!(src.contains("lut_texture"), lut, "{label}");
+            assert_eq!(
+                src.contains("custom_grade"),
+                grade_shader.is_some(),
+                "{label}"
+            );
+            assert_eq!(
+                src.contains("GradeInput"),
+                grade_shader.is_some(),
+                "{label}"
+            );
+            assert_eq!(
+                src.contains("lut_domain_min: vec3"),
+                lut || grade_shader.is_some(),
+                "{label}"
+            );
             // The 1:1 variant must keep its exact single textureLoad (the
             // byte-identical default path); the supersample variant carries
             // the 4-tap manual bilinear instead.
