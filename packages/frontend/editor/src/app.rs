@@ -2536,7 +2536,7 @@ fn grade_lut_control() -> Dom {
                         .render()))
             }))
         }))
-        .child(Btn::new().label("Import .cube\u{2026}").variant(BtnVariant::Ghost).size(BtnSize::Sm)
+        .child(Btn::new().label("Import\u{2026}").variant(BtnVariant::Ghost).size(BtnSize::Sm)
             .on_click(pick_color_lut)
             .render())
     })
