@@ -5149,22 +5149,18 @@ impl EditorMcp {
                 ))
             }
         };
+        let mut import = None;
         let grade_lut = match p.grade_lut.as_deref() {
             None => None,
             Some("none") => Some(ColorLutChoice::None),
             Some(url) if url.starts_with("http://") || url.starts_with("https://") => {
                 let id = AssetId::new();
-                self.dispatch(EditorCommand::ImportColorLut {
-                    id,
-                    name: None,
-                    source: ColorLutSource::Url(url.to_string()),
-                })
-                .await?;
+                import = Some((id, url.to_string()));
                 Some(ColorLutChoice::Asset(id))
             }
             Some(id) => Some(ColorLutChoice::Asset(parse_asset(id)?)),
         };
-        self.dispatch(EditorCommand::SetPostProcess {
+        let set = EditorCommand::SetPostProcess {
             tonemapping,
             bloom: p.bloom,
             dof: p.dof,
@@ -5203,8 +5199,28 @@ impl EditorMcp {
             grade_lut_strength: p.grade_lut_strength,
             grade_shader: p.grade_shader,
             grade_params: p.grade_params,
-        })
-        .await
+        };
+        let Some((id, url)) = import else {
+            return self.dispatch(set).await;
+        };
+        // The import and its use: one undo step, and nothing left of the one
+        // when the other fails.
+        let import = EditorCommand::ImportColorLut {
+            id,
+            name: None,
+            source: ColorLutSource::Url(url),
+        };
+        match self.req(Request::DispatchBatch(vec![import, set])).await? {
+            Response::Ok => Ok(text("ok")),
+            Response::Err(e) => {
+                // An error when the import itself failed: there is no asset.
+                let _ = self
+                    .req(Request::Dispatch(EditorCommand::DeleteAsset { id }))
+                    .await;
+                Err(McpError::internal_error(e, None))
+            }
+            other => Err(unexpected(other)),
+        }
     }
 
     #[tool(

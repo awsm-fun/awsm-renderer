@@ -450,20 +450,18 @@ impl AwsmRenderer {
     /// load (`AwsmRenderer::degrade_failed_post_processing`). Read
     /// `renderer.post_processing` back after the commit if you mirror it.
     ///
-    /// When a new [`ColorGrade::shader`] does not compile, the error quotes the
-    /// lines, and the config from before the call stays in use.
+    /// After an error the config from before the call is in use again: what is
+    /// on screen stays, and the same call can be repeated. When a new
+    /// [`ColorGrade::shader`] does not compile, the error quotes its lines.
     pub async fn set_post_processing(&mut self, pp: PostProcessing) -> Result<()> {
-        let new_shader = pp
-            .grade
-            .active_shader()
-            .is_some_and(|new| Some(new) != self.post_processing.grade.active_shader());
-        if !new_shader {
-            return self.apply_post_processing(pp).await;
-        }
         let before = self.post_processing.clone();
         let result = self.apply_post_processing(pp).await;
-        if result.is_err() {
-            self.apply_post_processing(before).await?;
+        // It may have stopped halfway, with the display pass's bind group for
+        // the new LUT and its pipeline for the old one.
+        if result.is_err() && self.post_processing != before {
+            if let Err(err) = self.apply_post_processing(before).await {
+                tracing::error!("the post-processing from before cannot be restored: {err}");
+            }
         }
         result
     }

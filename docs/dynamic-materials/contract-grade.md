@@ -40,7 +40,7 @@ struct GradeInput {
 ```
 
 - `color` is **sRGB-encoded**, the space graders work in: 0.5 is a middle grey as you see it. It is 0 or above, and at
-  most 1 with one of the tonemappers. For linear light call `srgb_to_linear(input.color)`, and `linear_to_srgb(...)` on
+  most 1 with one of the tonemappers, unless a LUT has entries above 1. For linear light call `srgb_to_linear(input.color)`, and `linear_to_srgb(...)` on
   what you return.
 - `position` and `resolution` are pixels of the canvas, whatever the render scale is.
 - `params` are the numbers of `grade.params`. Changing them is free; changing the text of the shader compiles the display

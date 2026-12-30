@@ -22,7 +22,8 @@ Each part costs nothing when it is not there: no shader code, no texture, no upl
 `lut_strength` and `params` are live, and so is another LUT in the place of the first one.
 
 - **Renderer**: `ColorGrade::{lut, lut_strength, shader, params}`, with `color_lut::ColorLut::from_cube` for the file. When
-  a shader does not compile, `set_post_processing` returns the error and keeps what it had.
+  `set_post_processing` fails, because of a shader that does not compile or anything else, the config from before the call
+  stays in use.
 - **Scenes**: the LUT is in the bundle as `assets/<id>.cube`, and the scene loader applies it. When it is missing, or the
   shader does not compile, the scene is shown without that part and there is a warning. Code that calls
   `post_process_to_renderer` itself gets no LUT from it: `load_color_lut` reads it.

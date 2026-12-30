@@ -3851,7 +3851,10 @@ impl EditorController {
                 // What can be wrong, before anything changes: the renderer
                 // applies this later, where the caller would not hear of it.
                 if let Some(ColorLutChoice::Asset(id)) = grade_lut {
-                    if !crate::engine::bridge::lut_cache::contains(id) {
+                    // The one in use is no news, also when its file is missing:
+                    // an undo names it again.
+                    if prev.grade.lut != Some(id) && !crate::engine::bridge::lut_cache::contains(id)
+                    {
                         return Err(crate::error::EditorError::msg(format!(
                             "{id} is not an imported colour LUT (see import_color_lut)"
                         )));
@@ -4746,7 +4749,13 @@ impl EditorController {
                 let name = name
                     .or(from)
                     .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| "lut.cube".to_string());
+                    .unwrap_or_else(|| "lut".to_string());
+                // The extension is what tells a LUT from the other files.
+                let name = if crate::scene_mode::content_browser::is_color_lut(&name) {
+                    name
+                } else {
+                    format!("{name}.cube")
+                };
                 self.scene
                     .assets
                     .lock()

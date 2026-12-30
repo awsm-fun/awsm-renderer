@@ -94,7 +94,8 @@ fn color_grade(encoded: vec3<f32>, at: vec2<f32>) -> vec3<f32> {
     let luma = dot(graded, vec3<f32>(0.2126, 0.7152, 0.0722));
     var out = max(vec3<f32>(luma) + (graded - luma) * g.saturation, vec3<f32>(0.0));
     {% if lut %}
-    out = mix(out, grade_lut(out), g.lut_strength);
+    // A LUT may have entries below 0, which `pow` in a shader cannot take.
+    out = max(mix(out, grade_lut(out), g.lut_strength), vec3<f32>(0.0));
     {% endif %}
     let size = vec2<f32>(textureDimensions(composite_texture)) / vec2<f32>(g.scale_x, g.scale_y);
     {% if grade_shader %}

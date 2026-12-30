@@ -789,39 +789,61 @@ where
     }
 }
 
-/// The colour grade's LUT as a side file, at the shared
+/// The colour LUTs of a project: every imported one, and the grade's.
+fn lut_ids<'a>(
+    assets: impl Iterator<Item = (&'a AssetId, &'a AssetSource)>,
+    in_use: Option<AssetId>,
+) -> std::collections::HashSet<AssetId> {
+    use crate::scene_mode::content_browser::is_color_lut;
+    assets
+        .filter(|(_, source)| matches!(source, AssetSource::Filename(name) if is_color_lut(name)))
+        .map(|(id, _)| *id)
+        .chain(in_use)
+        .collect()
+}
+
+fn live_lut_ids(ctrl: &EditorController) -> std::collections::HashSet<AssetId> {
+    let in_use = ctrl.scene.post_process.lock_ref().grade.lut;
+    let assets = ctrl.scene.assets.lock().unwrap();
+    lut_ids(assets.entries.iter().map(|(id, e)| (id, &e.source)), in_use)
+}
+
+/// The imported colour LUTs as side files, at the shared
 /// [`awsm_renderer_editor_protocol::color_lut_path`]. Like [`ktx_files`], a miss
 /// is skipped here and counted by the save census.
 pub fn lut_files(ctrl: &EditorController) -> Vec<(String, Vec<u8>)> {
-    let lut = ctrl.scene.post_process.lock_ref().grade.lut;
-    lut.and_then(|id| {
-        let file = crate::engine::bridge::lut_cache::file(id)?;
-        Some((awsm_renderer_editor_protocol::color_lut_path(id), file))
-    })
-    .into_iter()
-    .collect()
+    live_lut_ids(ctrl)
+        .into_iter()
+        .filter_map(|id| {
+            let file = crate::engine::bridge::lut_cache::file(id)?;
+            Some((awsm_renderer_editor_protocol::color_lut_path(id), file))
+        })
+        .collect()
 }
 
-/// Read the colour grade's LUT of a loaded project back into the `lut_cache`.
+/// Read the colour LUTs of a loaded project back into the `lut_cache`.
 /// Call BEFORE [`apply_project`], like [`restore_ktx`]: `settings_sync` looks it
 /// up when the grade is set.
-async fn restore_lut<F, Fut>(project: &EditorProject, read: F)
+async fn restore_luts<F, Fut>(project: &EditorProject, mut read: F)
 where
-    F: FnOnce(String) -> Fut,
+    F: FnMut(String) -> Fut,
     Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
 {
-    let Some(id) = project.post_process.grade.lut else {
-        return;
-    };
-    let path = awsm_renderer_editor_protocol::color_lut_path(id);
-    let stored = match read(path.clone()).await {
-        Ok(file) => {
+    let ids = lut_ids(
+        project.assets.entries.iter().map(|(id, e)| (id, &e.source)),
+        project.post_process.grade.lut,
+    );
+    let reads: Vec<Fut> = ids
+        .iter()
+        .map(|id| read(awsm_renderer_editor_protocol::color_lut_path(*id)))
+        .collect();
+    for (id, file) in ids.into_iter().zip(futures::future::join_all(reads).await) {
+        let stored = file.and_then(|file| {
             crate::engine::bridge::lut_cache::store(id, file).map_err(|err| err.to_string())
+        });
+        if let Err(err) = stored {
+            tracing::warn!("the colour LUT {id} cannot be used: {err}");
         }
-        Err(err) => Err(err),
-    };
-    if let Err(err) = stored {
-        tracing::warn!("the colour grade is shown without its LUT: {path}: {err}");
     }
 }
 
@@ -1086,10 +1108,12 @@ pub fn save_census(ctrl: &EditorController) -> SaveCensus {
             c.env_ktx_missing_stash += 1;
         }
     }
-    // The colour grade's LUT: its file lives only in the `lut_cache`.
-    if let Some(id) = ctrl.scene.post_process.lock_ref().grade.lut {
-        c.lut_assets = 1;
-        c.lut_missing_cache = usize::from(!crate::engine::bridge::lut_cache::contains(id));
+    // The colour LUTs: their files live only in the `lut_cache`.
+    for id in live_lut_ids(ctrl) {
+        c.lut_assets += 1;
+        if !crate::engine::bridge::lut_cache::contains(id) {
+            c.lut_missing_cache += 1;
+        }
     }
     // Authoring-side counts (materials / clips / tracks / keyframes) — all
     // persisted inline in `project.toml` + side TOMLs, so a lossless
@@ -1283,7 +1307,7 @@ pub async fn load_from_dir(
         dir.read_bytes(&path).await.map_err(|e| e.to_string())
     })
     .await;
-    restore_lut(&project, |path| async move {
+    restore_luts(&project, |path| async move {
         dir.read_bytes(&path).await.map_err(|e| e.to_string())
     })
     .await;
@@ -1385,7 +1409,7 @@ pub async fn apply_inmem(
         async move { bytes.ok_or_else(|| format!("missing in-memory ktx: {path}")) }
     })
     .await;
-    restore_lut(&project, |path| {
+    restore_luts(&project, |path| {
         let bytes = byte_files.get(&path).cloned();
         async move { bytes.ok_or_else(|| format!("missing in-memory LUT: {path}")) }
     })
@@ -1495,7 +1519,7 @@ pub async fn load_project_from_url(ctrl: &EditorController, base_url: &str) -> E
     // Re-read cluster ("cluster") DAGs BEFORE apply_project (so ClusterMesh nodes render).
     restore_cluster_meshes(&project, http_bytes!()).await;
     restore_ktx(&project, http_bytes!()).await;
-    restore_lut(&project, http_bytes!()).await;
+    restore_luts(&project, http_bytes!()).await;
     // Rehydrate custom-material buffer assets BEFORE apply_project.
     let missing_buffers = restore_buffers(&project, http_bytes!()).await;
     apply_project(ctrl, project);

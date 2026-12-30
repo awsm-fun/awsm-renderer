@@ -19,17 +19,13 @@ use crate::{
         RenderPassInitContext,
     },
     render_textures::RenderTextureFormats,
-    shaders::{ShaderCacheKey, ShaderKey, Shaders},
+    shaders::{ShaderCacheKey, Shaders},
 };
 
 /// Pipeline layout and render pipeline for the display pass.
 pub struct DisplayPipelines {
     pub pipeline_layout_key: PipelineLayoutKey,
     pub render_pipeline_key: Option<RenderPipelineKey>,
-    /// The shader of the pipeline in use, when an app's grading shader is in
-    /// it. Nobody else uses that one, so it goes when it is replaced: while a
-    /// shader is being written, each edit is one more.
-    grade_shader_key: Option<ShaderKey>,
 }
 
 /// Pre-resolved shader + render-pipeline cache key for the display
@@ -55,7 +51,6 @@ impl DisplayPipelines {
         Ok(Self {
             pipeline_layout_key,
             render_pipeline_key: None,
-            grade_shader_key: None,
         })
     }
 
@@ -143,7 +138,7 @@ impl DisplayPipelines {
         _render_texture_formats: &RenderTextureFormats,
     ) -> Result<()> {
         let shader_cache_keys = Self::shader_cache_keys_for(post_processing, supersample);
-        let shader_keys = shaders.ensure_keys(gpu, shader_cache_keys).await?;
+        shaders.ensure_keys(gpu, shader_cache_keys).await?;
         let descs = self
             .build_descriptors(post_processing, supersample, gpu, shaders)
             .await?;
@@ -154,16 +149,12 @@ impl DisplayPipelines {
         let displaced = self.install_resolved(resolved);
         pipelines.render.release_reserved(displaced);
 
-        let grade_shader_key = post_processing
-            .grade
-            .active_shader()
-            .and(shader_keys.first().copied());
-        let old = std::mem::replace(&mut self.grade_shader_key, grade_shader_key);
-        if let Some(old) = old.filter(|old| Some(*old) != grade_shader_key) {
-            shaders.remove(old);
-            pipelines
-                .render
-                .remove_by_shader_keys(&std::collections::HashSet::from([old]));
+        // Nobody else uses the modules with an app's grading shader in them, so
+        // they go when another one is in use: while a shader is being written,
+        // each edit is one more, also when it does not make a pipeline.
+        let old = shaders.take_other_grade_shaders(post_processing.grade.active_shader());
+        if !old.is_empty() {
+            pipelines.render.remove_by_shader_keys(&old);
         }
         Ok(())
     }
