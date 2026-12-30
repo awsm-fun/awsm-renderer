@@ -21,15 +21,11 @@ use crate::{
 pub struct DisplayRenderPass {
     pub bind_groups: DisplayBindGroups,
     pub pipelines: DisplayPipelines,
-    /// Last `(exposure_scale, scale_x, scale_y)` we uploaded.
-    /// `None` until the first frame so the first call always writes;
-    /// subsequent frames re-upload only when a value changes (exposure
-    /// and render-scale both change rarely), gating out the per-frame
-    /// 16-byte wasm↔JS `writeBuffer` round trip on the steady-state
-    /// path. Public so the renderer-internal struct-literal
-    /// construction (in `render_passes.rs::from_resolved`) can
-    /// initialize it; the uploader logic still owns the only writes.
-    pub last_exposure_scale: Cell<Option<(f32, f32, f32)>>,
+    /// The uniform as it was last uploaded; `None` until the first frame. It
+    /// changes rarely, so on most frames there is nothing to write. Public so
+    /// the renderer-internal struct-literal construction (in
+    /// `render_passes.rs::from_resolved`) can initialize it.
+    pub last_uniform: Cell<Option<[u8; super::bind_group::DISPLAY_UNIFORM_SIZE]>>,
 }
 
 impl DisplayRenderPass {
@@ -41,39 +37,48 @@ impl DisplayRenderPass {
         Ok(Self {
             bind_groups,
             pipelines,
-            last_exposure_scale: Cell::new(None),
+            last_uniform: Cell::new(None),
         })
     }
 
     /// Executes the display render pass.
     pub fn render(&self, ctx: &RenderContext) -> Result<()> {
-        // Upload the per-frame display uniform (currently: exposure scale).
         // exp2(EV) so 0 EV is unity, +1 EV doubles brightness, -1 EV halves.
-        // Exposure is a camera setting that rarely changes between frames
-        // — skip the `writeBuffer` when the value matches the prior frame.
         let exposure_scale = ctx.post_processing.exposure.exp2();
         // Downsample ratio for the supersample shader variant: the display
         // input (`effects`, post size) over the swap-chain extent. Exactly
         // 1.0 when post size is the surface (no supersampling, or TAA).
         let scale_x = ctx.post_size.0 as f32 / ctx.surface_size.0.max(1) as f32;
         let scale_y = ctx.post_size.1 as f32 / ctx.surface_size.1.max(1) as f32;
-        let current = (exposure_scale, scale_x, scale_y);
-        let needs_upload = match self.last_exposure_scale.get() {
-            Some(prev) => {
-                (prev.0.to_bits(), prev.1.to_bits(), prev.2.to_bits())
-                    != (
-                        current.0.to_bits(),
-                        current.1.to_bits(),
-                        current.2.to_bits(),
-                    )
-            }
-            None => true,
-        };
-        if needs_upload {
-            let mut bytes = [0u8; super::bind_group::DISPLAY_UNIFORM_SIZE];
-            bytes[0..4].copy_from_slice(&exposure_scale.to_le_bytes());
-            bytes[4..8].copy_from_slice(&scale_x.to_le_bytes());
-            bytes[8..12].copy_from_slice(&scale_y.to_le_bytes());
+        let grade = &ctx.post_processing.grade;
+        let [sr, sg, sb] = grade.slope;
+        let [or, og, ob] = grade.offset;
+        // `pow(0, 0)` is undefined in WGSL, and a negative power turns black
+        // into infinity.
+        let [pr, pg, pb] = grade.power.map(|p| p.max(1e-3));
+        let words: [f32; 16] = [
+            exposure_scale,
+            scale_x,
+            scale_y,
+            grade.saturation,
+            sr,
+            sg,
+            sb,
+            grade.vignette,
+            or,
+            og,
+            ob,
+            0.0,
+            pr,
+            pg,
+            pb,
+            0.0,
+        ];
+        let mut bytes = [0u8; super::bind_group::DISPLAY_UNIFORM_SIZE];
+        for (to, word) in bytes.chunks_exact_mut(4).zip(words) {
+            to.copy_from_slice(&word.to_le_bytes());
+        }
+        if self.last_uniform.get() != Some(bytes) {
             ctx.gpu.write_buffer(
                 &self.bind_groups.uniform_buffer,
                 None,
@@ -81,7 +86,7 @@ impl DisplayRenderPass {
                 None,
                 None,
             )?;
-            self.last_exposure_scale.set(Some(current));
+            self.last_uniform.set(Some(bytes));
         }
 
         let render_pass = ctx.command_encoder.begin_render_pass(

@@ -18,6 +18,30 @@ fn finite_exposed(c: vec3<f32>) -> vec3<f32> {
     return select(clamp(c, vec3<f32>(-65504.0), vec3<f32>(65504.0)), vec3<f32>(0.0), is_nan);
 }
 
+{% if grade %}
+// ASC CDL on the encoded colour, then the vignette and the dither.
+fn color_grade(encoded: vec3<f32>, at: vec2<f32>) -> vec3<f32> {
+    let g = display_uniform;
+    // A CDL is clamped to 1 before its saturation. A pixel that is brighter
+    // already (an extended-range canvas without a tonemapper) keeps its range.
+    let ceiling = max(1.0, max(encoded.r, max(encoded.g, encoded.b)));
+    let graded = pow(clamp(encoded * g.slope + g.offset, vec3<f32>(0.0), vec3<f32>(ceiling)), g.power);
+    // Rec. 709 weights: what the CDL defines its saturation with.
+    let luma = dot(graded, vec3<f32>(0.2126, 0.7152, 0.0722));
+    var out = max(vec3<f32>(luma) + (graded - luma) * g.saturation, vec3<f32>(0.0));
+    // Darker with the fourth power of the distance from the middle, as in a
+    // lens; the corners are 1 away.
+    let size = vec2<f32>(textureDimensions(composite_texture)) / vec2<f32>(g.scale_x, g.scale_y);
+    let p = at / size * 2.0 - 1.0;
+    let r2 = dot(p, p) * 0.5;
+    out *= 1.0 - g.vignette * r2 * r2;
+    // Interleaved gradient noise, one step of eight bits wide: a dark sky has
+    // fewer steps than pixels, and shows them as bands.
+    let noise = fract(52.9829189 * fract(dot(floor(at), vec2<f32>(0.06711056, 0.00583715))));
+    return out + (noise - 0.5) / 255.0;
+}
+{% endif %}
+
 struct FragmentInput {
     @builtin(position) full_screen_quad_position: vec4<f32>,
 }
@@ -71,5 +95,9 @@ fn frag_main(in: FragmentInput) -> @location(0) vec4<f32> {
             let rgb = exposed;
     {% endmatch %}
 
+    {% if grade %}
+    return vec4<f32>(color_grade(linear_to_srgb(rgb), in.full_screen_quad_position.xy), color.a);
+    {% else %}
     return vec4<f32>(linear_to_srgb(rgb), color.a);
+    {% endif %}
 }

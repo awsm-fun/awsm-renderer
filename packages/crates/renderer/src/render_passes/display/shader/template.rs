@@ -46,6 +46,7 @@ impl ShaderTemplateDisplayVertex {
 pub struct ShaderTemplateDisplayFragment {
     pub tonemapping: ToneMapping,
     pub supersample: bool,
+    pub grade: bool,
 }
 
 impl ShaderTemplateDisplayFragment {
@@ -54,6 +55,7 @@ impl ShaderTemplateDisplayFragment {
         Self {
             tonemapping: cache_key.tonemapping,
             supersample: cache_key.supersample,
+            grade: cache_key.grade,
         }
     }
 }

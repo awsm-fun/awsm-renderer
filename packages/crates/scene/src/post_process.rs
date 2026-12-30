@@ -56,6 +56,10 @@ pub struct PostProcessConfig {
     /// term isn't even compiled into the effects shader).
     #[serde(default)]
     pub atmosphere: AtmosphereConfig,
+    /// Colour grade of the finished picture (nested block). `enabled` is
+    /// structural, the rest is live. Scenes without it look as they did.
+    #[serde(default)]
+    pub grade: ColorGradeConfig,
     /// The anti-aliasing the scene is meant to be seen with. Saved with the
     /// project and carried in the bundle, so the look the author judged the
     /// scene by is the one a player starts with; a host is free to override it
@@ -476,7 +480,58 @@ impl Default for PostProcessConfig {
             bloom_scatter: default_bloom_scatter(),
             ssr: SsrConfig::default(),
             atmosphere: AtmosphereConfig::default(),
+            grade: ColorGradeConfig::default(),
             anti_aliasing: AntiAliasingConfig::default(),
+        }
+    }
+}
+
+/// Colour grade of the finished picture. Nested in [`PostProcessConfig`].
+///
+/// An ASC CDL, as grading tools export it: `(in * slope + offset) ^ power` per
+/// channel on the tonemapped, sRGB-encoded colour, then saturation; then a
+/// vignette. While it is on, the picture is also dithered against banding.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub struct ColorGradeConfig {
+    /// STRUCTURAL: off compiles nothing.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Gain per channel: moves the highlights most. `1` is neutral. Live.
+    #[serde(default = "default_grade_ones")]
+    pub slope: [f32; 3],
+    /// Added per channel: moves the shadows most. `0` is neutral. Live.
+    #[serde(default)]
+    pub offset: [f32; 3],
+    /// Exponent per channel: above `1` darkens the midtones, below `1` lifts
+    /// them. Must be above `0`. Live.
+    #[serde(default = "default_grade_ones")]
+    pub power: [f32; 3],
+    /// `1` is neutral, `0` greyscale. Live.
+    #[serde(default = "default_grade_saturation")]
+    pub saturation: f32,
+    /// How much darker the corners are: `0` none, `1` black. Live.
+    #[serde(default)]
+    pub vignette: f32,
+}
+
+fn default_grade_ones() -> [f32; 3] {
+    [1.0; 3]
+}
+fn default_grade_saturation() -> f32 {
+    1.0
+}
+
+impl Default for ColorGradeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            slope: default_grade_ones(),
+            offset: [0.0; 3],
+            power: default_grade_ones(),
+            saturation: default_grade_saturation(),
+            vignette: 0.0,
         }
     }
 }
@@ -780,6 +835,37 @@ exposure = 1.5
         let round_tripped: PostProcessConfig =
             toml::from_str(&toml::to_string(&authored).unwrap()).unwrap();
         assert_eq!(round_tripped.atmosphere, authored.atmosphere);
+    }
+
+    /// A grade survives a round-trip, and one that is only half written is
+    /// neutral in the rest.
+    #[test]
+    fn color_grade_roundtrips_and_defaults_to_neutral() {
+        let authored = PostProcessConfig {
+            grade: ColorGradeConfig {
+                enabled: true,
+                slope: [1.05, 1.0, 0.95],
+                offset: [-0.01, 0.0, 0.02],
+                power: [1.1, 1.1, 1.05],
+                saturation: 0.9,
+                vignette: 0.2,
+            },
+            ..PostProcessConfig::default()
+        };
+        let back: PostProcessConfig = toml::from_str(&toml::to_string(&authored).unwrap()).unwrap();
+        assert_eq!(back.grade, authored.grade);
+        let half: PostProcessConfig =
+            toml::from_str("[grade]\nenabled = true\nvignette = 0.2\n").unwrap();
+        assert_eq!(
+            half.grade,
+            ColorGradeConfig {
+                enabled: true,
+                vignette: 0.2,
+                ..ColorGradeConfig::default()
+            }
+        );
+        let before: PostProcessConfig = toml::from_str("").unwrap();
+        assert_eq!(before.grade, ColorGradeConfig::default());
     }
 
     /// Scenes authored before TAA keep their AA exactly: no `taa` field

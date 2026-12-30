@@ -3834,6 +3834,12 @@ impl EditorController {
                 atmosphere_scattering_anisotropy,
                 atmosphere_volumetric_distance,
                 atmosphere_volumetric_temporal,
+                grade_enabled,
+                grade_slope,
+                grade_offset,
+                grade_power,
+                grade_saturation,
+                grade_vignette,
             } => {
                 let prev = self.scene.post_process.get_cloned();
                 let mut next = prev.clone();
@@ -3921,6 +3927,24 @@ impl EditorController {
                 if let Some(v) = atmosphere_volumetric_temporal {
                     next.atmosphere.volumetric_temporal = v;
                 }
+                if let Some(v) = grade_enabled {
+                    next.grade.enabled = v;
+                }
+                if let Some(v) = grade_slope {
+                    next.grade.slope = v;
+                }
+                if let Some(v) = grade_offset {
+                    next.grade.offset = v;
+                }
+                if let Some(v) = grade_power {
+                    next.grade.power = v;
+                }
+                if let Some(v) = grade_saturation {
+                    next.grade.saturation = v;
+                }
+                if let Some(v) = grade_vignette {
+                    next.grade.vignette = v;
+                }
                 self.scene.post_process.set(next);
                 self.scene.bump_revision();
                 self.dirty.set_neq(true);
@@ -3954,6 +3978,12 @@ impl EditorController {
                     atmosphere_scattering_anisotropy: Some(prev.atmosphere.scattering_anisotropy),
                     atmosphere_volumetric_distance: Some(prev.atmosphere.volumetric_distance),
                     atmosphere_volumetric_temporal: Some(prev.atmosphere.volumetric_temporal),
+                    grade_enabled: Some(prev.grade.enabled),
+                    grade_slope: Some(prev.grade.slope),
+                    grade_offset: Some(prev.grade.offset),
+                    grade_power: Some(prev.grade.power),
+                    grade_saturation: Some(prev.grade.saturation),
+                    grade_vignette: Some(prev.grade.vignette),
                 }))
             }
             EditorCommand::SetViewOptions {

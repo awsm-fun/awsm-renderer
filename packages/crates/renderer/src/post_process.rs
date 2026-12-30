@@ -34,6 +34,8 @@ pub struct PostProcessing {
     /// Atmospheric haze. See [`Atmosphere`]. `enabled = false` (default)
     /// doesn't compile the fog term into the effects shader.
     pub atmosphere: Atmosphere,
+    /// Colour grade of the finished picture; see [`ColorGrade`].
+    pub grade: ColorGrade,
 }
 
 impl Eq for PostProcessing {}
@@ -156,6 +158,42 @@ impl Default for Atmosphere {
     }
 }
 
+/// Colour grade, applied to the tonemapped picture in the display pass: an ASC
+/// CDL (`(in * slope + offset) ^ power` per channel, then saturation) on the
+/// sRGB-encoded colour, which is the space graders work in, then a vignette
+/// and dither against banding. HUD meshes are part of the picture; what a
+/// `RenderHooks::last_pass` draws is not.
+///
+/// `enabled` is **structural**: off compiles nothing. The rest is live.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColorGrade {
+    pub enabled: bool,
+    /// Gain per channel: moves the highlights most. `1` is neutral.
+    pub slope: [f32; 3],
+    /// Added per channel: moves the shadows most. `0` is neutral.
+    pub offset: [f32; 3],
+    /// Exponent per channel: above `1` darkens the midtones, below lifts them.
+    /// Must be above `0`.
+    pub power: [f32; 3],
+    /// `1` is neutral, `0` greyscale.
+    pub saturation: f32,
+    /// How much darker the corners are: `0` none, `1` black.
+    pub vignette: f32,
+}
+
+impl Default for ColorGrade {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            slope: [1.0; 3],
+            offset: [0.0; 3],
+            power: [1.0; 3],
+            saturation: 1.0,
+            vignette: 0.0,
+        }
+    }
+}
+
 /// Tonemapping operator selection.
 #[derive(Clone, Debug, PartialEq, Eq, Copy, Hash)]
 pub enum ToneMapping {
@@ -177,6 +215,7 @@ impl Default for PostProcessing {
             bloom_scatter: 1.0,
             ssr: Ssr::default(),
             atmosphere: Atmosphere::default(),
+            grade: ColorGrade::default(),
         }
     }
 }
@@ -329,6 +368,8 @@ impl AwsmRenderer {
         let recompile_needed = self.post_processing.tonemapping != pp.tonemapping
             || self.post_processing.bloom != pp.bloom
             || self.post_processing.dof != pp.dof
+            // Only whether there is a grade; its numbers are live uniforms.
+            || self.post_processing.grade.enabled != pp.grade.enabled
             // SSR structural axes select compiled variants (§5a); the scalar
             // SSR knobs are live uniforms and must NOT recompile.
             || self.post_processing.ssr.enabled != pp.ssr.enabled

@@ -350,10 +350,12 @@ heightmaps (`displace_from_texture { node, url, strength }`). See the
 - `set_view_options { grid?, gizmos?, light_gizmos?, skeleton_viz?, msaa?, smaa?, … }`
   / `get_view_options` — viewport toggles (turn grid/gizmos off for clean
   verification screenshots). `set_post_process { … }` / `get_post_process` —
-  tonemapping / bloom / dof / exposure + the flat `ssr_*` and `atmosphere_*`
+  tonemapping / bloom / dof / exposure + the flat `ssr_*`, `atmosphere_*` and `grade_*`
   blocks (patch semantics). `atmosphere_mode` is three-way — `off` / `fog`
   (analytic) / `volumetric` (froxel, light shafts) — not an enable plus a
   style flag: volumetric REPLACES fog, since both describe the same air.
+  `grade_*` is a colour grade of the finished picture: an ASC CDL (slope, offset,
+  power, saturation) plus a vignette.
 - `set_anti_aliasing { mode?, taa_preset?, taa_render_scale?, taa_sharpen?, taa_disocclusion?, taa_bloom_source?, taa_dof_order?, taa_<tuning>?, taa_debug_view? }`:
   `mode` is `none` / `msaa` / `smaa` / `msaa_smaa` / `taa` (exclusive; a mode
   change recompiles, so `wait_render_settled` after). `taa_preset` is
