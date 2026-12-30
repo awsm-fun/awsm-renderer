@@ -22,7 +22,10 @@ fn finite_exposed(c: vec3<f32>) -> vec3<f32> {
 // ASC CDL on the encoded colour, then the vignette and the dither.
 fn color_grade(encoded: vec3<f32>, at: vec2<f32>) -> vec3<f32> {
     let g = display_uniform;
-    let graded = pow(max(encoded * g.slope + g.offset, vec3<f32>(0.0)), g.power);
+    // A CDL is clamped to 1 before its saturation. A pixel that is brighter
+    // already (an extended-range canvas without a tonemapper) keeps its range.
+    let ceiling = max(1.0, max(encoded.r, max(encoded.g, encoded.b)));
+    let graded = pow(clamp(encoded * g.slope + g.offset, vec3<f32>(0.0), vec3<f32>(ceiling)), g.power);
     // Rec. 709 weights: what the CDL defines its saturation with.
     let luma = dot(graded, vec3<f32>(0.2126, 0.7152, 0.0722));
     var out = max(vec3<f32>(luma) + (graded - luma) * g.saturation, vec3<f32>(0.0));

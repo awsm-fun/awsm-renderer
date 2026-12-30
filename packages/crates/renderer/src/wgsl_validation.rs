@@ -2706,7 +2706,11 @@ fn display_shaders_validate() {
     };
 
     for (supersample, grade) in [(false, false), (true, false), (false, true), (true, true)] {
-        for tonemapping in [ToneMapping::KhronosNeutralPbr, ToneMapping::None] {
+        for tonemapping in [
+            ToneMapping::KhronosNeutralPbr,
+            ToneMapping::Aces,
+            ToneMapping::None,
+        ] {
             let label = format!(
                 "display supersample={supersample} grade={grade} tonemapping={tonemapping:?}"
             );

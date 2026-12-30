@@ -24,3 +24,6 @@ switch, the saturation and the vignette.
 
 `PostProcessing` and `PostProcessConfig` have the new field `grade`, and `EditorCommand::SetPostProcess` has the `grade_*`
 fields: code that builds one of them without `..Default::default()` has to name them.
+
+Only for code that reaches into the display pass itself: `DisplayRenderPass::last_exposure_scale` is now `last_uniform`,
+and `ShaderCacheKeyDisplay` has the field `grade`.
