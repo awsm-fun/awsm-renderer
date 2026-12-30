@@ -285,9 +285,10 @@ impl AwsmRenderer {
         }
         // Two looks of one shader (a team's home and away colours) are drawn
         // by one pipeline: keeping it, the mesh misses no frame.
+        let old_traits = self.materials.forward_pipeline_traits(old_material_key);
         let same_pipeline = old_double_sided == mesh.double_sided
-            && self.materials.forward_pipeline_traits(old_material_key)
-                == self.materials.forward_pipeline_traits(new_material_key);
+            && old_traits.is_some()
+            && old_traits == self.materials.forward_pipeline_traits(new_material_key);
         self.meshes
             .refresh_meta_for_mesh_public(mesh_key, &self.materials, &self.transforms)?;
         // The spatial index mirrors the material's blend classification

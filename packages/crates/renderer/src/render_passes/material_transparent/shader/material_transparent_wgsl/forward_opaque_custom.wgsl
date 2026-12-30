@@ -139,7 +139,8 @@ fn shade_forward_opaque_custom(
     g_material_uv_derivs = vec4<f32>(dpdx(input.uv_0), dpdy(input.uv_0));
     {% endif %}
     {% if dynamic_wgsl_alpha.is_some() %}
-    // Cut out like the masked raster of the visibility path does.
+    // Cut out where the masked raster of the visibility path does, except that a
+    // texture is sampled with its mips, as built-in cutouts are here.
     let alpha = custom_alpha_dynamic(MaskAlphaInput(
         {%+ if uv_sets > 0 %}input.uv_0{% else %}vec2<f32>(0.0){% endif %},
         material_mesh_meta.material_offset,

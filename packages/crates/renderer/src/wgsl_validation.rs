@@ -136,7 +136,8 @@ fn custom_key(
         owns_skybox: false,
         pbr_features: awsm_renderer_materials::pbr::PbrFeatures::default().bits(),
         dispatch_hash: 1,
-        dynamic_shader: Some(DynamicShaderInfo {            wgsl_alpha: None,
+        dynamic_shader: Some(DynamicShaderInfo {
+            wgsl_alpha: None,
             shader_includes: includes,
             struct_decl: "struct MaterialData { _pad: u32, };".to_string(),
             loader_decl:
@@ -1255,7 +1256,8 @@ fn custom_froxel_lights_accessors_validate() {
             owns_skybox: false,
             pbr_features: awsm_renderer_materials::pbr::PbrFeatures::default().bits(),
             dispatch_hash: 1,
-            dynamic_shader: Some(DynamicShaderInfo {                wgsl_alpha: None,
+            dynamic_shader: Some(DynamicShaderInfo {
+                wgsl_alpha: None,
                 shader_includes: S::LIGHT_ACCESS,
                 struct_decl: "struct MaterialData { _pad: u32, };".to_string(),
                 loader_decl:
@@ -1320,7 +1322,8 @@ fn custom_opaque_can_reflect() {
                 owns_skybox: false,
                 pbr_features: awsm_renderer_materials::pbr::PbrFeatures::default().bits(),
                 dispatch_hash: 1,
-                dynamic_shader: Some(DynamicShaderInfo {                    wgsl_alpha: None,
+                dynamic_shader: Some(DynamicShaderInfo {
+                    wgsl_alpha: None,
                     shader_includes: awsm_renderer_materials::ShaderIncludes::empty(),
                     struct_decl: "struct MaterialData { _pad: u32, };".to_string(),
                     loader_decl:
