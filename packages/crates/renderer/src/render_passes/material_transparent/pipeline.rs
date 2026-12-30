@@ -39,7 +39,7 @@ use crate::render_passes::{
         shader::cache_key::{PrepassRole, ShaderCacheKeyMaterialTransparent},
     },
     shared::material::cache_key::ShaderMaterialVertexAttributes,
-    RenderPassInitContext,
+    weighted_blend, RenderPassInitContext,
 };
 use crate::render_textures::RenderTextureFormats;
 use crate::shaders::{ShaderKey, Shaders};
@@ -47,9 +47,18 @@ use crate::shaders::{ShaderKey, Shaders};
 /// Render pipeline cache for transparent materials.
 pub struct MaterialTransparentPipelines {
     pipeline_layout_key: PipelineLayoutKey,
-    render_pipeline_keys: SecondaryMap<MeshKey, RenderPipelineKey>,
+    render_pipeline_keys: SecondaryMap<MeshKey, MeshPipeline>,
     /// Meshes that are drawn with their pipeline while a better one is made.
     outdated: SecondaryMap<MeshKey, ()>,
+}
+
+/// The pipeline a mesh is drawn with, and in which pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MeshPipeline {
+    pub key: RenderPipelineKey,
+    /// It draws into the targets of weighted blended transparency, and fits no
+    /// other pass.
+    pub weighted: bool,
 }
 
 impl MaterialTransparentPipelines {
@@ -147,7 +156,7 @@ impl MaterialTransparentPipelines {
                 self.pipeline_layout_key,
                 shader_key,
                 vertex_buffer_layouts(req.mesh.instanced, req.tangents, req.buffer_info),
-                &color_targets(render_texture_formats, reactive, req.opaque),
+                &color_targets(render_texture_formats, reactive, req.opaque, req.weighted),
                 anti_aliasing.msaa_sample_count,
                 cull_mode(req.mesh.double_sided),
                 req.writes_depth,
@@ -164,17 +173,22 @@ impl MaterialTransparentPipelines {
     pub fn install_per_mesh_keys(
         &mut self,
         mesh_keys: impl IntoIterator<Item = MeshKey>,
-        pipeline_keys: impl IntoIterator<Item = RenderPipelineKey>,
+        pipelines: impl IntoIterator<Item = MeshPipeline>,
     ) {
-        for (mesh_key, pipeline_key) in mesh_keys.into_iter().zip(pipeline_keys) {
-            self.render_pipeline_keys.insert(mesh_key, pipeline_key);
+        for (mesh_key, pipeline) in mesh_keys.into_iter().zip(pipelines) {
+            self.render_pipeline_keys.insert(mesh_key, pipeline);
             self.outdated.remove(mesh_key);
         }
     }
 
     /// Whether the mesh has no pipeline, or one that is to be replaced.
-    pub(crate) fn wants_pipeline(&self, mesh_key: MeshKey) -> bool {
-        !self.render_pipeline_keys.contains_key(mesh_key) || self.outdated.contains_key(mesh_key)
+    /// `weighted`: it should draw into the targets of weighted blended
+    /// transparency.
+    pub(crate) fn wants_pipeline(&self, mesh_key: MeshKey, weighted: bool) -> bool {
+        self.render_pipeline_keys
+            .get(mesh_key)
+            .is_none_or(|pipeline| pipeline.weighted != weighted)
+            || self.outdated.contains_key(mesh_key)
     }
 
     /// Asks for another pipeline for the mesh, and draws it with the one it has
@@ -239,7 +253,16 @@ impl MaterialTransparentPipelines {
             .render
             .ensure_keys(gpu, shaders, pipeline_layouts, pipeline_cache_keys)
             .await?;
-        self.install_per_mesh_keys(requests.iter().map(|req| req.mesh_key), pipeline_keys);
+        self.install_per_mesh_keys(
+            requests.iter().map(|req| req.mesh_key),
+            requests
+                .iter()
+                .zip(pipeline_keys)
+                .map(|(req, key)| MeshPipeline {
+                    key,
+                    weighted: req.weighted,
+                }),
+        );
         Ok(())
     }
 
@@ -249,9 +272,15 @@ impl MaterialTransparentPipelines {
         self.pipeline_layout_key
     }
 
+    /// Returns the pipeline of a mesh, if present.
+    pub fn get_mesh_pipeline(&self, mesh_key: MeshKey) -> Option<MeshPipeline> {
+        self.render_pipeline_keys.get(mesh_key).copied()
+    }
+
     /// Returns the cached render pipeline key for a mesh, if present.
     pub fn get_render_pipeline_key(&self, mesh_key: MeshKey) -> Option<RenderPipelineKey> {
-        self.render_pipeline_keys.get(mesh_key).cloned()
+        self.get_mesh_pipeline(mesh_key)
+            .map(|pipeline| pipeline.key)
     }
 
     /// Copies a cached pipeline key from one mesh to another.
@@ -267,7 +296,9 @@ impl MaterialTransparentPipelines {
     /// Removes the cached render pipeline key for a mesh, if present.
     pub fn remove_render_pipeline_key(&mut self, mesh_key: MeshKey) -> Option<RenderPipelineKey> {
         self.outdated.remove(mesh_key);
-        self.render_pipeline_keys.remove(mesh_key)
+        self.render_pipeline_keys
+            .remove(mesh_key)
+            .map(|pipeline| pipeline.key)
     }
 
     /// Drop every cached per-mesh render-pipeline-key reference. The transparent
@@ -308,25 +339,32 @@ pub(super) fn cull_mode(double_sided: bool) -> CullMode {
 /// under TAA the reactive mask blended with MAX (03 §5.1: the strongest
 /// distrust of any layer wins, independent of draw order).
 /// `opaque`: an opaque mesh on the forward path, written without blending.
+/// `weighted`: a mesh of weighted blended transparency, which has two targets of
+/// its own in place of the colour.
 fn color_targets(
     formats: &RenderTextureFormats,
     reactive: bool,
     opaque: bool,
+    weighted: bool,
 ) -> Vec<ColorTargetState> {
-    let mut targets = vec![if opaque {
-        ColorTargetState::new(formats.color)
+    let mut targets = if weighted {
+        weighted_blend::render_pass::mesh_targets().to_vec()
+    } else if opaque {
+        vec![ColorTargetState::new(formats.color)]
     } else {
-        ColorTargetState::new(formats.color).with_blend(BlendState::new(
-            BlendComponent::new()
-                .with_src_factor(BlendFactor::One)
-                .with_dst_factor(BlendFactor::OneMinusSrcAlpha)
-                .with_operation(BlendOperation::Add),
-            BlendComponent::new()
-                .with_src_factor(BlendFactor::One)
-                .with_dst_factor(BlendFactor::OneMinusSrcAlpha)
-                .with_operation(BlendOperation::Add),
-        ))
-    }];
+        vec![
+            ColorTargetState::new(formats.color).with_blend(BlendState::new(
+                BlendComponent::new()
+                    .with_src_factor(BlendFactor::One)
+                    .with_dst_factor(BlendFactor::OneMinusSrcAlpha)
+                    .with_operation(BlendOperation::Add),
+                BlendComponent::new()
+                    .with_src_factor(BlendFactor::One)
+                    .with_dst_factor(BlendFactor::OneMinusSrcAlpha)
+                    .with_operation(BlendOperation::Add),
+            )),
+        ]
+    };
     if reactive {
         targets.push(reactive_target(formats));
     }
@@ -433,6 +471,9 @@ pub struct TransparentMeshPipelineRequest<'a> {
     /// An opaque material on the forward path (`Materials::is_forward_opaque`):
     /// drawn without blending, with the opaque author contract.
     pub opaque: bool,
+    /// Drawn in the pass of weighted blended transparency
+    /// (`Materials::is_weighted_blended`; never a HUD mesh).
+    pub weighted: bool,
     /// Shading family of this mesh's material — the transparent fragment
     /// specializes its body at compile time on it (no uber runtime
     /// branch).
@@ -496,6 +537,7 @@ impl<'a> TransparentMeshPipelineRequest<'a> {
             buffer_info: meshes.buffer_info(mesh_key)?,
             writes_depth: materials.transparent_writes_depth(material_key),
             opaque: materials.is_forward_opaque(material_key),
+            weighted: materials.is_weighted_blended(material_key) && !mesh.hud,
             base,
             pbr_features,
             tangents: materials.reads_tangents(material_key),
@@ -533,6 +575,7 @@ impl<'a> TransparentMeshPipelineRequest<'a> {
             msaa_sample_count: anti_aliasing.msaa_sample_count,
             reactive: writes_reactive(anti_aliasing, self.mesh),
             hud_post: hud_post(anti_aliasing, self.mesh),
+            weighted: self.weighted,
             mipmaps: anti_aliasing.mipmap,
             reverse_z: features.reverse_z,
             base: self.base,

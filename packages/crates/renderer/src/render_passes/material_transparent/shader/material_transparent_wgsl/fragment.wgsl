@@ -42,12 +42,47 @@ fn taa_reactive(alpha: f32) -> f32 {
 
 struct FragmentOutput {
     // Rgba16float
-    @location(0) color: vec4<f32>,{% if reactive %}
+    @location(0) color: vec4<f32>,{% if weighted %}
+    // Weighted blended transparency (R16float, added up).
+    @location(1) weight: f32,{% if reactive %}
+    // TAA reactive mask, as below.
+    @location(2) reactive: f32,
+{% endif %}{% else if reactive %}
     // TAA reactive mask (R8unorm, MAX blended): how much to distrust the
     // history here (03 §5.1).
     @location(1) reactive: f32,
 {% endif +%}
 }
+{% if weighted %}
+// What one layer counts for in the average colour of its pixel: less with the
+// distance, by a power of the depth. So only the ratio of two depths matters, not
+// the scale of the scene, and `weighted_blend_near` (about the nearest blended
+// surface) cancels out: it only puts the weights in the range of the half floats
+// they are added up in, 18 powers of two of it. The exponent 1.5 comes closest
+// to sorted layers over all kinds of stacks; a steeper one hides far layers
+// behind thin near ones.
+fn blend_weight(world_position: vec3<f32>, brightest: f32) -> f32 {
+    let depth = -(camera_raw.view * vec4<f32>(world_position, 1.0)).z;
+    let near = cull_params.weighted_blend_near;
+    let nearness = clamp(near / max(depth, near), 1.0 / 4096.0, 1.0);
+    let weight = 64.0 * nearness * sqrt(nearness);
+    // Many very bright layers must not run over.
+    return min(weight, 2048.0 / max(brightest, 1.0));
+}
+
+// The two sums for a surface with this premultiplied colour.
+fn weighted_output(color: vec4<f32>, world_position: vec3<f32>) -> FragmentOutput {
+    var out: FragmentOutput;
+    let brightest = max(color.r, max(color.g, color.b));
+    // A surface that only adds light covers nothing, and an average weighted by
+    // coverage would lose it: it counts as covering a little.
+    let coverage = clamp(max(color.a, min(brightest, 1.0 / 1024.0)), 0.0, 1.0);
+    let weight = blend_weight(world_position, brightest);
+    out.color = vec4<f32>(color.rgb * weight, coverage);
+    out.weight = coverage * weight;
+    return out;
+}
+{% endif %}
 
 // Sample transmission background from the opaque render with screen-space refraction
 // Falls back to IBL environment when refracted ray goes outside screen bounds
@@ -428,7 +463,9 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
             (material_mesh_meta.receive_shadows & material_mesh_meta.shadow_receiver_gate),
         );
         let dyn_out = custom_shade_transparent_dynamic(dyn_input);
-        out.color = dyn_out.color;{% if reactive %}
+{% if weighted %}
+        out = weighted_output(dyn_out.color, input.world_position);{% else %}
+        out.color = dyn_out.color;{% endif %}{% if reactive %}
         // TAA: see `taa_reactive` (below 1.0: exactly 1.0 means "HUD
         // pixel, pass through" to the resolve).
         out.reactive = taa_reactive(dyn_out.color.a);
@@ -513,7 +550,9 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
     base_alpha = 1.0;
     {% endif %}
     let premult_rgb = color * base_alpha;
-    out.color = vec4<f32>(premult_rgb, base_alpha);{% if reactive %}
+{% if weighted %}
+    out = weighted_output(vec4<f32>(premult_rgb, base_alpha), input.world_position);{% else %}
+    out.color = vec4<f32>(premult_rgb, base_alpha);{% endif %}{% if reactive %}
     // TAA: see `taa_reactive` (below 1.0: exactly 1.0 means "HUD pixel,
     // pass through" to the resolve).
     out.reactive = taa_reactive(base_alpha);

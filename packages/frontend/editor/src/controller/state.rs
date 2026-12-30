@@ -3845,6 +3845,7 @@ impl EditorController {
                 grade_lut_strength,
                 grade_shader,
                 grade_params,
+                transparency,
             } => {
                 let prev = self.scene.post_process.get_cloned();
                 let mut next = prev.clone();
@@ -3983,6 +3984,9 @@ impl EditorController {
                 if let Some(v) = grade_params {
                     next.grade.params = v;
                 }
+                if let Some(v) = transparency {
+                    next.transparency = v;
+                }
                 self.scene.post_process.set(next);
                 self.scene.bump_revision();
                 self.dirty.set_neq(true);
@@ -4026,6 +4030,7 @@ impl EditorController {
                     grade_lut_strength: Some(prev.grade.lut_strength),
                     grade_shader: Some(prev.grade.shader.unwrap_or_default()),
                     grade_params: Some(prev.grade.params),
+                    transparency: Some(prev.transparency),
                 }))
             }
             EditorCommand::SetViewOptions {

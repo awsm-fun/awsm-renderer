@@ -4,7 +4,9 @@
 
 use crate::controller::CameraAxis;
 use crate::prelude::*;
-use awsm_renderer_editor_protocol::{AssetId, AssetSource, ColorLutChoice, ColorLutSource};
+use awsm_renderer_editor_protocol::{
+    AssetId, AssetSource, ColorLutChoice, ColorLutSource, TransparencyConfig,
+};
 
 // The Outliner pane's width, user-draggable via the resize handle on its
 // right edge. A module-local rather than an EditorController field on
@@ -1053,6 +1055,23 @@ fn post_processing_section() -> Dom {
         }).await;
     }));
 
+    let transparency = Mutable::new(pp.transparency.as_str().to_string());
+    spawn_local(clone!(transparency => async move {
+        let mut first = true;
+        transparency.signal_cloned().for_each(move |v| {
+            let fire = !first;
+            first = false;
+            async move {
+                if fire {
+                    dispatch_grade(GradePatch {
+                        transparency: TransparencyConfig::from_name(&v),
+                        ..Default::default()
+                    });
+                }
+            }
+        }).await;
+    }));
+
     // SSR toggles (structural — each recompiles / rebuilds the SSR pass) ride
     // Mutables like bloom/dof, skipping the seed emission. Scalar SSR knobs are
     // NumField blur-commit rows below (live uniforms). `half_res` is surfaced as
@@ -1176,6 +1195,13 @@ fn post_processing_section() -> Dom {
                      pipelines.",
                 ),
                 (
+                    "Transparency",
+                    "How blended surfaces that cover each other are combined. Sorted draws whole \
+                     meshes back to front: exact unless they overlap in depth. Weighted blended \
+                     needs no order, so meshes may intersect and nothing jumps, but strongly \
+                     covering layers mix instead of hiding one another.",
+                ),
+                (
                     "Depth of field",
                     "Blurs away from the active camera's focus distance (cameras default to \
                      focusing their orbit/look-at target at f/16). Toggling recompiles the \
@@ -1218,6 +1244,22 @@ fn post_processing_section() -> Dom {
                     ("aces".to_string(), "ACES".to_string()),
                     ("none".to_string(), "None (linear)".to_string()),
                 ],
+            ),
+        ))
+        .child(row(
+            "Transparency",
+            select(
+                transparency,
+                TransparencyConfig::ALL
+                    .into_iter()
+                    .map(|mode| {
+                        let label = match mode {
+                            TransparencyConfig::Sorted => "Sorted",
+                            TransparencyConfig::WeightedBlended => "Weighted blended",
+                        };
+                        (mode.as_str().to_string(), label.to_string())
+                    })
+                    .collect(),
             ),
         ))
         .child(row("Bloom", toggle(bloom)))
@@ -2246,6 +2288,7 @@ fn dispatch_post(
                 grade_lut_strength: None,
                 grade_shader: None,
                 grade_params: None,
+                transparency: None,
             })
             .await
         {
@@ -2315,6 +2358,7 @@ fn dispatch_ssr(
                 grade_lut_strength: None,
                 grade_shader: None,
                 grade_params: None,
+                transparency: None,
             })
             .await
         {
@@ -2382,6 +2426,7 @@ fn dispatch_atmosphere(
                 grade_lut_strength: None,
                 grade_shader: None,
                 grade_params: None,
+                transparency: None,
             })
             .await
         {
@@ -2400,6 +2445,8 @@ struct GradePatch {
     lut_strength: Option<f32>,
     shader: Option<String>,
     params: Option<[f32; 8]>,
+    /// Not of the grade, but a single field of the same command.
+    transparency: Option<TransparencyConfig>,
 }
 
 /// The command for a colour-grade patch: sibling of [`dispatch_atmosphere`]. The
@@ -2445,6 +2492,7 @@ fn grade_command(patch: GradePatch) -> EditorCommand {
         grade_lut_strength: patch.lut_strength,
         grade_shader: patch.shader,
         grade_params: patch.params,
+        transparency: patch.transparency,
     }
 }
 

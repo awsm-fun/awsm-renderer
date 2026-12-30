@@ -359,6 +359,9 @@ heightmaps (`displace_from_texture { node, url, strength }`). See the
   power, saturation), then a 3D LUT (`grade_lut`, `grade_lut_strength`), then WGSL
   of your own (`grade_shader`, `grade_params`), then a vignette. Each part is free
   when it is not there.
+  `transparency` is `sorted` (the default) or `weighted_blended`, which needs no
+  order: for intersecting or nested blended meshes and for smoke. See
+  [TRANSPARENCY.md](TRANSPARENCY.md) for when it looks better and when worse.
 - `import_color_lut { cube? | url?, name? }` — a 3D `.cube` LUT as a project asset,
   from its text or a URL; returns the id for `set_post_process { grade_enabled: true,
   grade_lut }`. (`grade_lut` also takes a `.cube` URL directly, and `"none"` removes it.)

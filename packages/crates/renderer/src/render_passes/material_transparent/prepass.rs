@@ -152,6 +152,7 @@ pub(crate) fn shader_cache_key(
         msaa_sample_count: None,
         reactive: false,
         hud_post: false,
+        weighted: false,
         mipmaps: false,
         reverse_z,
         base: ShadingBase::Unlit,

@@ -21,6 +21,7 @@ use crate::{
     bind_groups::{AwsmBindGroupError, BindGroupCreate, BindGroups},
     buffer::dynamic_storage::DynamicStorageBuffer,
     textures::{AwsmTextureError, Textures},
+    transparency::Transparency,
     AwsmRenderer, AwsmRendererLogging,
 };
 
@@ -610,6 +611,7 @@ pub struct Materials {
     /// The renderer was built with
     /// [`OpaquePath::Forward`](crate::features::OpaquePath::Forward).
     forward_opaque: bool,
+    transparency: Transparency,
     /// Per-material TAA temporal override (absent = `Auto`).
     temporal: SecondaryMap<MaterialKey, MaterialTemporal>,
     /// Membership set of the materials that resolve to reactive (see
@@ -748,7 +750,11 @@ impl Materials {
     }
 
     /// Creates material storage and GPU buffers.
-    pub fn new(gpu: &AwsmRendererWebGpu, forward_opaque: bool) -> Result<Self> {
+    pub fn new(
+        gpu: &AwsmRendererWebGpu,
+        forward_opaque: bool,
+        transparency: Transparency,
+    ) -> Result<Self> {
         let gpu_buffer = gpu.create_buffer(
             &BufferDescriptor::new(Some("Materials"), INITIAL_SIZE, *BUFFER_USAGE).into(),
         )?;
@@ -764,6 +770,7 @@ impl Materials {
             variants_dirty: true,
             transparency_pass_keys: SecondaryMap::new(),
             forward_opaque,
+            transparency,
             temporal: SecondaryMap::new(),
             temporal_reactive_keys: SecondaryMap::new(),
             vertex_hook_keys: SecondaryMap::new(),
@@ -1331,6 +1338,23 @@ impl Materials {
             .get(key)
             .map(|m| m.has_transmission() || m.alpha_mask().is_some())
             .unwrap_or(false)
+    }
+
+    pub(crate) fn transparency(&self) -> Transparency {
+        self.transparency
+    }
+
+    pub(crate) fn set_transparency(&mut self, transparency: Transparency) {
+        self.transparency = transparency;
+    }
+
+    /// Whether a mesh with this material belongs in the weighted blended pass
+    /// ([`Transparency::WeightedBlended`]): what is blended and doesn't hide what
+    /// is behind it. (Not the HUD, which the material doesn't know.)
+    pub(crate) fn is_weighted_blended(&self, key: MaterialKey) -> bool {
+        self.transparency == Transparency::WeightedBlended
+            && self.is_transparency_pass(key)
+            && !self.transparent_writes_depth(key)
     }
 
     /// Writes material data to the GPU.

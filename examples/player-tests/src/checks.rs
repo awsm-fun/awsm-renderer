@@ -343,6 +343,29 @@ pub async fn run_all() {
         }
     }
 
+    // ── 28. weighted blended transparency. ──────────────────────────────────
+    if filter
+        .as_ref()
+        .is_none_or(|f| f.iter().any(|f| f == "weighted-transparency"))
+    {
+        use awsm_renderer::features::OpaquePath::{Forward, Visibility};
+        for (name, path, msaa, taa) in [
+            ("weighted-transparency", Visibility, true, false),
+            ("weighted-transparency:no-msaa", Visibility, false, false),
+            ("weighted-transparency:taa", Visibility, false, true),
+            ("weighted-transparency:forward", Forward, true, false),
+            (
+                "weighted-transparency:forward-no-msaa",
+                Forward,
+                false,
+                false,
+            ),
+        ] {
+            set_hud(&format!("player-tests: {name}"));
+            report.emit_result(name, weighted_transparency(path, msaa, taa).await);
+        }
+    }
+
     // ── 1..4, 7. per-scene: load-transaction, counts, + extras. ─────────────
     for spec in SCENES {
         if let Some(filter) = &filter {
@@ -4482,6 +4505,262 @@ async fn grade_live_changes() -> Result<String> {
         "{count} looks, 4 of them refused; shader modules {shaders_at_start} -> {}",
         r.shaders.len()
     ))
+}
+
+/// Check 28 — `weighted-transparency`. Two blended quads swap places by a hair:
+/// sorted, the picture jumps; weighted, it doesn't. One layer alone looks as if
+/// sorted, an opaque surface hides what is behind it, and changes of the setting,
+/// of a material, of the HUD flag, of MSAA and of the size show on a running
+/// scene.
+async fn weighted_transparency(
+    opaque_path: awsm_renderer::features::OpaquePath,
+    msaa: bool,
+    taa: bool,
+) -> Result<String> {
+    use awsm_renderer::anti_alias::AntiAliasing;
+    use awsm_renderer::materials::unlit::UnlitMaterial;
+    use awsm_renderer::materials::{Material, MaterialAlphaMode, MaterialKey};
+    use awsm_renderer::meshes::MeshKey;
+    use awsm_renderer::post_process::{PostProcessing, ToneMapping};
+    use awsm_renderer::raw_mesh::RawMeshData;
+    use awsm_renderer::transforms::{Transform, TransformKey};
+    use awsm_renderer::transparency::Transparency;
+    use glam::Vec3;
+
+    type Rgba = [u8; 4];
+
+    fn insert(r: &mut AwsmRenderer, alpha: MaterialAlphaMode, color: [f32; 4]) -> MaterialKey {
+        let mut material = UnlitMaterial::new(alpha, false);
+        material.base_color_factor = color;
+        r.materials.insert(
+            Material::Unlit(material),
+            &r.textures,
+            &r.dynamic_materials,
+            &r.extras_pool,
+        )
+    }
+    fn at(z: f32) -> Transform {
+        Transform {
+            translation: Vec3::new(0.0, 0.0, z),
+            ..Transform::IDENTITY
+        }
+    }
+    fn add(r: &mut AwsmRenderer, z: f32, material: MaterialKey) -> Result<(MeshKey, TransformKey)> {
+        let transform = r.transforms.insert(at(z), None);
+        let quad = RawMeshData {
+            positions: vec![
+                [-1.0, -1.0, 0.0],
+                [1.0, -1.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [-1.0, 1.0, 0.0],
+            ],
+            normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
+            uv_sets: vec![vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        let mesh = r
+            .add_raw_mesh(quad, transform, material)
+            .map_err(|e| anyhow!("add_raw_mesh: {e}"))?;
+        Ok((mesh, transform))
+    }
+    /// The pixel in the middle once it has stayed the same for a while.
+    async fn settled(
+        r: &mut AwsmRenderer,
+        canvas: &web_sys::HtmlCanvasElement,
+        what: &str,
+    ) -> Result<Rgba> {
+        const HOLDS: usize = 16;
+        let start = now_ms();
+        let mut last = [0u8; 4];
+        let mut held = 0;
+        while now_ms() - start < MATERIAL_WITHOUT_COMMIT_DEADLINE_MS {
+            crate::harness::next_frame().await;
+            crate::harness::set_camera(r, Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO, 3.0)?;
+            r.update_transforms();
+            r.render(None).map_err(|e| anyhow!("{what}: render: {e}"))?;
+            let pixel = read_canvas_pixel(
+                canvas,
+                canvas.width() as i32 / 2,
+                canvas.height() as i32 / 2,
+            )?;
+            held = if pixel == last { held + 1 } else { 0 };
+            last = pixel;
+            if held == HOLDS {
+                return Ok(pixel);
+            }
+        }
+        Err(anyhow!("{what}: never settles, last rgba{last:?}"))
+    }
+    fn difference(a: Rgba, b: Rgba) -> u8 {
+        (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0)
+    }
+    fn near(what: &str, got: Rgba, want: Rgba) -> Result<()> {
+        if difference(got, want) > 2 {
+            return Err(anyhow!("{what}: rgba{got:?} instead of rgba{want:?}"));
+        }
+        Ok(())
+    }
+    fn differ(what: &str, a: Rgba, b: Rgba) -> Result<()> {
+        if difference(a, b) < 25 {
+            return Err(anyhow!("{what}: rgba{a:?} and rgba{b:?} should differ"));
+        }
+        Ok(())
+    }
+
+    let forward = opaque_path.is_forward();
+    let features = RendererFeatures {
+        opaque_path,
+        ..Default::default()
+    };
+    let (mut renderer, canvas) = create_renderer_with_msaa(features, msaa).await?;
+    push_validation_scope(&renderer)?;
+    let outcome: Result<String> = async {
+        let r = &mut renderer;
+        let set = |e| anyhow!("setting: {e}");
+        r.set_post_processing(PostProcessing {
+            tonemapping: ToneMapping::None,
+            ..Default::default()
+        })
+        .await
+        .map_err(set)?;
+        if taa {
+            r.set_anti_aliasing(AntiAliasing::taa(Default::default()))
+                .await
+                .map_err(set)?;
+        }
+
+        let blue = insert(r, MaterialAlphaMode::Opaque, [0.0, 0.0, 1.0, 1.0]);
+        let red = insert(r, MaterialAlphaMode::Blend, [1.0, 0.0, 0.0, 0.5]);
+        let green = insert(r, MaterialAlphaMode::Blend, [0.0, 1.0, 0.0, 0.5]);
+        add(r, 0.0, blue)?;
+        let (red_mesh, red_at) = add(r, 1.0, red)?;
+        r.commit_load(|_| {}).await.map_err(set)?;
+        let one_sorted = settled(r, &canvas, "one layer, sorted").await?;
+        r.set_transparency(Transparency::WeightedBlended)
+            .await
+            .map_err(set)?;
+        let one = settled(r, &canvas, "one layer, weighted").await?;
+        near("one layer, weighted", one, one_sorted)?;
+
+        // Added live: its pipeline comes with the frames.
+        let (green_mesh, _) = add(r, 1.005, green)?;
+        let mut pictures = Vec::new();
+        for (mode, what) in [
+            (Transparency::WeightedBlended, "weighted"),
+            (Transparency::Sorted, "sorted"),
+            (Transparency::WeightedBlended, "weighted again"),
+        ] {
+            r.set_transparency(mode).await.map_err(set)?;
+            let mut of_mode = Vec::new();
+            for z in [1.0, 1.01] {
+                r.transforms
+                    .set_local(red_at, at(z))
+                    .map_err(|e| anyhow!("move: {e}"))?;
+                of_mode.push(settled(r, &canvas, what).await?);
+            }
+            pictures.push((of_mode[0], of_mode[1]));
+        }
+        let [weighted, sorted, again] = pictures[..] else {
+            unreachable!()
+        };
+        near("weighted, the quads swapped", weighted.1, weighted.0)?;
+        differ("sorted, the quads swapped", sorted.0, sorted.1)?;
+        near("weighted after sorted", again.0, weighted.0)?;
+
+        // The nearer layer counts more: red far in front, then far behind.
+        let mut far = Vec::new();
+        for z in [3.5, 0.2] {
+            r.transforms
+                .set_local(red_at, at(z))
+                .map_err(|e| anyhow!("move: {e}"))?;
+            far.push(settled(r, &canvas, "red moved").await?);
+        }
+        if far[0][0] <= far[1][0] || far[0][1] >= far[1][1] {
+            return Err(anyhow!("the nearer layer does not count more: {far:?}"));
+        }
+        // Behind the opaque quad: hidden.
+        r.transforms
+            .set_local(red_at, at(-1.0))
+            .map_err(|e| anyhow!("move: {e}"))?;
+        let behind = settled(r, &canvas, "red behind the opaque quad").await?;
+        r.set_mesh_hidden(red_mesh, true).map_err(set)?;
+        let hidden = settled(r, &canvas, "red hidden").await?;
+        near("behind the opaque quad", behind, hidden)?;
+        r.set_mesh_hidden(red_mesh, false).map_err(set)?;
+        r.transforms
+            .set_local(red_at, at(1.01))
+            .map_err(|e| anyhow!("move: {e}"))?;
+
+        // A material turned opaque, and back.
+        let set_alpha = |r: &mut AwsmRenderer, alpha: MaterialAlphaMode| -> Result<()> {
+            let look = insert(r, alpha, [1.0, 0.0, 0.0, 0.5]);
+            r.set_mesh_material(red_mesh, look)
+                .map_err(|e| anyhow!("set_mesh_material: {e}"))
+        };
+        if forward {
+            set_alpha(r, MaterialAlphaMode::Opaque)?;
+            let opaque = settled(r, &canvas, "red turned opaque").await?;
+            if opaque[0] < 180 || opaque[2] > 40 {
+                return Err(anyhow!("red turned opaque: rgba{opaque:?}"));
+            }
+        }
+        set_alpha(r, MaterialAlphaMode::Blend)?;
+        let back = settled(r, &canvas, "red blended again").await?;
+        near("red blended again", back, weighted.0)?;
+
+        // Out of the world into the HUD: drawn over the green one, and back. (On
+        // the default path a HUD mesh also needs the geometry of an opaque one,
+        // which a blended mesh of the world doesn't have.)
+        if forward {
+            r.set_mesh_hud(red_mesh, true).map_err(set)?;
+            let hud = settled(r, &canvas, "red in the HUD").await?;
+            differ("red in the HUD", hud, weighted.0)?;
+            r.set_mesh_hud(red_mesh, false).map_err(set)?;
+            let world = settled(r, &canvas, "red out of the HUD").await?;
+            near("red out of the HUD", world, weighted.0)?;
+        }
+
+        // New targets.
+        if !taa {
+            for aa in [msaa, !msaa, msaa] {
+                let aa = if aa {
+                    AntiAliasing::msaa4()
+                } else {
+                    AntiAliasing {
+                        msaa_sample_count: None,
+                        ..Default::default()
+                    }
+                };
+                r.set_anti_aliasing(aa).await.map_err(set)?;
+                r.commit_load(|_| {}).await.map_err(set)?;
+                let after = settled(r, &canvas, "MSAA changed").await?;
+                near("MSAA changed", after, weighted.0)?;
+            }
+        }
+        canvas.set_width(canvas.width() / 2);
+        let resized = settled(r, &canvas, "resized").await?;
+        near("resized", resized, weighted.0)?;
+        r.remove_mesh(green_mesh);
+        r.transforms
+            .set_local(red_at, at(1.0))
+            .map_err(|e| anyhow!("move: {e}"))?;
+        let alone = settled(r, &canvas, "one layer again").await?;
+        near("one layer again", alone, one_sorted)?;
+        Ok(format!(
+            "swapped by a hair: weighted {:?} / {:?}, sorted {:?} / {:?}",
+            weighted.0, weighted.1, sorted.0, sorted.1
+        ))
+    }
+    .await;
+    let validation = pop_validation_scope(&renderer).await;
+    crate::harness::destroy_renderer(renderer);
+    match (outcome, validation?) {
+        (Err(err), Some(message)) => Err(anyhow!("{err}; GPU validation error: {message}")),
+        (Err(err), None) => Err(err),
+        (Ok(_), Some(message)) => Err(anyhow!("GPU validation error: {message}")),
+        (Ok(detail), None) => Ok(detail),
+    }
 }
 
 /// Check 26 — `forward-live-changes`. On the forward path every mesh has a

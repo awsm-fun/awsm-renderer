@@ -31,6 +31,7 @@ use crate::render_passes::{
     taa::shader::cache_key::{ShaderCacheKeyTaa, ShaderCacheKeyTaaReactiveSeed},
     taa_overlay::shader::cache_key::ShaderCacheKeyTaaOverlay,
     volumetrics::shader::cache_key::ShaderCacheKeyVolumetrics,
+    weighted_blend::shader::cache_key::ShaderCacheKeyWeightedBlend,
 };
 
 /// Cache key variants for render-pass shader templates.
@@ -52,6 +53,8 @@ pub enum ShaderCacheKeyRenderPass {
     HzbSeed(ShaderCacheKeyHzbSeed),
     /// The sky on the forward path.
     ForwardSky(ShaderCacheKeyForwardSky),
+    /// The composite of weighted blended transparency.
+    WeightedBlend(ShaderCacheKeyWeightedBlend),
     HzbReduce(ShaderCacheKeyHzbReduce),
     /// Bloom pyramid down-sample (prefilter + plain 13-tap variants).
     BloomDownsample(ShaderCacheKeyBloomDownsample),

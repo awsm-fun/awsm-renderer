@@ -42,6 +42,10 @@ pub struct ShaderCacheKeyMaterialTransparent {
     /// output is never accumulated, so jitter would only shake its edges).
     /// `false` renders exactly the pre-TAA shader.
     pub hud_post: bool,
+    /// Writes the targets of weighted blended transparency (`@location(0)` and
+    /// `(1)`; the reactive mask is then `@location(2)`). `false` renders exactly
+    /// the shader for sorted meshes.
+    pub weighted: bool,
     pub mipmaps: bool,
     /// Depth convention (003).
     pub reverse_z: bool,

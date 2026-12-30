@@ -33,6 +33,7 @@ use crate::{
         taa::shader::template::{ShaderTemplateTaa, ShaderTemplateTaaReactiveSeed},
         taa_overlay::shader::template::ShaderTemplateTaaOverlay,
         volumetrics::shader::template::ShaderTemplateVolumetrics,
+        weighted_blend::shader::template::ShaderTemplateWeightedBlend,
     },
     shaders::AwsmShaderError,
 };
@@ -46,6 +47,7 @@ pub enum ShaderTemplateRenderPass {
     GeometryMaskedCustomVertex(ShaderTemplateGeometryMaskedCustomVertex),
     HzbSeed(ShaderTemplateHzbSeed),
     ForwardSky(ShaderTemplateForwardSky),
+    WeightedBlend(ShaderTemplateWeightedBlend),
     HzbReduce(ShaderTemplateHzbReduce),
     BloomDownsample(ShaderTemplateBloomDownsample),
     BloomCombine(ShaderTemplateBloomCombine),
@@ -97,6 +99,9 @@ impl TryFrom<&ShaderCacheKeyRenderPass> for ShaderTemplateRenderPass {
             ShaderCacheKeyRenderPass::ForwardSky(cache_key) => {
                 Ok(ShaderTemplateRenderPass::ForwardSky(cache_key.try_into()?))
             }
+            ShaderCacheKeyRenderPass::WeightedBlend(cache_key) => Ok(
+                ShaderTemplateRenderPass::WeightedBlend(cache_key.try_into()?),
+            ),
             ShaderCacheKeyRenderPass::HzbSeed(cache_key) => {
                 Ok(ShaderTemplateRenderPass::HzbSeed(cache_key.try_into()?))
             }
@@ -189,6 +194,7 @@ impl ShaderTemplateRenderPass {
             ShaderTemplateRenderPass::GeometryMaskedCustomVertex(tmpl) => tmpl.into_source(),
             ShaderTemplateRenderPass::HzbSeed(tmpl) => tmpl.into_source(),
             ShaderTemplateRenderPass::ForwardSky(tmpl) => tmpl.into_source(),
+            ShaderTemplateRenderPass::WeightedBlend(tmpl) => tmpl.into_source(),
             ShaderTemplateRenderPass::HzbReduce(tmpl) => tmpl.into_source(),
             ShaderTemplateRenderPass::BloomDownsample(tmpl) => tmpl.into_source(),
             ShaderTemplateRenderPass::BloomCombine(tmpl) => tmpl.into_source(),
@@ -230,6 +236,7 @@ impl ShaderTemplateRenderPass {
             ShaderTemplateRenderPass::GeometryMaskedCustomVertex(tmpl) => tmpl.debug_label(),
             ShaderTemplateRenderPass::HzbSeed(tmpl) => tmpl.debug_label(),
             ShaderTemplateRenderPass::ForwardSky(tmpl) => tmpl.debug_label(),
+            ShaderTemplateRenderPass::WeightedBlend(tmpl) => tmpl.debug_label(),
             ShaderTemplateRenderPass::HzbReduce(tmpl) => tmpl.debug_label(),
             ShaderTemplateRenderPass::BloomDownsample(tmpl) => tmpl.debug_label(),
             ShaderTemplateRenderPass::Smaa(tmpl) => tmpl.debug_label(),

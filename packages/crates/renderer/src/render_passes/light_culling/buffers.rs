@@ -84,7 +84,8 @@ pub const MAX_TILE_LIGHT_CAPACITY: u32 = crate::lights::MAX_PUNCTUAL_LIGHTS as u
 /// Layout: 7 u32 (tiles_x, tiles_y, viewport_w, viewport_h,
 /// mesh_indices_capacity_u32, max_per_froxel_capacity, tile_light_capacity)
 /// then 3 f32 (z_near, z_far, log_far_over_near) + debug_light_heatmap u32,
-/// then a debug-view row (debug_view_mode, debug_wireframe, 2×_pad), padded to
+/// then a debug-view row (debug_view_mode, debug_wireframe), weighted_blend_near
+/// f32 (padding to every shader but the transparent one's), padded to
 /// 64 bytes for vec4 alignment. The two debug fields are read only by the
 /// `debug-views`-gated shader branches; left zero (and unread) in game builds.
 pub const CULL_PARAMS_BYTE_SIZE: usize = 64;
@@ -465,6 +466,7 @@ impl LightCullingBuffers {
         debug_light_heatmap: u32,
         debug_view_mode: u32,
         debug_wireframe: u32,
+        weighted_blend_near: f32,
     ) -> Result<(), AwsmCoreError> {
         let tiles_x = self.tiles_x();
         let tiles_y = self.tiles_y();
@@ -493,7 +495,9 @@ impl LightCullingBuffers {
         bytes[40..44].copy_from_slice(&debug_light_heatmap.to_ne_bytes());
         bytes[44..48].copy_from_slice(&debug_view_mode.to_ne_bytes());
         bytes[48..52].copy_from_slice(&debug_wireframe.to_ne_bytes());
-        // bytes[52..64] = padding, leave zero.
+        // Read by the shader of weighted blended meshes only.
+        bytes[52..56].copy_from_slice(&weighted_blend_near.to_ne_bytes());
+        // bytes[56..64] = padding, leave zero.
 
         if self.last_params == Some(bytes) {
             return Ok(());

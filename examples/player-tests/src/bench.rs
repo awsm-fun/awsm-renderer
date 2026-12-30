@@ -4,8 +4,9 @@
 //! |---|---|
 //! | `draws` | 2400 small meshes of their own, 6 shapes, 24 materials, one light: the CPU |
 //! | `lights` | 260 large overlapping meshes with normal maps, 64 point lights and a sun with shadows: the GPU |
+//! | `blend` | 260 large overlapping blended meshes in front of 65 opaque ones, a sun: transparency |
 //!
-//! `three-bench.html` draws the same two scenes with three.js, as a reference:
+//! `three-bench.html` draws the first two with three.js, as a reference:
 //! change both together. Frames are not drawn one per display refresh but in
 //! batches, as fast as they go, so the GPU stays busy at a constant clock and
 //! the time per frame doesn't stop at the refresh rate.
@@ -20,7 +21,7 @@
 //! - `gpu`: the GPU's own timestamps (`gpu_frame_timing`), 0 without them
 //!
 //! Other parameters: `path=forward|visibility`, `prepass=1`, `msaa=0`, `canvas=WxH`,
-//! `seconds=N`, `normals=0` (no normal maps), `arrays=N` (N more arrays in the
+//! `transparency=weighted_blended`, `seconds=N`, `normals=0` (no normal maps), `arrays=N` (N more arrays in the
 //! texture pool).
 
 use anyhow::{anyhow, Result};
@@ -34,6 +35,7 @@ use awsm_renderer::raw_mesh::{AddMeshOpts, RawMeshData};
 use awsm_renderer::shadows::LightShadowParams;
 use awsm_renderer::textures::{SamplerCacheKey, TextureKey};
 use awsm_renderer::transforms::Transform;
+use awsm_renderer::transparency::Transparency;
 use awsm_renderer::AwsmRenderer;
 use awsm_renderer_core::pipeline::primitive::FrontFace;
 use awsm_renderer_core::sampler::{AddressMode, FilterMode, MipmapFilterMode};
@@ -75,8 +77,16 @@ pub async fn run(name: &str) -> Result<()> {
     let radius = match name {
         "draws" => draws(&mut renderer).await?,
         "lights" => lights(&mut renderer).await?,
-        other => return Err(anyhow!("no bench scene {other:?}: draws or lights")),
+        "blend" => blend(&mut renderer).await?,
+        other => return Err(anyhow!("no bench scene {other:?}: draws, lights or blend")),
     };
+    let weighted = url_flag_value("transparency").as_deref() == Some("weighted_blended");
+    if weighted {
+        renderer
+            .set_transparency(Transparency::WeightedBlended)
+            .await
+            .map_err(|e| anyhow!("set_transparency: {e}"))?;
+    }
     renderer.logging.gpu = TimingTier::Frame;
     batches(&mut renderer, radius, 1500.0).await?; // warm up
 
@@ -98,7 +108,7 @@ pub async fn run(name: &str) -> Result<()> {
     renderer.update_transforms();
     renderer.render(None).map_err(|e| anyhow!("render: {e}"))?;
     let line = format!(
-        "{{\"engine\":\"awsm\",\"scene\":\"{name}\",\"forward\":{forward},\"msaa\":{msaa},\
+        "{{\"engine\":\"awsm\",\"scene\":\"{name}\",\"forward\":{forward},\"msaa\":{msaa},\"weighted\":{weighted},\
          \"canvas\":\"{}x{}\",\"frames\":{frames},\"cpu\":{cpu:.3},\"frame\":{frame:.3},\"gpu\":{gpu:.3}}}",
         size.0, size.1
     );
@@ -182,6 +192,61 @@ async fn draws(renderer: &mut AwsmRenderer) -> Result<f32> {
     }
     commit(renderer).await?;
     Ok(46.0)
+}
+
+/// Four layers of large blended shapes, and a wall of opaque ones behind them.
+async fn blend(renderer: &mut AwsmRenderer) -> Result<f32> {
+    let shapes: Vec<_> = (0..2)
+        .map(|i| {
+            renderer.register_geometry(shape(i == 0, 32, 1.3).into_geometry_source(FrontFace::Ccw))
+        })
+        .collect();
+    let mut materials = |alpha: MaterialAlphaMode, opacity: f32| -> Vec<MaterialKey> {
+        (0..8)
+            .map(|i| {
+                let mut pbr = PbrMaterial::new(alpha, false);
+                let [r, g, b] = colour(i);
+                pbr.base_color_factor = [r, g, b, opacity];
+                pbr.metallic_factor = 0.0;
+                pbr.roughness_factor = 0.5;
+                renderer.materials.insert(
+                    Material::Pbr(Box::new(pbr)),
+                    &renderer.textures,
+                    &renderer.dynamic_materials,
+                    &renderer.extras_pool,
+                )
+            })
+            .collect()
+    };
+    let glass = materials(MaterialAlphaMode::Blend, 0.4);
+    let solid = materials(MaterialAlphaMode::Opaque, 1.0);
+    sun(renderer, false)?;
+    for i in 0..325usize {
+        let (x, y, z) = (i % 13, i / 13 % 5, i / 65);
+        let transform = renderer.transforms.insert(
+            Transform {
+                translation: Vec3::new(
+                    (x as f32 - 6.0) * 1.8 + z as f32 * 0.45,
+                    (y as f32 - 2.0) * 1.8,
+                    (z as f32 - 2.5) * 2.5,
+                ),
+                rotation: Quat::from_rotation_y(i as f32),
+                ..Transform::IDENTITY
+            },
+            None,
+        );
+        let looks = if z == 0 { &solid } else { &glass };
+        renderer
+            .add_mesh(
+                shapes[i % 2],
+                looks[i * 5 % 8],
+                transform,
+                AddMeshOpts::default(),
+            )
+            .map_err(|e| anyhow!("add_mesh: {e}"))?;
+    }
+    commit(renderer).await?;
+    Ok(16.0)
 }
 
 /// Four layers of large shapes behind each other.

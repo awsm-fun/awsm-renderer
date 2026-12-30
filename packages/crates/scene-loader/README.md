@@ -52,6 +52,13 @@ a warning. To impose an app-level choice, call `set_anti_aliasing` and
 `commit_load` after the load; `anti_aliasing_to_renderer` returns to the
 authored one.
 
+## Transparency
+
+How blended surfaces are combined (`post_process.transparency`: `sorted` or
+`weighted_blended`) is applied by the load too, replacing what the renderer was
+built with. To choose it in the app, call `set_transparency` after the load. See
+[TRANSPARENCY.md](https://github.com/awsm-fun/awsm-renderer/blob/main/docs/TRANSPARENCY.md).
+
 ## Companion crates
 
 - `awsm-renderer-scene` — the runtime schema this loads.

@@ -384,6 +384,8 @@ pub struct ShaderTemplateTransparentMaterialFragment {
     /// render pixels for the transmission sample and the light-cull lookup.
     /// See [`ShaderCacheKeyMaterialTransparent::hud_post`].
     pub hud_post: bool,
+    /// See [`ShaderCacheKeyMaterialTransparent::weighted`].
+    pub weighted: bool,
     /// See `ShaderCacheKeyMaterialTransparent::forward_opaque`.
     pub forward_opaque: bool,
     /// The optional modules a custom material declared.
@@ -438,6 +440,7 @@ impl ShaderTemplateTransparentMaterialFragment {
                 .and_then(|d| d.wgsl_alpha.clone()),
             reactive: cache_key.reactive,
             hud_post: cache_key.hud_post,
+            weighted: cache_key.weighted,
             forward_opaque: cache_key.forward_opaque,
             inc: include_flags(cache_key),
             tangents: cache_key.tangents,

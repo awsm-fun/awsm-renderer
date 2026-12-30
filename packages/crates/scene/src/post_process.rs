@@ -68,6 +68,10 @@ pub struct PostProcessConfig {
     /// after load (a quality setting, a low-end device).
     #[serde(default)]
     pub anti_aliasing: AntiAliasingConfig,
+    /// How blended surfaces that cover each other are combined. Changing it
+    /// compiles their shaders.
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub transparency: TransparencyConfig,
 }
 
 /// Authored anti-aliasing choice. Nested in [`PostProcessConfig`].
@@ -195,7 +199,7 @@ impl TaaDofOrderSetting {
     }
 }
 
-/// An anti-aliasing option that has a schema / wire name.
+/// An option that has a schema / wire name.
 pub trait NamedOption: Sized + Default {
     /// The option with that name, if this version knows it.
     fn from_option_name(name: &str) -> Option<Self>;
@@ -484,6 +488,7 @@ impl Default for PostProcessConfig {
             atmosphere: AtmosphereConfig::default(),
             grade: ColorGradeConfig::default(),
             anti_aliasing: AntiAliasingConfig::default(),
+            transparency: TransparencyConfig::default(),
         }
     }
 }
@@ -809,9 +814,70 @@ pub enum ToneMappingConfig {
     Aces,
 }
 
+/// Mirrors `awsm_renderer::transparency::Transparency`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub enum TransparencyConfig {
+    /// Whole meshes, back to front. Exact unless they overlap in depth.
+    #[default]
+    Sorted,
+    /// Weighted blended order-independent transparency: no order, so meshes may
+    /// intersect and nothing jumps, but strongly covering layers mix instead of
+    /// hiding one another.
+    WeightedBlended,
+}
+
+impl TransparencyConfig {
+    /// Every mode, for a picker.
+    pub const ALL: [Self; 2] = [Self::Sorted, Self::WeightedBlended];
+
+    /// The schema / wire name (serde snake_case).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sorted => "sorted",
+            Self::WeightedBlended => "weighted_blended",
+        }
+    }
+
+    /// The mode with this name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.as_str() == name)
+    }
+}
+
+impl NamedOption for TransparencyConfig {
+    fn from_option_name(name: &str) -> Option<Self> {
+        Self::from_name(name)
+    }
+    const WHAT: &'static str = "transparency";
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file without the field is sorted, a mode of a newer version too, and
+    /// the names are the ones serde writes.
+    #[test]
+    fn transparency_round_trips_and_is_sorted_without_the_field() {
+        let read = |text: &str| {
+            toml::from_str::<PostProcessConfig>(text)
+                .unwrap()
+                .transparency
+        };
+        assert_eq!(read("bloom = true"), TransparencyConfig::Sorted);
+        assert_eq!(read("transparency = \"exact\""), TransparencyConfig::Sorted);
+        for mode in TransparencyConfig::ALL {
+            let written = toml::to_string(&PostProcessConfig {
+                transparency: mode,
+                ..Default::default()
+            })
+            .unwrap();
+            assert!(written.contains(&format!("transparency = \"{}\"", mode.as_str())));
+            assert_eq!(read(&written), mode);
+        }
+    }
 
     /// A `[post_process]` block authored before atmosphere existed must parse
     /// with haze OFF and the renderer defaults on every other field — the

@@ -36,6 +36,34 @@ fn dispatch_batch_request_is_wire_serializable() {
     assert!(matches!(back, Request::DispatchBatch(v) if v.len() == 2));
 }
 
+/// The two names of `transparency` that docs/mcp-parity.md gives, and undo's way
+/// back. Left out, it changes nothing.
+#[test]
+fn transparency_has_the_documented_json() {
+    use awsm_renderer_editor_protocol::TransparencyConfig;
+
+    let read = |json: serde_json::Value| serde_json::from_value::<EditorCommand>(json).unwrap();
+    for (json, expected) in [
+        (
+            serde_json::json!("sorted"),
+            Some(TransparencyConfig::Sorted),
+        ),
+        (
+            serde_json::json!("weighted_blended"),
+            Some(TransparencyConfig::WeightedBlended),
+        ),
+        (serde_json::Value::Null, None),
+    ] {
+        let command = read(serde_json::json!({ "cmd": "set_post_process", "transparency": json }));
+        let command = read(serde_json::to_value(&command).unwrap());
+        assert!(matches!(
+            command,
+            EditorCommand::SetPostProcess { transparency, bloom: None, .. }
+                if transparency == expected
+        ));
+    }
+}
+
 /// The JSON of the colour LUT's command fields, as docs/mcp-parity.md gives it.
 #[test]
 fn color_lut_fields_have_the_documented_json() {

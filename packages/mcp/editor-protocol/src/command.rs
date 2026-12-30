@@ -17,7 +17,7 @@ use awsm_renderer_scene::particle::{
 };
 use awsm_renderer_scene::{
     AssetId, EnvSlot, EnvironmentConfig, LodKind, MaterialDef, MaterialShading, NodeId, NodeKind,
-    ReflectionProbe, ToneMappingConfig, Trs, VariantId,
+    ReflectionProbe, ToneMappingConfig, TransparencyConfig, Trs, VariantId,
 };
 
 use awsm_renderer_meshgen::recipe::{Modifier, ModifierStack};
@@ -905,6 +905,10 @@ pub enum EditorCommand {
         /// Grade: numbers for the shader, its `input.params` (live uniform).
         #[serde(default)]
         grade_params: Option<[f32; 8]>,
+        /// How blended surfaces that cover each other are combined (STRUCTURAL:
+        /// compiles their shaders).
+        #[serde(default)]
+        transparency: Option<TransparencyConfig>,
     },
 
     /// Set editor viewport view options — partial update, every field

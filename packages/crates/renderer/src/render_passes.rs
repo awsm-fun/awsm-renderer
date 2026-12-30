@@ -29,6 +29,7 @@ pub mod ssr;
 pub mod taa;
 pub mod taa_overlay;
 pub mod volumetrics;
+pub mod weighted_blend;
 
 use std::ops::Range;
 
@@ -133,6 +134,8 @@ pub struct RenderPasses {
     /// The sky of the forward path. `None` on the visibility path, where the
     /// opaque pass writes the sky.
     pub forward_sky: Option<forward_sky::render_pass::ForwardSkyRenderPass>,
+    /// `Some` with `Transparency::WeightedBlended`.
+    pub weighted_blend: Option<weighted_blend::render_pass::WeightedBlendRenderPass>,
     pub effects: EffectsRenderPass,
     /// COD/Jimenez mip-pyramid bloom pass. LAZY: `None` until
     /// `post_processing.bloom` is on — built at boot only when the builder's
@@ -1225,6 +1228,7 @@ impl RenderPasses {
             material_opaque,
             material_transparent,
             forward_sky,
+            weighted_blend: None,
             effects,
             bloom,
             volumetrics,

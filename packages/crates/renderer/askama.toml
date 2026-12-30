@@ -23,6 +23,7 @@ dirs = [
     "src/render_passes/taa/shader",
     "src/render_passes/taa_overlay/shader",
     "src/render_passes/volumetrics/shader",
+    "src/render_passes/weighted_blend/shader",
     "src/render_passes/smaa/shader",
     "src/picker/shader",
     "src/shadows/shader",

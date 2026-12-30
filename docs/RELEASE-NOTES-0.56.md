@@ -66,3 +66,20 @@ Only for code that builds one itself: `DynamicShaderInfo` has the new field `wgs
 `visibility_keys`, and it can no longer be built outside of the renderer. `push_material_transparent_pass_commands` takes a
 `DrawState`, `MaterialTransparentRenderPass` has `prepass`, `TransparentMeshPipelineRequest::new` replaces building one by
 hand, and `set_render_pipeline_key` is gone (use `set_render_pipeline_keys_batched`). In renderer-core, a `ColorTargetState` whose write mask is empty now writes nothing instead of everything.
+
+### Transparency without sorting
+
+`Transparency::WeightedBlended` combines blended surfaces without an order. Meshes that intersect or sit inside one another no
+longer show in the wrong order, and the picture no longer jumps when two of them swap places. It is an estimate: several strongly covering
+layers mix. [TRANSPARENCY.md](TRANSPARENCY.md) says when to use it. It works on both paths, with MSAA and with TAA.
+
+It is off by default, and then costs nothing and changes nothing.
+
+- **Renderer**: `with_transparency` of the builder, and `set_transparency` while running.
+- **Scenes**: `transparency = "weighted_blended"` in `[post_process]`. The scene loader applies it.
+- **Editor**: "Transparency" in the post-processing drawer.
+- **MCP**: `transparency` of `set_post_process`.
+
+`PostProcessConfig` and `EditorCommand::SetPostProcess` have the field `transparency`: code that lists every field adds it, or
+ends with `..Default::default()`. Only for code that builds one itself: `ShaderCacheKeyMaterialTransparent` has `weighted`,
+and `Materials::new` takes the mode.

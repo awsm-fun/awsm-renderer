@@ -29,6 +29,8 @@
 //!   instead of through the visibility buffer. The picture must be the same.
 //! - `?prepass=1` — with `opaque=forward`, a depth prepass
 //!   (`RendererFeatures::forward_depth_prepass`). The same picture again.
+//! - `?transparency=weighted_blended` (or `sorted`) — how blended surfaces are
+//!   combined, instead of what the scene says
 //! - `?eye=x,y,z` — look at the origin from here instead of through a camera
 //!   node, for scenes that have none.
 //!
@@ -106,6 +108,14 @@ async fn run() -> Result<()> {
         awsm_renderer_scene_loader::load_scene_for_player(&mut renderer, &scene, &assets, |_| {})
             .await
             .map_err(|e| anyhow!("load_scene_for_player: {e}"))?;
+    if let Some(name) = url_flag_value("transparency") {
+        let mode = awsm_renderer_scene::TransparencyConfig::from_name(&name)
+            .ok_or_else(|| anyhow!("unknown transparency `{name}`"))?;
+        renderer
+            .set_transparency(awsm_renderer_scene_loader::transparency_to_renderer(mode))
+            .await
+            .map_err(|e| anyhow!("set_transparency: {e}"))?;
+    }
     renderer.update_transforms();
 
     // ── Pick the authored camera. ──

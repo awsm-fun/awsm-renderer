@@ -114,6 +114,8 @@ material that does more with it than multiply, such as squaring a baked light, s
 Shadows are drawn from the geometry that the mesh itself is drawn from. Only a cutout that casts shadows keeps the
 visibility geometry too, for the holes.
 
+Blended meshes are sorted here too, or [weighted](TRANSPARENCY.md) if the scene asks for it.
+
 ## Keeping both the same
 
 A material feature has to look the same on both paths. `examples/bundle-player` draws any test scene

@@ -168,6 +168,7 @@ fn transparent_defines_every_called_loader_per_base() {
             msaa_sample_count: None,
             reactive: false,
             hud_post: false,
+            weighted: false,
             mipmaps: true,
             reverse_z: false,
             base,

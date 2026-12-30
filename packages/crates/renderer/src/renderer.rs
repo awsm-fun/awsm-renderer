@@ -40,6 +40,7 @@ use crate::{
     post_process::PostProcessing,
     render_passes::{lines::LineRenderer, RenderPassInitContext, RenderPasses},
     render_textures::{RenderTextureFormats, RenderTextures},
+    transparency::Transparency,
 };
 
 /// Per-frame state for the GPU coverage readback loop.
@@ -177,6 +178,9 @@ pub struct AwsmRenderer {
     /// `debug-views` cargo feature; in a game build the value is written but
     /// never read.
     pub debug_view_mode: u32,
+    /// How near the blended meshes of the last frame came
+    /// ([`Transparency::WeightedBlended`](crate::transparency::Transparency)).
+    pub(crate) weighted_blend_near: Option<f32>,
     /// Global debug wireframe overlay: 0 = off, 1 = on. Tints pixels near a
     /// triangle edge (barycentric distance) in the deferred shade. Written into
     /// `CullParams.debug_wireframe` each frame; no recompile. Read only by the
@@ -1866,6 +1870,7 @@ pub struct RendererConfigSpec {
     ibl_filtered_env_colors: CubemapBitmapColors,
     ibl_irradiance_colors: CubemapBitmapColors,
     anti_aliasing: AntiAliasing,
+    transparency: Transparency,
     post_processing: PostProcessing,
     shadows_config: Option<shadows::ShadowsConfig>,
     features: RendererFeatures,
@@ -1928,6 +1933,7 @@ pub struct AwsmRendererBuilder {
     ibl_filtered_env_colors: CubemapBitmapColors,
     ibl_irradiance_colors: CubemapBitmapColors,
     anti_aliasing: AntiAliasing,
+    transparency: Transparency,
     post_processing: PostProcessing,
     /// Renderer-wide shadow config picked up at construction time.
     /// Resource-shaped fields (`atlas_size`, `point_shadow_resolution`,
@@ -2058,6 +2064,7 @@ impl AwsmRendererBuilder {
                 y_negative: Color::WHITE,
             },
             anti_aliasing: AntiAliasing::default(),
+            transparency: Transparency::default(),
             post_processing: PostProcessing::default(),
             shadows_config: None,
             features: RendererFeatures::default(),
@@ -2087,6 +2094,7 @@ impl AwsmRendererBuilder {
             ibl_filtered_env_colors: self.ibl_filtered_env_colors.clone(),
             ibl_irradiance_colors: self.ibl_irradiance_colors.clone(),
             anti_aliasing: self.anti_aliasing.clone(),
+            transparency: self.transparency,
             post_processing: self.post_processing.clone(),
             shadows_config: self.shadows_config.clone(),
             features: self.features.clone(),
@@ -2116,6 +2124,7 @@ impl AwsmRendererBuilder {
             ibl_filtered_env_colors: spec.ibl_filtered_env_colors,
             ibl_irradiance_colors: spec.ibl_irradiance_colors,
             anti_aliasing: spec.anti_aliasing,
+            transparency: spec.transparency,
             post_processing: spec.post_processing,
             shadows_config: spec.shadows_config,
             features: spec.features,
@@ -2355,6 +2364,12 @@ impl AwsmRendererBuilder {
         self
     }
 
+    /// How blended surfaces are combined (back to front unless set).
+    pub fn with_transparency(mut self, transparency: Transparency) -> Self {
+        self.transparency = transparency;
+        self
+    }
+
     /// Sets the post-processing configuration. Mirrors
     /// [`Self::with_anti_aliasing`] — used by
     /// [`AwsmRenderer::remove_all`] to preserve the live post-process
@@ -2443,6 +2458,7 @@ impl AwsmRendererBuilder {
             ibl_filtered_env_colors,
             ibl_irradiance_colors,
             anti_aliasing,
+            transparency,
             post_processing,
             shadows_config,
             mut features,
@@ -2756,7 +2772,7 @@ impl AwsmRendererBuilder {
         let meshes = Meshes::new(&gpu, &preallocation)?;
         let transforms = Transforms::new(&gpu)?;
         let instances = Instances::new(&gpu)?;
-        let materials = Materials::new(&gpu, forward)?;
+        let materials = Materials::new(&gpu, forward, transparency)?;
         let environment =
             Environment::new(Skybox::register(&gpu, &mut textures, skybox_resources)?);
 
@@ -3201,6 +3217,7 @@ impl AwsmRendererBuilder {
             light_culling_buffers,
             light_culling_debug_heatmap: 0,
             debug_view_mode: 0,
+            weighted_blend_near: None,
             debug_wireframe: 0,
             material_edge_buffers,
             material_edge_layout_uniform,
@@ -3428,6 +3445,8 @@ impl AwsmRendererBuilder {
 
         // Race-policy: config-change APIs become available now that
         // the eager batch is done.
+        _self.ensure_weighted_blend().await?;
+
         _self.build_complete = true;
 
         emit_phase(RendererLoadingPhase::Ready);
@@ -3663,6 +3682,7 @@ impl AwsmRenderer {
                     msaa_sample_count: None,
                     reactive: false,
                     hud_post: false,
+                    weighted: false,
                     mipmaps: false,
                     // Depth convention (003) — match the live feature set.
                     reverse_z: self.features.reverse_z,
