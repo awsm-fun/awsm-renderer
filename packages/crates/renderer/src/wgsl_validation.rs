@@ -136,7 +136,7 @@ fn custom_key(
         owns_skybox: false,
         pbr_features: awsm_renderer_materials::pbr::PbrFeatures::default().bits(),
         dispatch_hash: 1,
-        dynamic_shader: Some(DynamicShaderInfo {
+        dynamic_shader: Some(DynamicShaderInfo {            wgsl_alpha: None,
             shader_includes: includes,
             struct_decl: "struct MaterialData { _pad: u32, };".to_string(),
             loader_decl:
@@ -1255,7 +1255,7 @@ fn custom_froxel_lights_accessors_validate() {
             owns_skybox: false,
             pbr_features: awsm_renderer_materials::pbr::PbrFeatures::default().bits(),
             dispatch_hash: 1,
-            dynamic_shader: Some(DynamicShaderInfo {
+            dynamic_shader: Some(DynamicShaderInfo {                wgsl_alpha: None,
                 shader_includes: S::LIGHT_ACCESS,
                 struct_decl: "struct MaterialData { _pad: u32, };".to_string(),
                 loader_decl:
@@ -1320,7 +1320,7 @@ fn custom_opaque_can_reflect() {
                 owns_skybox: false,
                 pbr_features: awsm_renderer_materials::pbr::PbrFeatures::default().bits(),
                 dispatch_hash: 1,
-                dynamic_shader: Some(DynamicShaderInfo {
+                dynamic_shader: Some(DynamicShaderInfo {                    wgsl_alpha: None,
                     shader_includes: awsm_renderer_materials::ShaderIncludes::empty(),
                     struct_decl: "struct MaterialData { _pad: u32, };".to_string(),
                     loader_decl:
@@ -1421,6 +1421,7 @@ fn transparent_custom_with_light_access_gets_lights_and_shadows() {
             key.reactive = reactive;
             key.hud_post = hud_post;
             key.dynamic_shader = Some(DynamicShaderInfo {
+                wgsl_alpha: None,
                 shader_includes: includes,
                 struct_decl: "struct MaterialData { _pad: u32, };".to_string(),
                 loader_decl:
@@ -1471,6 +1472,7 @@ pub(crate) fn transparent_layout_variants() -> Vec<(String, String)> {
         MaterialShaderId::DYNAMIC_START,
     ));
     key.dynamic_shader = Some(DynamicShaderInfo {
+        wgsl_alpha: None,
         shader_includes: awsm_renderer_materials::ShaderIncludes::all(),
         struct_decl: hook.struct_decl.clone(),
         loader_decl: hook.loader_decl.clone(),
@@ -1523,6 +1525,7 @@ fn custom_transparent_shaders_validate() {
             key.dispatch_hash = 1;
             key.dynamic_shader_id = Some(dyn_id);
             key.dynamic_shader = Some(DynamicShaderInfo {
+                wgsl_alpha: None,
                 shader_includes: inc,
                 struct_decl: "struct MaterialData { _pad: u32, };".to_string(),
                 loader_decl:
@@ -1561,6 +1564,7 @@ fn taa_reactive_transparent_and_line_shaders_validate() {
                 key.dispatch_hash = 1;
                 key.dynamic_shader_id = Some(dyn_id);
                 key.dynamic_shader = Some(DynamicShaderInfo {
+                    wgsl_alpha: None,
                     shader_includes: awsm_renderer_materials::ShaderIncludes::all(),
                     struct_decl: "struct MaterialData { _pad: u32, };".to_string(),
                     loader_decl: "fn material_data_load(byte_offset: u32) -> MaterialData { return MaterialData(0u); }".to_string(),
@@ -4798,7 +4802,7 @@ fn forward_opaque_modules_validate() {
     }
 
     let decls = crate::render_passes::geometry::shader::variant_tests::dynamic_vertex();
-    for (sets, pools) in [(0, 1), (2, 3)] {
+    for (sets, pools, mask) in [(0, 1, false), (2, 3, false), (0, 1, true), (2, 3, true)] {
         let mut key = transparent_first_party_key(ShadingBase::Custom, Some(4));
         key.forward_opaque = true;
         key.attributes.uv_sets = Some(sets);
@@ -4810,6 +4814,10 @@ fn forward_opaque_modules_validate() {
             MaterialShaderId::DYNAMIC_START,
         ));
         key.dynamic_shader = Some(DynamicShaderInfo {
+            wgsl_alpha: mask.then(|| {
+                "return texture_pool_sample_nu(TextureInfo(), input.uv).a * input.material.amp;"
+                    .to_string()
+            }),
             shader_includes: awsm_renderer_materials::ShaderIncludes::all()
                 .union(awsm_renderer_materials::ShaderIncludes::NORMAL_MAP),
             struct_decl: decls.struct_decl.clone(),
@@ -4833,7 +4841,11 @@ fn forward_opaque_modules_validate() {
             .unwrap()
             .into_source()
             .unwrap();
-        naga_validate(&src, &format!("forward opaque custom, {sets} sets"));
+        naga_validate(
+            &src,
+            &format!("forward opaque custom, {sets} sets, mask={mask}"),
+        );
+        assert_eq!(src.contains("discard;"), mask);
     }
 }
 
@@ -4855,6 +4867,7 @@ fn forward_custom_material_ibl_include_validates() {
                 MaterialShaderId::DYNAMIC_START,
             ));
             key.dynamic_shader = Some(DynamicShaderInfo {
+                wgsl_alpha: None,
                 shader_includes: awsm_renderer_materials::ShaderIncludes::IBL,
                 struct_decl: decls.struct_decl.clone(),
                 loader_decl: decls.loader_decl.clone(),

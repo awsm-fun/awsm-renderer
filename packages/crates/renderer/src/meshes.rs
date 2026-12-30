@@ -278,10 +278,16 @@ impl AwsmRenderer {
             .ok();
         let mesh = self.meshes.get_mut(mesh_key)?;
         let old_material_key = mesh.material_key;
+        let old_double_sided = mesh.double_sided;
         mesh.material_key = new_material_key;
         if let Some(double_sided) = new_double_sided {
             mesh.double_sided = double_sided;
         }
+        // Two looks of one shader (a team's home and away colours) are drawn
+        // by one pipeline: keeping it, the mesh misses no frame.
+        let same_pipeline = old_double_sided == mesh.double_sided
+            && self.materials.forward_pipeline_traits(old_material_key)
+                == self.materials.forward_pipeline_traits(new_material_key);
         self.meshes
             .refresh_meta_for_mesh_public(mesh_key, &self.materials, &self.transforms)?;
         // The spatial index mirrors the material's blend classification
@@ -290,7 +296,9 @@ impl AwsmRenderer {
         // actually flipped, bump the caster-set revision so cached per-view
         // shadow caster lists rebuild (same contract as a cast-flag flip in
         // `set_mesh_shadow_flags`).
-        self.drop_forward_pipeline(mesh_key);
+        if !same_pipeline {
+            self.drop_forward_pipeline(mesh_key);
+        }
         let blend_changed = self.materials.is_transparency_pass(old_material_key)
             != self.materials.is_transparency_pass(new_material_key);
         self.sync_spatial_for_mesh(mesh_key);

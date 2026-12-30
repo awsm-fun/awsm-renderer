@@ -138,6 +138,11 @@ pub struct DynamicShaderInfo {
     /// `input.material` by calling `material_data_load(input.material_offset)`
     /// before invoking the author's body.
     pub wgsl_fragment: String,
+    /// The author's alpha-only fragment of a MASK material, for the forward
+    /// path, which cuts out where it shades
+    /// (`DynamicMaterials::forward_alpha_wgsl`). `None` everywhere else: the
+    /// visibility path cuts out in its masked raster.
+    pub wgsl_alpha: Option<String>,
 }
 
 impl From<ShaderCacheKeyMaterialOpaque> for ShaderCacheKey {
