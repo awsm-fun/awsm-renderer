@@ -539,7 +539,13 @@ a **second, alpha-only WGSL window** you author via
 raster so cut fragments never enter the depth/visibility buffer. The
 window gets your `MaterialData` + the `material_sample_<name>` texture
 helpers and the `extras_load_*` buffer-slot helpers, so a texture-alpha or procedural cutout reads the same
-per-instance state as the main fragment. **A Mask registration with an
+per-instance state as the main fragment. On the
+[forward path](../FORWARD.md) the window runs where the mesh is shaded, from
+interpolated values: it can read `input.uv`, `input.material` and
+`input.material_offset`. A window that reads the triangle itself
+(`barycentric`, `triangle_indices`, `attribute_data_offset`,
+`vertex_attribute_stride`, `color_sets_index`) works on the visibility path
+only; on the forward path that material is drawn solid, with a warning. **A Mask registration with an
 EMPTY alpha window is downgraded to plain Opaque with a warning** (both
 by the editor bridge at author time and by the player scene-loader at
 bundle load) — there is no masked variant to raster through without it,

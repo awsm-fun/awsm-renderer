@@ -272,9 +272,12 @@ impl crate::AwsmRenderer {
             .collect();
         for id in ids {
             self.submit_to_scheduler_for_shader_id(id)?;
-            if self.dynamic_materials.alpha_info_for(id).is_some() {
+            if self.dynamic_materials.alpha_info_for(id).is_some()
+                && self.dynamic_materials.forward_alpha_wgsl(id).is_none()
+            {
                 tracing::warn!(
-                    "custom material {id:?}: AlphaMode::Mask is not cut out on the forward path"
+                    "custom material {id:?}: AlphaMode::Mask is not cut out on the forward path, \
+                     because its alpha WGSL reads the triangle and not just `uv` and `material`"
                 );
             }
             if let Some(mid) = self.pipeline_scheduler.find_material_by_shader_id(id) {
@@ -563,6 +566,7 @@ impl crate::AwsmRenderer {
         // feature-set variant has a dynamic-range id but no registration.
         let reg = self.dynamic_materials.get(shader_id).cloned();
         let dynamic_shader = reg.as_ref().map(|reg| DynamicShaderInfo {
+            wgsl_alpha: None,
             shader_includes: reg.shader_includes.resolve(),
             struct_decl: awsm_renderer_materials::dynamic_layout::generate_wgsl_struct(
                 "MaterialData",

@@ -1023,12 +1023,13 @@ impl Materials {
     }
 
     /// What a pipeline of the forward path is made for, as far as the material
-    /// decides it. `None` on the visibility path.
+    /// decides it. `None` on the visibility path, and for a material that is
+    /// gone: nothing says what its pipeline was.
     pub(crate) fn forward_pipeline_traits(
         &self,
         key: MaterialKey,
     ) -> Option<(MaterialShaderId, u32, bool, bool)> {
-        if !self.forward_opaque {
+        if !self.forward_opaque || !self.lookup.contains_key(key) {
             return None;
         }
         Some((

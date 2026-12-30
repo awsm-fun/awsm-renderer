@@ -401,6 +401,7 @@ impl MaterialEdgePipelines {
                             continue
                         }
                         Some(reg) => Some(DynamicShaderInfo {
+                            wgsl_alpha: None,
                             shader_includes: reg.shader_includes.resolve(),
                             struct_decl:
                                 awsm_renderer_materials::dynamic_layout::generate_wgsl_struct(
