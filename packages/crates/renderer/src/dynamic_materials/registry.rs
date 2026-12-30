@@ -1132,6 +1132,7 @@ impl DynamicMaterials {
             texture_pool_arrays_len: 1,
             texture_pool_samplers_len: 1,
             instancing_transforms: false,
+            indexed_geometry: false,
         };
         let template = match ShaderTemplateShadowCustomVertex::try_from(&key) {
             Ok(t) => t,
@@ -1202,6 +1203,8 @@ impl DynamicMaterials {
             base: crate::dynamic_materials::ShadingBase::Custom,
             forward_opaque: false,
             pbr_features: awsm_renderer_materials::pbr::PbrFeatures::default().bits(),
+            tangents: true,
+            prepass: Default::default(),
             dispatch_hash: 1,
             dynamic_shader_id: Some(shader_id),
             dynamic_shader: Some(dynamic_shader),

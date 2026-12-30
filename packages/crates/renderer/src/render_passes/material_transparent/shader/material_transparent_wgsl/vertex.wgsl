@@ -3,7 +3,9 @@ struct VertexInput {
     @builtin(vertex_index) vertex_index: u32,
     @location(0) position: vec3<f32>,      // Model-space position
     @location(1) normal: vec3<f32>,        // Model-space normal
+    {% if tangents %}
     @location(2) tangent: vec4<f32>,       // Model-space tangent (w = handedness)
+    {% endif %}
     {% if instancing_transforms %}
     // instance transform matrix
     @location(3) instance_transform_row_0: vec4<f32>,
@@ -22,10 +24,13 @@ struct VertexInput {
 };
 
 struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
+    @builtin(position){% if invariant_position %} @invariant{% endif %} clip_position: vec4<f32>,
+    {% if !depth_only %}
     @location(0) world_position: vec3<f32>,     // Transformed world position
     @location(1) world_normal: vec3<f32>,     // Transformed world-space normal
+    {% if tangents %}
     @location(2) world_tangent: vec4<f32>,    // Transformed world-space tangent (w = handedness)
+    {% endif %}
     // Per-fragment instance_id, plumbed through for the Stage-3b per-instance
     // tint applied at the end of fs_main. `INSTANCE_ATTR_NONE` (`u32::MAX`)
     // means "non-instanced" → identity tint.
@@ -38,6 +43,7 @@ struct VertexOutput {
     {% for i in 0..uv_sets %}
         @location({{ out_uv_set_start + i }}) uv_{{ i }}: vec2<f32>,
     {% endfor %}
+    {% endif %}
 }{% if hud_post %}
 
 // TAA HUD after the resolve: the camera with the unjittered projection (the
@@ -92,7 +98,7 @@ fn vert_main(
         input.vertex_index,
         input.position,
         input.normal,
-        input.tangent,
+        {% if tangents %}input.tangent{% else %}vec4<f32>(1.0, 0.0, 0.0, 1.0){% endif %},
         {% if instancing_transforms %}
             input.instance_transform_row_0,
             input.instance_transform_row_1,
@@ -102,9 +108,12 @@ fn vert_main(
     ), camera {% if has_custom_vertex %}, _cv_uv, _cv_uv_count, instance_id, frame_globals, material_mesh_meta.material_offset {% endif %});
 
     out.clip_position = applied.clip_position;
+    {% if !depth_only %}
     out.world_position = applied.world_position;
     out.world_normal = applied.world_normal;
+    {% if tangents %}
     out.world_tangent = applied.world_tangent;
+    {% endif %}
 
     out.instance_id = instance_id;
 
@@ -115,6 +124,7 @@ fn vert_main(
     {% for i in 0..uv_sets %}
         out.uv_{{ i }} = input.uv_{{ i }};
     {% endfor %}
+    {% endif %}
 
     return out;
 }

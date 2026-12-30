@@ -62,6 +62,7 @@ pub fn record(ctx: &RenderContext, shadows: &Shadows) -> Result<()> {
     // cascade layers each target their own per-attachment view and
     // can always clear independently.
     let mut atlas_cleared = false;
+    let forward = ctx.features.opaque_path.is_forward();
 
     // Masked (alpha-tested) caster group-0 — present once a masked material's
     // variant has been compiled (texture-finalize flow). `None` → no masked
@@ -267,6 +268,13 @@ pub fn record(ctx: &RenderContext, shadows: &Shadows) -> Result<()> {
             // bind group vs the plain shadow_view group, so we only rebind on
             // a solid↔masked transition. The plain group was bound just above.
             let mut last_group0_masked = Some(false);
+            // The same for the meta group (the storage one is the same for
+            // every mesh) and for the buffers: casters that share a geometry
+            // share them. `(indexed, offset)`; the index buffer is bound whole,
+            // and each draw says where its indices start.
+            let mut meta_storage_bound = false;
+            let mut last_vertex_buffer: Option<(bool, usize)> = None;
+            let mut last_index_buffer: Option<bool> = None;
             for mesh_key in bvh_visible
                 .iter()
                 .copied()
@@ -276,26 +284,32 @@ pub fn record(ctx: &RenderContext, shadows: &Shadows) -> Result<()> {
                     continue;
                 };
 
-                // Shadow generation draws from the VISIBILITY geometry buffer
-                // (set_vertex_buffer below). A transparency-only mesh (its bound
-                // material resolved to transparency geometry at commit) has no
-                // visibility geometry, so if a consumer enables `cast` on one it
-                // would hit VisibilityGeometryBufferNotFound and — render() being
-                // atomic — black out the whole frame. Skip such meshes (they can't
-                // cast a visibility-buffer shadow); the routing in
-                // `collect_renderables` applies the same ground-truth-geometry rule
-                // for the main passes.
-                // (Reads the immutable per-mesh flag — no buffer_info lookup.)
-                if !mesh.has_visibility_geometry {
+                // Shadow generation draws from the VISIBILITY geometry buffer; on
+                // the forward path from the TRANSPARENCY geometry, except cutouts
+                // (`indexed` below). A mesh without that geometry (a transparent
+                // one with `cast` on, or one mid-load) would raise
+                // `…GeometryBufferNotFound` and — render() being atomic — black out
+                // the whole frame, so it casts nothing. The routing in
+                // `collect_renderables` applies the same rule for the main passes.
+                // (Reads the immutable per-mesh flags — no buffer_info lookup.)
+                let has_geometry = if forward {
+                    mesh.has_transparency_geometry
+                } else {
+                    mesh.has_visibility_geometry
+                };
+                if !has_geometry {
                     continue;
                 }
+                // A forward mesh that became a cutout after the load has no
+                // visibility geometry: it casts the shadow of the solid mesh.
+                let can_cut_out = mesh.has_visibility_geometry;
 
                 // COMBINED masked + custom-vertex caster → DISPLACED *and* cutout
                 // shadow. Highest precedence: when a material is BOTH glTF MASK
                 // (`alpha_cutoff` present) AND custom-vertex, and its combined
                 // variant is compiled, route here so the shadow is displaced AND
                 // alpha-cut. Non-instanced only. Reuses the augmented group-0.
-                let combined_key = if !mesh.instanced && masked_group0.is_some() {
+                let combined_key = if can_cut_out && !mesh.instanced && masked_group0.is_some() {
                     let shader_id = ctx.materials.canonical_shader_id(mesh.material_key);
                     if ctx.dynamic_materials.has_vertex_shader(shader_id)
                         && ctx.materials.alpha_cutoff(mesh.material_key).is_some()
@@ -340,23 +354,25 @@ pub fn record(ctx: &RenderContext, shadows: &Shadows) -> Result<()> {
                 // pipeline (rectangular shadow) when no masked variant exists.
                 // Skipped when the combined or custom-vertex variant already
                 // claimed this mesh.
-                let masked_key = if combined_key.is_some() || custom_vertex_key.is_some() {
-                    None
-                } else {
-                    masked_group0.and_then(|_| {
-                        if ctx.materials.alpha_cutoff(mesh.material_key).is_some() {
-                            let shader_id = ctx.materials.canonical_shader_id(mesh.material_key);
-                            ctx.render_passes.shadow_masked.pipelines.get(
-                                shader_id,
-                                mesh.instanced,
-                                is_cube,
-                                mesh.double_sided,
-                            )
-                        } else {
-                            None
-                        }
-                    })
-                };
+                let masked_key =
+                    if !can_cut_out || combined_key.is_some() || custom_vertex_key.is_some() {
+                        None
+                    } else {
+                        masked_group0.and_then(|_| {
+                            if ctx.materials.alpha_cutoff(mesh.material_key).is_some() {
+                                let shader_id =
+                                    ctx.materials.canonical_shader_id(mesh.material_key);
+                                ctx.render_passes.shadow_masked.pipelines.get(
+                                    shader_id,
+                                    mesh.instanced,
+                                    is_cube,
+                                    mesh.double_sided,
+                                )
+                            } else {
+                                None
+                            }
+                        })
+                    };
 
                 // Variant precedence: combined (displaced + cutout) >
                 // custom-vertex (displaced) > masked (cutout) > plain solid. The
@@ -387,6 +403,12 @@ pub fn record(ctx: &RenderContext, shadows: &Shadows) -> Result<()> {
                     Group0Variant::CustomVertex | Group0Variant::MaskedCustomVertex
                 );
                 let needs_augmented_group0 = group0_variant != Group0Variant::Plain;
+                // Must match the vertex layout the pipeline was made for.
+                let indexed = forward
+                    && matches!(
+                        group0_variant,
+                        Group0Variant::Plain | Group0Variant::CustomVertex
+                    );
 
                 // Swap group 0 between the plain shadow_view group and the
                 // augmented masked group only on a transition; the per-view
@@ -414,20 +436,40 @@ pub fn record(ctx: &RenderContext, shadows: &Shadows) -> Result<()> {
                         meta_uniform_bind_group,
                         Some(&[geometry_meta_offset]),
                     )?;
-                } else {
+                    meta_storage_bound = false;
+                } else if !meta_storage_bound {
                     render_pass.set_bind_group(2, meta_storage_bind_group, None)?;
+                    meta_storage_bound = true;
                 }
 
-                render_pass.set_vertex_buffer(
-                    0,
-                    ctx.meshes.visibility_geometry_data_gpu_buffer(),
-                    Some(
+                let (vertex_buffer, vertex_offset, index_buffer, index_offset) = if indexed {
+                    (
+                        ctx.meshes.transparency_geometry_data_gpu_buffer(),
                         ctx.meshes
-                            .visibility_geometry_data_buffer_offset(mesh_key)?
-                            as u64,
-                    ),
-                    None,
-                );
+                            .transparency_geometry_data_buffer_offset(mesh_key)?,
+                        ctx.meshes.transparency_geometry_index_gpu_buffer(),
+                        ctx.meshes
+                            .transparency_geometry_index_buffer_offset(mesh_key)?,
+                    )
+                } else {
+                    (
+                        ctx.meshes.visibility_geometry_data_gpu_buffer(),
+                        ctx.meshes
+                            .visibility_geometry_data_buffer_offset(mesh_key)?,
+                        ctx.meshes.visibility_geometry_index_gpu_buffer(),
+                        ctx.meshes
+                            .visibility_geometry_index_buffer_offset(mesh_key)?,
+                    )
+                };
+                if last_vertex_buffer != Some((indexed, vertex_offset)) {
+                    last_vertex_buffer = Some((indexed, vertex_offset));
+                    render_pass.set_vertex_buffer(
+                        0,
+                        vertex_buffer,
+                        Some(vertex_offset as u64),
+                        None,
+                    );
+                }
 
                 if mesh.instanced {
                     let offset = ctx.instances.transform_buffer_offset(mesh.transform_key)?;
@@ -453,16 +495,11 @@ pub fn record(ctx: &RenderContext, shadows: &Shadows) -> Result<()> {
                 }
 
                 let buffer_info = ctx.meshes.buffer_info(mesh_key)?;
-                render_pass.set_index_buffer(
-                    ctx.meshes.visibility_geometry_index_gpu_buffer(),
-                    IndexFormat::Uint32,
-                    Some(
-                        ctx.meshes
-                            .visibility_geometry_index_buffer_offset(mesh_key)?
-                            as u64,
-                    ),
-                    None,
-                );
+                if last_index_buffer != Some(indexed) {
+                    last_index_buffer = Some(indexed);
+                    render_pass.set_index_buffer(index_buffer, IndexFormat::Uint32, None, None);
+                }
+                let first_index = (index_offset / 4) as u32;
 
                 let index_count = buffer_info.triangles.vertex_attribute_indices.count as u32;
 
@@ -470,8 +507,11 @@ pub fn record(ctx: &RenderContext, shadows: &Shadows) -> Result<()> {
                     if let Some(instance_count) =
                         ctx.instances.transform_instance_count(mesh.transform_key)
                     {
-                        render_pass
-                            .draw_indexed_with_instance_count(index_count, instance_count as u32);
+                        render_pass.draw_indexed_with_instance_count_and_first_index(
+                            index_count,
+                            instance_count as u32,
+                            first_index,
+                        );
                     }
                 } else {
                     // `first_instance = mesh_meta_idx` so the
@@ -488,7 +528,7 @@ pub fn record(ctx: &RenderContext, shadows: &Shadows) -> Result<()> {
                         .draw_indexed_with_instance_count_and_first_index_and_base_vertex_and_first_instance(
                             index_count,
                             1,
-                            0,
+                            first_index,
                             0,
                             mesh_meta_idx,
                         );

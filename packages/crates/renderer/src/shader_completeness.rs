@@ -173,6 +173,8 @@ fn transparent_defines_every_called_loader_per_base() {
             base,
             forward_opaque: false,
             pbr_features: 0,
+            tangents: true,
+            prepass: Default::default(),
             dispatch_hash: 0,
             dynamic_shader_id: None,
             dynamic_shader: None,

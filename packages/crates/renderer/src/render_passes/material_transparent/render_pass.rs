@@ -1,13 +1,14 @@
 //! Transparent material render pass execution.
 
+use awsm_renderer_core::command::render_pass::RenderPassEncoder;
+
 use crate::{
     error::Result,
+    meshes::mesh::DrawState,
     render::RenderContext,
-    render_passes::{
-        material_transparent::{
-            bind_group::MaterialTransparentBindGroups, pipeline::MaterialTransparentPipelines,
-        },
-        RenderPassInitContext,
+    render_passes::material_transparent::{
+        bind_group::MaterialTransparentBindGroups, pipeline::MaterialTransparentPipelines,
+        prepass::ForwardDepthPrepass,
     },
     renderable::Renderable,
 };
@@ -16,31 +17,12 @@ use crate::{
 pub struct MaterialTransparentRenderPass {
     pub bind_groups: MaterialTransparentBindGroups,
     pub pipelines: MaterialTransparentPipelines,
+    /// `Some` with [`RendererFeatures::forward_depth_prepass`](crate::features::RendererFeatures::forward_depth_prepass)
+    /// on the forward path.
+    pub prepass: Option<ForwardDepthPrepass>,
 }
 
 impl MaterialTransparentRenderPass {
-    /// Creates the transparent material render pass resources.
-    pub async fn new(ctx: &mut RenderPassInitContext<'_>) -> Result<Self> {
-        let bind_groups = MaterialTransparentBindGroups::new(ctx).await?;
-        let pipelines = MaterialTransparentPipelines::new(ctx, &bind_groups).await?;
-
-        Ok(Self {
-            bind_groups,
-            pipelines,
-        })
-    }
-
-    /// Rebuilds bind groups and pipelines after texture pool changes.
-    pub async fn texture_pool_changed(
-        &mut self,
-        ctx: &mut RenderPassInitContext<'_>,
-    ) -> Result<()> {
-        self.bind_groups = self.bind_groups.clone_because_texture_pool_changed(ctx)?;
-        self.pipelines = MaterialTransparentPipelines::new(ctx, &self.bind_groups).await?;
-
-        Ok(())
-    }
-
     /// Executes the transparent material pass in a render pass of its own.
     /// `keep_color` — see [`RenderContext::begin_world_transparent_pass_timed`].
     pub fn render(
@@ -82,26 +64,75 @@ impl MaterialTransparentRenderPass {
         Ok(())
     }
 
-    /// Record the transparent draws into an already-open pass (the renderer
-    /// shares one world pass between lines and transparent meshes).
+    /// Record the draws of `renderables` into an already-open pass (the
+    /// renderer shares one world pass between lines and transparent meshes).
     pub fn draw(
         &self,
         ctx: &RenderContext,
-        render_pass: &awsm_renderer_core::command::render_pass::RenderPassEncoder,
+        render_pass: &RenderPassEncoder,
         renderables: &[Renderable],
     ) -> Result<()> {
         if renderables.is_empty() {
             return Ok(());
         }
-        let (main_bind_group, shadows_bind_group, texture_bind_group, mesh_material_bind_group) =
-            self.bind_groups.get_bind_groups()?;
+        self.set_pass_bind_groups(render_pass)?;
+        self.shade(ctx, render_pass, renderables, &mut DrawState::default())
+    }
 
-        // 16.B slot order: main (was main + lights) / shadows /
-        // texture_pool / mesh_material (per-mesh, dynamic-offset).
+    /// The opaque meshes of the forward path: [`Self::draw`], after their depth
+    /// when the prepass is on.
+    pub fn draw_forward_opaque(
+        &self,
+        ctx: &RenderContext,
+        render_pass: &RenderPassEncoder,
+        renderables: &[Renderable],
+    ) -> Result<()> {
+        if renderables.is_empty() {
+            return Ok(());
+        }
+        self.set_pass_bind_groups(render_pass)?;
+        let mut state = DrawState::default();
+        if let Some(prepass) = &self.prepass {
+            let mut last_pipeline: Option<&web_sys::GpuRenderPipeline> = None;
+            for renderable in renderables {
+                // Without its own pipeline (still compiling, or broken) the
+                // mesh isn't drawn, and must not hide what is behind it.
+                if renderable
+                    .material_transparent_render_pipeline_key()
+                    .is_none()
+                {
+                    continue;
+                }
+                let Some(pipeline) = prepass.pipeline(ctx, ctx.meshes.get(renderable.key)?) else {
+                    continue;
+                };
+                if !last_pipeline.is_some_and(|last| std::ptr::eq(last, pipeline)) {
+                    render_pass.set_pipeline(pipeline);
+                    last_pipeline = Some(pipeline);
+                }
+                self.draw_mesh(ctx, render_pass, renderable, &mut state)?;
+            }
+        }
+        self.shade(ctx, render_pass, renderables, &mut state)
+    }
+
+    /// Group 3 (mesh and material) comes with each draw.
+    fn set_pass_bind_groups(&self, render_pass: &RenderPassEncoder) -> Result<()> {
+        let (main_bind_group, shadows_bind_group, texture_bind_group, _) =
+            self.bind_groups.get_bind_groups()?;
         render_pass.set_bind_group(0u32, main_bind_group, None)?;
         render_pass.set_bind_group(1u32, shadows_bind_group, None)?;
         render_pass.set_bind_group(2u32, texture_bind_group, None)?;
+        Ok(())
+    }
 
+    fn shade(
+        &self,
+        ctx: &RenderContext,
+        render_pass: &RenderPassEncoder,
+        renderables: &[Renderable],
+        state: &mut DrawState,
+    ) -> Result<()> {
         let mut last_render_pipeline_key = None;
         for renderable in renderables {
             if let Some(render_pipeline_key) = renderable.material_transparent_render_pipeline_key()
@@ -110,15 +141,25 @@ impl MaterialTransparentRenderPass {
                     render_pass.set_pipeline(ctx.pipelines.render.get(render_pipeline_key)?);
                     last_render_pipeline_key = Some(render_pipeline_key);
                 }
-
-                renderable.push_material_transparent_pass_commands(
-                    ctx,
-                    render_pass,
-                    mesh_material_bind_group,
-                )?;
+                self.draw_mesh(ctx, render_pass, renderable, state)?;
             }
         }
-
         Ok(())
+    }
+
+    fn draw_mesh(
+        &self,
+        ctx: &RenderContext,
+        render_pass: &RenderPassEncoder,
+        renderable: &Renderable,
+        state: &mut DrawState,
+    ) -> Result<()> {
+        let (.., mesh_material_bind_group) = self.bind_groups.get_bind_groups()?;
+        renderable.push_material_transparent_pass_commands(
+            ctx,
+            render_pass,
+            mesh_material_bind_group,
+            state,
+        )
     }
 }

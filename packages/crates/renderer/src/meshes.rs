@@ -526,7 +526,6 @@ impl AwsmRenderer {
         mesh_key: MeshKey,
         transforms: &[Transform],
     ) -> crate::error::Result<()> {
-        let buffer_info_key = self.meshes.buffer_info_key(mesh_key)?;
         let transform_key = self.meshes.get(mesh_key)?.transform_key;
         if transforms.is_empty() {
             return Err(AwsmMeshError::InstancingMissingTransforms(mesh_key).into());
@@ -542,57 +541,28 @@ impl AwsmRenderer {
 
         self.instances.transform_insert(transform_key, transforms)?;
 
-        let mesh = self.meshes.get(mesh_key)?;
-        // Only transparent-pass meshes get a transparent pipeline (see the
-        // matching guard in `add_raw_mesh`): an opaque dynamic material's
-        // author WGSL targets the opaque contract and can't compile against
-        // the transparent fragment.
-        if !self.materials.wants_forward_pipeline(mesh.material_key) {
-            return Ok(());
-        }
-        let writes_depth = self.materials.transparent_writes_depth(mesh.material_key);
-        let (mat_base, mat_pbr_features) = self.materials.transparent_variant(mesh.material_key);
-        let dynamic_shader_id = matches!(mat_base, crate::dynamic_materials::ShadingBase::Custom)
-            .then(|| self.materials.shader_id(mesh.material_key));
-        let dynamic_shader =
-            dynamic_shader_id.and_then(|id| self.dynamic_materials.shader_info_for(id));
-        // See the matching guard in `finalize_gpu_textures`: a mesh whose
-        // custom material is no longer registered gets no pipeline rather
-        // than a shader that cannot compile.
-        if dynamic_shader_id.is_some() && dynamic_shader.is_none() {
-            return Ok(());
-        }
-        let dynamic_vertex_shader =
-            dynamic_shader_id.and_then(|id| self.dynamic_materials.vertex_shader_info_for(id));
+        let request = crate::render_passes::material_transparent::pipeline::TransparentMeshPipelineRequest::new(
+            &self.meshes,
+            &self.materials,
+            &self.dynamic_materials,
+            mesh_key,
+            self.meshes.get(mesh_key)?,
+        )?;
         self.render_passes
             .material_transparent
             .pipelines
-            .set_render_pipeline_key(
+            .set_render_pipeline_keys_batched(
                 &self.gpu,
-                mesh,
-                mesh_key,
-                buffer_info_key,
+                request.into_iter().collect(),
                 &mut self.shaders,
                 &mut self.pipelines,
                 &self.render_passes.material_transparent.bind_groups,
                 &self.pipeline_layouts,
-                &self.meshes.buffer_infos,
                 &self.anti_aliasing,
-                &self.textures,
                 &self.render_textures.formats,
-                self.features.depth().compare(),
-                self.features.reverse_z,
-                writes_depth,
-                self.materials.is_forward_opaque(mesh.material_key),
-                mat_base,
-                mat_pbr_features,
-                dynamic_shader_id,
-                dynamic_shader,
-                dynamic_vertex_shader,
+                &self.features,
             )
-            .await?;
-
-        Ok(())
+            .await
     }
 
     /// Replaces all instance transforms for an instanced mesh.

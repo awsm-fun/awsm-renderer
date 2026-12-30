@@ -27,6 +27,8 @@
 //!
 //! - `?opaque=forward` — draw opaque meshes forward (`OpaquePath::Forward`)
 //!   instead of through the visibility buffer. The picture must be the same.
+//! - `?prepass=1` — with `opaque=forward`, a depth prepass
+//!   (`RendererFeatures::forward_depth_prepass`). The same picture again.
 //! - `?eye=x,y,z` — look at the origin from here instead of through a camera
 //!   node, for scenes that have none.
 //!
@@ -91,6 +93,7 @@ async fn run() -> Result<()> {
             Some("forward") => OpaquePath::Forward,
             _ => OpaquePath::Visibility,
         },
+        forward_depth_prepass: url_flag_value("prepass").as_deref() == Some("1"),
         ..Default::default()
     })
     .await?;

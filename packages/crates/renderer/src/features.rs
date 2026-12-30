@@ -118,6 +118,15 @@ pub struct RendererFeatures {
     /// compiles nothing.
     pub opaque_path: OpaquePath,
 
+    /// [`OpaquePath::Forward`] only: first draw the depth of the opaque meshes,
+    /// so that only the nearest surface of a pixel is shaded. The meshes are
+    /// drawn twice, so it pays off only where many large meshes with expensive
+    /// materials (many lights, normal maps) cover each other, and costs time
+    /// everywhere else (numbers in `docs/FORWARD.md`). Cutouts and materials
+    /// with a vertex hook are not in it; they draw as without. Ignored on the
+    /// visibility path, which shades every pixel once anyway.
+    pub forward_depth_prepass: bool,
+
     /// Enable projection decals. Allocates `decal_color` (~16 MB at
     /// 4K) + `decal_classify_buffers` (~17 MB at 4K) up-front and
     /// dispatches the classify + decal compute + composite passes
@@ -260,6 +269,7 @@ impl Default for RendererFeatures {
             gpu_culling: false,
             reverse_z: true,
             opaque_path: OpaquePath::default(),
+            forward_depth_prepass: false,
             decals: false,
             coverage_lod: false,
             picking: false,

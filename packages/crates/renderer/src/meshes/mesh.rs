@@ -513,82 +513,123 @@ impl Mesh {
         Ok(())
     }
 
-    /// Pushes transparent material pass commands for this mesh.
+    /// Pushes transparent material pass commands for this mesh. `state` is what
+    /// the draws before it in the same pass have bound.
     pub fn push_material_transparent_pass_commands(
         &self,
         ctx: &RenderContext,
         mesh_key: MeshKey,
         render_pass: &RenderPassEncoder,
         mesh_material_bind_group: &web_sys::GpuBindGroup,
+        state: &mut DrawState,
     ) -> Result<()> {
         let geometry_meta_offset = ctx.meshes.meta.geometry_buffer_offset(mesh_key)? as u32;
         let material_meta_offset = ctx.meshes.meta.material_buffer_offset(mesh_key)? as u32;
         let buffer_info = ctx.meshes.buffer_info(mesh_key)?;
 
+        // The offsets say which mesh it is: never the same twice.
         render_pass.set_bind_group(
             3,
             mesh_material_bind_group,
             Some(&[geometry_meta_offset, material_meta_offset]),
         )?;
 
-        // Geometry stuff Slot 0 (locations 0-4)
-        render_pass.set_vertex_buffer(
+        // Slot 0: the geometry
+        state.set_vertex_buffer(
+            render_pass,
             0,
+            DrawBuffer::Geometry,
             ctx.meshes.transparency_geometry_data_gpu_buffer(),
-            Some(
-                ctx.meshes
-                    .transparency_geometry_data_buffer_offset(mesh_key)? as u64,
-            ),
-            None,
+            ctx.meshes
+                .transparency_geometry_data_buffer_offset(mesh_key)?,
         );
 
-        // Instancing Slot 1 (locations 5-8)
+        // Slot 1: the instance transforms, when there are any
         let attribute_slot = if self.instanced {
-            let offset = ctx.instances.transform_buffer_offset(self.transform_key)?;
-            render_pass.set_vertex_buffer(
+            state.set_vertex_buffer(
+                render_pass,
                 1,
+                DrawBuffer::Instances,
                 ctx.instances.gpu_transform_buffer(),
-                Some(offset as u64),
-                None,
+                ctx.instances.transform_buffer_offset(self.transform_key)?,
             );
-
             2
         } else {
             1
         };
 
-        // Attributes
-        // If instanced: slot 2 (locations 9+)
-        // If not instanced: slot 1 (locations 5+)
-        render_pass.set_vertex_buffer(
+        // The next slot: colours and texture coordinates
+        state.set_vertex_buffer(
+            render_pass,
             attribute_slot,
+            DrawBuffer::Attributes,
             ctx.meshes.custom_attribute_data_gpu_buffer(),
-            Some(ctx.meshes.custom_attribute_data_buffer_offset(mesh_key)? as u64),
-            None,
+            ctx.meshes.custom_attribute_data_buffer_offset(mesh_key)?,
         );
 
-        render_pass.set_index_buffer(
-            ctx.meshes.transparency_geometry_index_gpu_buffer(),
-            IndexFormat::Uint32,
-            Some(
-                ctx.meshes
-                    .transparency_geometry_index_buffer_offset(mesh_key)? as u64,
-            ),
-            None,
-        );
-
-        let index_count = buffer_info.triangles.vertex_attribute_indices.count as u32;
-
-        if self.instanced {
-            let instance_count = ctx
-                .instances
-                .transform_instance_count(self.transform_key)
-                .ok_or(AwsmMeshError::InstancingMissingTransforms(mesh_key))?;
-            render_pass.draw_indexed_with_instance_count(index_count, instance_count as u32);
-        } else {
-            render_pass.draw_indexed(index_count);
+        // The index buffer is bound whole, once: each draw says where its
+        // indices start.
+        if !state.index_buffer {
+            state.index_buffer = true;
+            render_pass.set_index_buffer(
+                ctx.meshes.transparency_geometry_index_gpu_buffer(),
+                IndexFormat::Uint32,
+                None,
+                None,
+            );
         }
+        let first_index = (ctx
+            .meshes
+            .transparency_geometry_index_buffer_offset(mesh_key)?
+            / 4) as u32;
+        let index_count = buffer_info.triangles.vertex_attribute_indices.count as u32;
+        let instance_count = if self.instanced {
+            ctx.instances
+                .transform_instance_count(self.transform_key)
+                .ok_or(AwsmMeshError::InstancingMissingTransforms(mesh_key))? as u32
+        } else {
+            1
+        };
+        render_pass.draw_indexed_with_instance_count_and_first_index(
+            index_count,
+            instance_count,
+            first_index,
+        );
 
         Ok(())
+    }
+}
+
+/// The buffers bound by the draws of the forward (transparent) pass so far.
+/// Meshes that share a geometry are drawn one after the other where the order
+/// allows it, and then most calls would set what is already set.
+#[derive(Default)]
+pub struct DrawState {
+    vertex_buffers: [Option<(DrawBuffer, usize)>; 3],
+    index_buffer: bool,
+}
+
+/// What a vertex buffer slot holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DrawBuffer {
+    Geometry,
+    Instances,
+    Attributes,
+}
+
+impl DrawState {
+    fn set_vertex_buffer(
+        &mut self,
+        render_pass: &RenderPassEncoder,
+        slot: u32,
+        kind: DrawBuffer,
+        buffer: &web_sys::GpuBuffer,
+        offset: usize,
+    ) {
+        let bound = &mut self.vertex_buffers[slot as usize];
+        if *bound != Some((kind, offset)) {
+            *bound = Some((kind, offset));
+            render_pass.set_vertex_buffer(slot, buffer, Some(offset as u64), None);
+        }
     }
 }

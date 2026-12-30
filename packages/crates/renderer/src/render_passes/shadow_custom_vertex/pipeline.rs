@@ -36,10 +36,10 @@ use crate::pipeline_layouts::{PipelineLayoutCacheKey, PipelineLayoutKey};
 use crate::pipelines::render_pipeline::{RenderPipelineCacheKey, RenderPipelineKey};
 use crate::render_passes::geometry::bind_group::GeometryBindGroups;
 use crate::render_passes::geometry::custom_vertex_pipeline::CUSTOM_VERTEX_UV0_LOCATION;
-use crate::render_passes::geometry::pipeline::VERTEX_BUFFER_LAYOUT;
 use crate::render_passes::geometry::shader::cache_key::DynamicVertexShaderInfo;
 use crate::render_passes::shadow_masked::bind_group::ShadowMaskedBindGroup;
 use crate::render_passes::RenderPassInitContext;
+use crate::shadows::caster_vertex_buffer_layout;
 use crate::shadows::shader::custom_vertex_cache_key::ShaderCacheKeyShadowCustomVertex;
 
 /// Lookup key for one compiled custom-vertex shadow pipeline.
@@ -114,12 +114,15 @@ impl ShadowCustomVertexPipelines {
         masked_bind_group: &ShadowMaskedBindGroup,
         variant: &ShadowCustomVertexVariant,
     ) -> Result<()> {
+        // The forward path draws these casters from the transparency geometry.
+        let indexed_geometry = ctx.features.opaque_path.is_forward();
         let shader_cache = ShaderCacheKeyShadowCustomVertex {
             shader_id: variant.shader_id,
             dynamic_vertex: variant.dynamic_vertex.clone(),
             texture_pool_arrays_len: masked_bind_group.texture_pool_arrays_len,
             texture_pool_samplers_len: masked_bind_group.texture_pool_samplers_len,
             instancing_transforms: false,
+            indexed_geometry,
         };
         ctx.shaders
             .ensure_keys(ctx.gpu, vec![shader_cache.clone().into()])
@@ -139,6 +142,7 @@ impl ShadowCustomVertexPipelines {
                     self.pipeline_layout_key_storage,
                     cube_face,
                     double_sided,
+                    indexed_geometry,
                     ctx.features.depth(),
                 )
             })
@@ -251,6 +255,7 @@ fn build_shadow_custom_vertex_cache_key(
     pipeline_layout_key: PipelineLayoutKey,
     cube_face: bool,
     double_sided: bool,
+    indexed_geometry: bool,
     depth: crate::depth_convention::DepthConvention,
 ) -> RenderPipelineCacheKey {
     let front_face = if cube_face {
@@ -279,13 +284,13 @@ fn build_shadow_custom_vertex_cache_key(
 
     let multisample = MultisampleState::new().with_count(1);
 
-    // Slot 0: visibility geometry (locations 0-5). Slot 1: the uv0 buffer
+    // Slot 0: the geometry (locations 0-5). Slot 1: the uv0 buffer
     // (location 10). No instancing slot — non-instanced only.
     let mut key = RenderPipelineCacheKey::new(shader_key, pipeline_layout_key)
         .with_primitive(primitive)
         .with_depth_stencil(depth_stencil)
         .with_multisample(multisample);
-    key = key.with_push_vertex_buffer_layout(VERTEX_BUFFER_LAYOUT.clone());
+    key = key.with_push_vertex_buffer_layout(caster_vertex_buffer_layout(indexed_geometry));
     key = key.with_push_vertex_buffer_layout(uv0_vertex_buffer_layout());
     key
 }

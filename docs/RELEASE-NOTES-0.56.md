@@ -39,6 +39,15 @@ Only for code that reaches into the display pass itself: `ShaderCacheKeyDisplay`
 
 ### The forward path
 
+- **Faster with many draws**: 26% less time per frame with 2400 meshes on an M1 Max, and the same with few meshes and many
+  lights. The draw order groups meshes at about the same distance by pipeline and geometry, and what is already set is not
+  set again. [FORWARD.md](FORWARD.md#what-a-frame-costs) has the numbers, a comparison with three.js, and what an app can do.
+- **Materials without a normal map don't pay for one**: 4% less time per frame with many lights. Pipelines are made for one or
+  the other, so the first normal map of a scene that had none is one more pipeline.
+- **Shadows need no second copy of the geometry**: 168 bytes less per triangle that casts one. A mesh can now begin to cast
+  shadows after the load. Cutouts still have the copy, for the holes in their shadow.
+- **`RendererFeatures::forward_depth_prepass`**, off by default: draws the depth first, so that hidden surfaces are not shaded.
+  8% faster in the scene with many lights and four layers, 40% slower in the one with many draws. Measure before you use it.
 - **Custom materials with `AlphaMode::Mask` are cut out.** They were drawn solid there, with a warning. It works for alpha
   WGSL that reads only `input.uv`, `input.material` and `input.material_offset`. One that reads the triangle itself
   (`barycentric`, `triangle_indices`, the attribute offsets) is still drawn solid, and the warning says why.
@@ -46,4 +55,10 @@ Only for code that reaches into the display pass itself: `ShaderCacheKeyDisplay`
   material, or of one built-in family with the same features. The mesh used to disappear until its pipeline had been
   looked up again. Between materials that need different pipelines it still does.
 
-Only for code that builds one itself: `DynamicShaderInfo` has the new field `wgsl_alpha`.
+`RendererFeatures` has the field `forward_depth_prepass`: code that lists every field adds it, or ends with
+`..Default::default()`.
+
+Only for code that builds one itself: `DynamicShaderInfo` has the new field `wgsl_alpha`,
+`ShaderCacheKeyMaterialTransparent` has `tangents` and `prepass`, and `ShaderCacheKeyShadow` and
+`ShaderCacheKeyShadowCustomVertex` have `indexed_geometry`. The pipeline keys of the visibility path in `Renderable` are in
+`visibility_keys`. In renderer-core, a `ColorTargetState` whose write mask is empty now writes nothing instead of everything.

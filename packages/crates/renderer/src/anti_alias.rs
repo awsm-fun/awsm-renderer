@@ -887,58 +887,15 @@ impl AwsmRenderer {
         // ── Phase 5: transparent pipelines depend on per-mesh
         //    attributes AND AA settings — recompile every live
         //    mesh's variant. Batched inside `set_render_pipeline_keys_batched`.
-        let mut requests: Vec<
-            crate::render_passes::material_transparent::pipeline::TransparentMeshPipelineRequest,
-        > = Vec::new();
-        for (mesh_key, mesh) in self.meshes.iter() {
-            // Only transparent-pass meshes get a transparent pipeline — an
-            // opaque (incl. opaque-dynamic) material can't compile against the
-            // transparent fragment contract.
-            if !self.materials.wants_forward_pipeline(mesh.material_key) {
-                continue;
-            }
-            // A mesh added during an open load (`begin_load`, before
-            // `commit_load`) has no geometry resource yet: the commit resolves
-            // it and then warms its transparent pipeline for the AA mode that
-            // is current by then. Skip it here; asking for its buffer info
-            // fails with `MeshNotFound` and aborts this setter half-way (the
-            // effects pipelines are then never rebuilt for the new mode).
-            if self.meshes.resource_key(mesh_key).is_err() {
-                continue;
-            }
-            let buffer_info_key = self.meshes.buffer_info_key(mesh_key)?;
-            let writes_depth = self.materials.transparent_writes_depth(mesh.material_key);
-            let (base, pbr_features) = self.materials.transparent_variant(mesh.material_key);
-            let dynamic_shader_id = matches!(base, crate::dynamic_materials::ShadingBase::Custom)
-                .then(|| self.materials.shader_id(mesh.material_key));
-            let dynamic_shader =
-                dynamic_shader_id.and_then(|id| self.dynamic_materials.shader_info_for(id));
-            // A mesh can outlive its custom material's registration (the
-            // material was unregistered while the mesh awaits teardown).
-            // Without the registration there is no `MaterialData` struct to
-            // emit, and the shader would fail to compile ("unresolved type
-            // 'MaterialData'") — failing the whole batch, i.e. every other
-            // mesh's pipeline too. Leave that one mesh without a pipeline.
-            if dynamic_shader_id.is_some() && dynamic_shader.is_none() {
-                continue;
-            }
-            let dynamic_vertex_shader =
-                dynamic_shader_id.and_then(|id| self.dynamic_materials.vertex_shader_info_for(id));
-            requests.push(
-                crate::render_passes::material_transparent::pipeline::TransparentMeshPipelineRequest {
-                    mesh,
-                    mesh_key,
-                    buffer_info_key,
-                    writes_depth,
-                    opaque: self.materials.is_forward_opaque(mesh.material_key),
-                    base,
-                    pbr_features,
-                    dynamic_shader_id,
-                    dynamic_shader,
-                    dynamic_vertex_shader,
-                },
-            );
-        }
+        //    A mesh added during an open load (`begin_load`, before
+        //    `commit_load`) has no geometry yet and is left out: the commit
+        //    warms its pipeline for the AA mode that is current by then.
+        let requests =
+            crate::render_passes::material_transparent::pipeline::TransparentMeshPipelineRequest::for_all_meshes(
+                &self.meshes,
+                &self.materials,
+                &self.dynamic_materials,
+            )?;
         self.render_passes
             .material_transparent
             .pipelines
@@ -949,14 +906,12 @@ impl AwsmRenderer {
                 &mut self.pipelines,
                 &self.render_passes.material_transparent.bind_groups,
                 &self.pipeline_layouts,
-                &self.meshes.buffer_infos,
                 &self.anti_aliasing,
-                &self.textures,
                 &self.render_textures.formats,
-                self.features.depth().compare(),
-                self.features.reverse_z,
+                &self.features,
             )
             .await?;
+        self.ensure_forward_prepass().await?;
 
         // ── Phase 6: effects pass (post-processing) — its own
         //    batched ensure inside `set_render_pipeline_keys`.

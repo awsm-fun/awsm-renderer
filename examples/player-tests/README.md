@@ -35,6 +35,16 @@ URL params: `?bundles=<origin>` (default `http://localhost:9084`),
 (cluster-streaming flags for `lod-nanite`, mirroring the editor's — they feed
 `RendererFeatures::cluster_streaming_budget`, the loader's budget hook).
 
+## How long a frame takes
+
+`?bench=draws` and `?bench=lights` measure two scenes instead of running the checks, and need no
+bundles; `three-bench.html?bench=…` (`&renderer=webgl`) draws the same with three.js. The parameters
+are described in [`src/bench.rs`](src/bench.rs), results in [`docs/FORWARD.md`](../../docs/FORWARD.md).
+
+Build with `--release`, and compare numbers of one machine only. Nothing else may use the GPU, also
+no other tab of the page. To measure on a phone: `trunk serve --release`, `adb reverse tcp:9091 tcp:9091`, and
+open `http://localhost:9091/?bench=draws` there.
+
 ## The checks
 
 Scene list + expectations are parametrized in `src/checks.rs` (`SCENES`).
@@ -51,7 +61,7 @@ Every scene gets a **fresh renderer + device** (cold, isolated loads).
 | `lod-tri-drop` | lod-classic: camera frames the LOD chain's base mesh (from `renderer.lod` + its world AABB — the scene bounds are floor-dominated, and selection is distance-to-object) at 2× its radius, then steps out (8/20/60/200×) until the selection reroutes to a coarser level; asserts the level index rises AND `visible_triangle_count` (the counter the editor status bar reads) drops. |
 | `aa-switch-during-load` | Four quads (two blended) declared into an OPEN load; `set_anti_aliasing(none)` before the commit, then live TAA native → TAA 0.67 → MSAA, each with a `commit_load` + 4 frames: every setter and commit succeeds, every transparent mesh has a pipeline, and no GPU validation error is raised. Locks the model tester's `MeshNotFound` on a non-MSAA start with transparent meshes. |
 | `gpu-written-textures` | `add_gpu_written`: a written texture keeps its pixels when another of its size is added (the array is reallocated), a new one starts zeroed, and a layer recycled from a removed one is zeroed without moving its neighbours' texture. |
-| `shadows-after-commit`, `…:live-light` | A casting light declared before the commit draws its shadow with no other call. One switched to casting live shows no shadow and no false darkening until `ensure_shadow_pipelines_compiled`, then its shadow. |
+| `shadows-after-commit`, `…:live-light`, `…:forward`, `…:forward-live-light` | A casting light declared before the commit draws its shadow with no other call. One switched to casting live shows no shadow and no false darkening until `ensure_shadow_pipelines_compiled`, then its shadow. On the forward path, the mesh begins to cast only after the commit. |
 | `app-gpu-timing` | A compute pass in the app's own encoder, submitted before `render()`, gets a row in `gpu_timing_stats()` and counts toward `Frame`. Passes as "skipped" without `timestamp-query`. |
 | `gpu-written-buffers` | `add_gpu_written_buffer`: zeroed at first, then what compute wrote survives the pool growing and the CPU slot beside it being edited (one word at an offset, 33 disjoint words, every word, a longer array); a write to the replaced buffer is a validation error, a removed key is refused, a recycled slice is zeroed. |
 | `gpu-written-buffers:moves-<opaque\|mask\|blend>` | Two materials of one shader, each with its own buffer: compute moves their quads apart, and both the pictures and the shadows leave the old place for the new one (blended surfaces cast none). One quad also grows by a different offset per corner. |
@@ -59,6 +69,7 @@ Every scene gets a **fresh renderer + device** (cold, isolated loads).
 | `gpu-written-buffers:velocity-<path>` | TAA motion vectors of an opaque and a masked quad under a still camera, on each velocity path: zero in the first frame, `A → B`, zero while the simulation is skipped, `B → C` (the pool grows in between), zero for an announced jump and for a surface at rest. |
 | `raw-mesh-uvs-and-colors` | A raw mesh with two UV sets and vertex colours, once in the opaque and once in the transparent pass: `material_uv` and `material_vertex_color` give each its own gradient, the same in both. `:late` adds the mesh to a running empty scene, so the prep textures are replaced by ones with more layers. |
 | `normals-survive-the-gbuffer` | An opaque material is given the normal and tangent its quad was authored with, along the axes, with x or y exactly 0, and close to -Z, where the octahedral encoding and the tangent basis have their special cases. Two quads have a small scale: (0.001, 0.001, 0.005) and 1e-5. |
+| `forward-live-changes`, `…:no-msaa`, `…:prepass` | The forward path: meshes added, materials swapped, edited, removed and broken, a cutout, a normal map for a material that had none, instancing and an MSAA change on a running scene all show, with no GPU validation error. `:prepass` is the same with `forward_depth_prepass`. |
 | `grade-live-changes` | The colour grade's LUT and shader come, go and are replaced on a running scene. A shader that cannot be used is an error both times it is set, and the next frame has the look from before, with no GPU validation error. |
 
 A failed load fails its dependent checks with a "skipped" detail, so the

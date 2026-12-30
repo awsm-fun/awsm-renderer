@@ -80,7 +80,8 @@ Two geometry streams, chosen per mesh by its material's pass:
   pipeline.
 - **Transparency geometry** (40 bytes / vertex, *non-exploded*, shared via the
   index buffer): `position(12) | normal(12) | tangent(16)`. Feeds the forward
-  transparent pass.
+  transparent pass. With `OpaquePath::Forward` every mesh has it, opaque ones
+  included, and the shadow passes draw from it too.
 
 A mesh gets visibility geometry, transparency geometry, or — never *both* as a
 duplicate of the same surface:
@@ -89,6 +90,10 @@ duplicate of the same surface:
 |--------------------------|-------------------|
 | opaque / **mask**        | visibility only   |
 | transmission / blend     | transparency only |
+
+On the forward path, a **mask** mesh that casts shadows has both: the holes in
+its shadow need the visibility geometry. Everything else has transparency
+geometry only ([FORWARD.md](FORWARD.md)).
 
 `mask` (glTF `alphaMode = MASK`) is alpha-tested **opaque**, so it takes the
 visibility path (see "Masked materials" below) — *not* the transparency path.

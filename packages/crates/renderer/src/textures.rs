@@ -392,56 +392,13 @@ impl AwsmRenderer {
         // -----------------------------------------------------------
         use crate::render_passes::material_transparent::pipeline::TransparentMeshPipelineRequest;
 
-        // Build one request per mesh. The previous OR-style dedup
-        // ("skip if buffer_info OR material was already seen") was a
-        // pre-existing bug — for mesh sets like (A,M1), (B,M2),
-        // (A,M2), (B,M1) it skips the third / fourth pair even
-        // though they produce different pipeline cache keys (e.g.
-        // when M1 and M2 differ in `writes_depth`), leaving
-        // those meshes with stale pipeline-key map entries after
-        // the layout change. `Shaders::ensure_keys` and
-        // `RenderPipelines::ensure_keys` both dedupe internally by
-        // their cache keys, so the cost of sending all meshes is
-        // just a couple of extra hash probes per mesh.
-        let mut transparent_requests: Vec<TransparentMeshPipelineRequest> = Vec::new();
-        for (mesh_key, mesh) in self.meshes.iter() {
-            // Only transparent-pass meshes get a transparent pipeline — an
-            // opaque (incl. opaque-dynamic) material can't compile against the
-            // transparent fragment contract.
-            if !self.materials.wants_forward_pipeline(mesh.material_key) {
-                continue;
-            }
-            let buffer_info_key = self.meshes.buffer_info_key(mesh_key)?;
-            let writes_depth = self.materials.transparent_writes_depth(mesh.material_key);
-            let (base, pbr_features) = self.materials.transparent_variant(mesh.material_key);
-            let dynamic_shader_id = matches!(base, crate::dynamic_materials::ShadingBase::Custom)
-                .then(|| self.materials.shader_id(mesh.material_key));
-            let dynamic_shader =
-                dynamic_shader_id.and_then(|id| self.dynamic_materials.shader_info_for(id));
-            // A mesh can outlive its custom material's registration (the
-            // material was unregistered while the mesh awaits teardown).
-            // Without the registration there is no `MaterialData` struct to
-            // emit, and the shader would fail to compile ("unresolved type
-            // 'MaterialData'") — failing the whole batch, i.e. every other
-            // mesh's pipeline too. Leave that one mesh without a pipeline.
-            if dynamic_shader_id.is_some() && dynamic_shader.is_none() {
-                continue;
-            }
-            let dynamic_vertex_shader =
-                dynamic_shader_id.and_then(|id| self.dynamic_materials.vertex_shader_info_for(id));
-            transparent_requests.push(TransparentMeshPipelineRequest {
-                mesh,
-                mesh_key,
-                buffer_info_key,
-                writes_depth,
-                opaque: self.materials.is_forward_opaque(mesh.material_key),
-                base,
-                pbr_features,
-                dynamic_shader_id,
-                dynamic_shader,
-                dynamic_vertex_shader,
-            });
-        }
+        // One request per mesh: `Shaders::ensure_keys` and
+        // `RenderPipelines::ensure_keys` both dedupe by their cache keys.
+        let transparent_requests = TransparentMeshPipelineRequest::for_all_meshes(
+            &self.meshes,
+            &self.materials,
+            &self.dynamic_materials,
+        )?;
 
         let mut all_shader_keys: Vec<crate::shaders::ShaderCacheKey> = Vec::new();
         {
@@ -486,12 +443,11 @@ impl AwsmRenderer {
         }
         all_shader_keys.extend(
             crate::render_passes::material_transparent::pipeline::MaterialTransparentPipelines::shader_cache_keys_for_requests(
-                transparent_requests.iter(),
+                &transparent_requests,
                 &self.render_passes.material_transparent.bind_groups,
-                &self.meshes.buffer_infos,
                 &self.anti_aliasing,
-                self.features.reverse_z,
-            )?
+                &self.features,
+            )
             .into_iter()
             .map(crate::shaders::ShaderCacheKey::from),
         );
@@ -552,14 +508,12 @@ impl AwsmRenderer {
             .pipelines
             .pipeline_cache_keys_for_requests(
                 &self.gpu,
-                transparent_requests.iter(),
+                &transparent_requests,
                 &mut self.shaders,
                 &self.render_passes.material_transparent.bind_groups,
-                &self.meshes.buffer_infos,
                 &self.anti_aliasing,
                 &self.render_textures.formats,
-                self.features.depth().compare(),
-                self.features.reverse_z,
+                &self.features,
             )
             .await?;
 
@@ -619,6 +573,7 @@ impl AwsmRenderer {
             .material_transparent
             .pipelines
             .install_per_mesh_keys(mesh_keys, transparent_pipeline_keys);
+        self.ensure_forward_prepass().await?;
 
         // -----------------------------------------------------------
         // Masked (alpha-tested) geometry — rebuild against the new pool

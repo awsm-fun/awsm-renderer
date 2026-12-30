@@ -499,6 +499,8 @@ AwsmRendererBuilder::new(gpu)
 |---|---|---|---|
 | `with_preallocation(Preallocation { .. })` | preallocation.rs | small buffers, no shadow maps | Starting sizes of the geometry buffers, and shadow maps to make in the first frame. Avoids growing while the game runs, for memory you know you need. |
 | `RendererFeatures::gpu_culling` | features.rs | `false` | Enables HZB + occlusion cull + drawIndirect. Worth it ≥ 500-mesh scenes; small net loss below that. |
+| `RendererFeatures::opaque_path` | features.rs | `Visibility` | `Forward` draws and shades opaque meshes directly: one pass, for few lights and little overlap. See [FORWARD.md](FORWARD.md). |
+| `RendererFeatures::forward_depth_prepass` | features.rs | `false` | Forward path only. Worth it with much overlap and expensive materials; a clear loss with many draws. |
 | `RendererFeatures::decals` | features.rs | `false` | Allocates ~33 MB at 4K. Required for `insert_decal`. |
 | `RendererFeatures::coverage_lod` | features.rs | `false` | Allocates the per-mesh-pixel-coverage producer + readback buffer. Consumers (skin-skip, cheap-material LOD) are currently parked. |
 | `RendererFeatures::indirect_first_instance` | features.rs | `FeatureToggle::Auto` | Resolves at device creation. `On` requires the WebGPU feature; `Off` forces the portable uniform-with-dynamic-offset path. See §2.1. |

@@ -118,9 +118,9 @@ pub enum GeometryKind {
 /// to each geometry to decide what to build.
 ///
 /// Under [`OpaquePath::Forward`](crate::features::OpaquePath::Forward) (`forward`)
-/// everything is drawn from the transparency geometry. An opaque mesh that
-/// casts shadows still needs the visibility geometry, which is what the shadow
-/// passes draw.
+/// everything is drawn from the transparency geometry, shadows too. Only a
+/// cutout that casts shadows also needs the visibility geometry: its shadow
+/// pass finds the texture coordinates through the triangle.
 pub fn geometry_kind(
     material: &Material,
     is_hud: bool,
@@ -128,7 +128,7 @@ pub fn geometry_kind(
     casts_shadows: bool,
 ) -> GeometryKind {
     if forward {
-        if casts_shadows && !material.is_transparency_pass() {
+        if casts_shadows && material.alpha_mask().is_some() && !material.is_transparency_pass() {
             GeometryKind::Both
         } else {
             GeometryKind::Transparency
@@ -220,10 +220,16 @@ mod tests {
             geometry_kind(&blend, false, true, true),
             GeometryKind::Transparency
         );
-        // The shadow passes draw visibility geometry.
         assert_eq!(
             geometry_kind(&opaque, false, true, true),
-            GeometryKind::Both
+            GeometryKind::Transparency
+        );
+        // The shadow of a cutout reads the visibility geometry.
+        let mask = pbr(MaterialAlphaMode::Mask { cutoff: 0.5 });
+        assert_eq!(geometry_kind(&mask, false, true, true), GeometryKind::Both);
+        assert_eq!(
+            geometry_kind(&mask, false, true, false),
+            GeometryKind::Transparency
         );
     }
 

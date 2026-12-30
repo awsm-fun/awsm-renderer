@@ -4,7 +4,9 @@ use askama::Template;
 
 use crate::{
     dynamic_materials::ShadingBase,
-    render_passes::material_transparent::shader::cache_key::ShaderCacheKeyMaterialTransparent,
+    render_passes::material_transparent::shader::cache_key::{
+        PrepassRole, ShaderCacheKeyMaterialTransparent,
+    },
     shaders::{AwsmShaderError, Result},
 };
 
@@ -108,6 +110,8 @@ pub struct ShaderTemplateTransparentMaterialIncludes {
     /// cache key's `reactive`; the HUD after the resolve renders at output
     /// size and needs none). `false` keeps the pre-TAA `textureSample`.
     pub taa_mip_bias: bool,
+    /// See [`ShaderCacheKeyMaterialTransparent::tangents`].
+    pub tangents: bool,
 }
 impl ShaderTemplateTransparentMaterialIncludes {
     /// Creates include template data from the cache key.
@@ -116,6 +120,7 @@ impl ShaderTemplateTransparentMaterialIncludes {
             max_morph_unroll: 2,
             max_skin_unroll: 2,
             taa_mip_bias: cache_key.reactive,
+            tangents: cache_key.tangents,
             instancing_transforms: cache_key.instancing_transforms,
             texture_pool_arrays_len: cache_key.texture_pool_arrays_len,
             texture_pool_samplers_len: cache_key.texture_pool_samplers_len,
@@ -290,6 +295,12 @@ pub struct ShaderTemplateTransparentMaterialVertex {
     /// TAA HUD after the resolve: project with the unjittered camera. See
     /// [`ShaderCacheKeyMaterialTransparent::hud_post`].
     pub hud_post: bool,
+    /// See [`ShaderCacheKeyMaterialTransparent::tangents`].
+    pub tangents: bool,
+    /// The depth prepass: output the position only.
+    pub depth_only: bool,
+    /// The position must be the same to the bit in the prepass and after it.
+    pub invariant_position: bool,
 }
 
 impl ShaderTemplateTransparentMaterialVertex {
@@ -324,6 +335,9 @@ impl ShaderTemplateTransparentMaterialVertex {
             // material declared a `custom_displace_vertex` body.
             has_custom_vertex: cache_key.dynamic_vertex_shader.is_some(),
             hud_post: cache_key.hud_post,
+            tangents: cache_key.tangents,
+            depth_only: cache_key.prepass == PrepassRole::DepthOnly,
+            invariant_position: cache_key.prepass != PrepassRole::None,
         }
     }
 }
@@ -374,6 +388,10 @@ pub struct ShaderTemplateTransparentMaterialFragment {
     pub forward_opaque: bool,
     /// The optional modules a custom material declared.
     pub inc: crate::dynamic_materials::ShaderIncludeFlags,
+    /// See [`ShaderCacheKeyMaterialTransparent::tangents`].
+    pub tangents: bool,
+    /// The depth prepass: no output.
+    pub depth_only: bool,
 }
 
 impl ShaderTemplateTransparentMaterialFragment {
@@ -422,6 +440,8 @@ impl ShaderTemplateTransparentMaterialFragment {
             hud_post: cache_key.hud_post,
             forward_opaque: cache_key.forward_opaque,
             inc: include_flags(cache_key),
+            tangents: cache_key.tangents,
+            depth_only: cache_key.prepass == PrepassRole::DepthOnly,
         }
     }
 

@@ -111,19 +111,22 @@ fn shadows() -> Vec<Case> {
     let masked = || shadow_masked_bind_group::group0_layout_entries(2, 2);
     let mut out = Vec::new();
     for instancing_transforms in [false, true] {
-        let key = ShaderCacheKeyShadow {
-            instancing_transforms,
-        };
-        let wgsl = ShaderTemplateShadow::try_from(&key)
-            .unwrap()
-            .into_source()
-            .unwrap();
-        out.push(case(
-            "shadow",
-            instancing_transforms,
-            shadow_view_layout_entries(),
-            wgsl,
-        ));
+        for (label, indexed_geometry) in [("shadow", false), ("shadow indexed", true)] {
+            let key = ShaderCacheKeyShadow {
+                instancing_transforms,
+                indexed_geometry,
+            };
+            let wgsl = ShaderTemplateShadow::try_from(&key)
+                .unwrap()
+                .into_source()
+                .unwrap();
+            out.push(case(
+                label,
+                instancing_transforms,
+                shadow_view_layout_entries(),
+                wgsl,
+            ));
+        }
         let key = ShaderCacheKeyShadowMasked {
             texture_pool_arrays_len: 2,
             texture_pool_samplers_len: 2,
@@ -138,18 +141,21 @@ fn shadows() -> Vec<Case> {
             .unwrap();
         out.push(case("shadow masked", instancing_transforms, masked(), wgsl));
     }
-    let key = ShaderCacheKeyShadowCustomVertex {
-        shader_id: MaterialShaderId::PBR,
-        dynamic_vertex: dynamic_vertex(),
-        texture_pool_arrays_len: 2,
-        texture_pool_samplers_len: 2,
-        instancing_transforms: false,
-    };
-    let wgsl = ShaderTemplateShadowCustomVertex::try_from(&key)
-        .unwrap()
-        .into_source()
-        .unwrap();
-    out.push(case("shadow hook", false, masked(), wgsl));
+    for (label, indexed_geometry) in [("shadow hook", false), ("shadow hook indexed", true)] {
+        let key = ShaderCacheKeyShadowCustomVertex {
+            shader_id: MaterialShaderId::PBR,
+            dynamic_vertex: dynamic_vertex(),
+            texture_pool_arrays_len: 2,
+            texture_pool_samplers_len: 2,
+            instancing_transforms: false,
+            indexed_geometry,
+        };
+        let wgsl = ShaderTemplateShadowCustomVertex::try_from(&key)
+            .unwrap()
+            .into_source()
+            .unwrap();
+        out.push(case(label, false, masked(), wgsl));
+    }
     let key = ShaderCacheKeyShadowMaskedCustomVertex {
         shader_id: MaterialShaderId::PBR,
         base: ShadingBase::Pbr,

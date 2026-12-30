@@ -27,6 +27,7 @@
 //!   mirroring the editor's flags; they feed
 //!   `RendererFeatures::cluster_streaming_budget` (the loader's budget hook).
 
+mod bench;
 mod checks;
 mod gpu_buffers;
 mod harness;
@@ -53,6 +54,17 @@ pub fn boot() -> Result<(), JsValue> {
         "/workers/basis-worker.js".to_string(),
         "/vendor/basis/basis_transcoder.js".to_string(),
     ));
+
+    // `?bench=draws|lights`: time the frames of a scene, see `bench.rs`.
+    if let Some(scene) = harness::url_flag_value("bench") {
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Err(e) = bench::run(&scene).await {
+                report::set_hud(&format!("bench: FAIL: {e:#}"));
+                web_sys::console::error_1(&format!("BENCH FAIL {e:#}").into());
+            }
+        });
+        return Ok(());
+    }
 
     // `?soak=<scene>` (default `ssr-arena`): idle-render one bundle through the
     // player path forever, instead of the check suite. Lets `tools/soak/soak.mjs`
