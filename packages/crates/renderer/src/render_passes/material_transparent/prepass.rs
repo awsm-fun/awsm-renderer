@@ -95,7 +95,13 @@ impl ForwardDepthPrepass {
         let keys = pipelines
             .ensure_keys(gpu, shaders, pipeline_layouts, cache_keys)
             .await?;
-        self.pipelines = Some((target, [[keys[0], keys[1]], [keys[2], keys[3]]]));
+        let new = [[keys[0], keys[1]], [keys[2], keys[3]]];
+        if let Some((_, old)) = self.pipelines.replace((target, new)) {
+            // Reserved for a texture pool that has grown since: nothing would
+            // draw with them.
+            let stale = old.into_iter().flatten().filter(|key| !keys.contains(key));
+            pipelines.release_reserved(stale);
+        }
         Ok(())
     }
 

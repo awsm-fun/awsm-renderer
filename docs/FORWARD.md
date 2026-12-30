@@ -105,7 +105,7 @@ material that does more with it than multiply, such as squaring a baked light, s
 | TAA in the settings menu | An app that uses awsm-renderer-kit starts from `SettingsConfig::forward()` (kit 0.1.15), which leaves TAA out. The kit's default settings pick it on a desktop, and the app wouldn't start |
 | SSR | Stays off, with a warning. The rest of the post-processing works |
 | Hooks before the world pass | They run, but there is no scene depth yet, and `begin_world_geometry_extension_pass` is an error |
-| Turning on `cast_shadows` of a cutout after the load | The shadow has no holes, with a warning: they need geometry that is only made while loading. The same goes for a material that turns into a cutout later. Other meshes cast as usual |
+| Turning on `cast_shadows` of a cutout after the load | The shadow has no holes, with a warning: they need geometry that is only made while loading. The same goes, without a warning, for a mesh whose material turns into a cutout later. Other meshes cast as usual |
 | Contact shadows, soft shadow masks | Shadow maps work, the screen-space parts don't |
 | Smooth cutout edges | Alpha is tested once per pixel, not per MSAA sample, so the edge of a cutout is harder. Geometry edges are as smooth as on the other path |
 | Transmission | Refracts the environment, not the opaque meshes behind it |

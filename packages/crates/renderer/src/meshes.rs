@@ -22,7 +22,7 @@ use crate::bind_groups::{BindGroupCreate, BindGroups};
 use crate::bounds::Aabb;
 use crate::buffer::dynamic_storage::DynamicStorageBuffer;
 use crate::instances::Instances;
-use crate::materials::Materials;
+use crate::materials::{ForwardPipelineChange, ForwardPipelineTraits, Materials};
 use crate::meshes::buffer_info::MeshBufferVertexInfo;
 use crate::transforms::{Transform, TransformKey, Transforms};
 use crate::{AwsmRenderer, AwsmRendererLogging};
@@ -285,10 +285,14 @@ impl AwsmRenderer {
         }
         // Two looks of one shader (a team's home and away colours) are drawn
         // by one pipeline: keeping it, the mesh misses no frame.
-        let old_traits = self.materials.forward_pipeline_traits(old_material_key);
-        let same_pipeline = old_double_sided == mesh.double_sided
-            && old_traits.is_some()
-            && old_traits == self.materials.forward_pipeline_traits(new_material_key);
+        let change = if old_double_sided == mesh.double_sided {
+            ForwardPipelineTraits::change(
+                self.materials.forward_pipeline_traits(old_material_key),
+                self.materials.forward_pipeline_traits(new_material_key),
+            )
+        } else {
+            ForwardPipelineChange::Other
+        };
         self.meshes
             .refresh_meta_for_mesh_public(mesh_key, &self.materials, &self.transforms)?;
         // The spatial index mirrors the material's blend classification
@@ -297,9 +301,7 @@ impl AwsmRenderer {
         // actually flipped, bump the caster-set revision so cached per-view
         // shadow caster lists rebuild (same contract as a cast-flag flip in
         // `set_mesh_shadow_flags`).
-        if !same_pipeline {
-            self.drop_forward_pipeline(mesh_key);
-        }
+        self.apply_forward_pipeline_change(mesh_key, change);
         let blend_changed = self.materials.is_transparency_pass(old_material_key)
             != self.materials.is_transparency_pass(new_material_key);
         self.sync_spatial_for_mesh(mesh_key);
@@ -517,6 +519,27 @@ impl AwsmRenderer {
                 .pipelines
                 .remove_render_pipeline_key(mesh_key);
             self.hud_resolve.forget(mesh_key);
+        }
+    }
+
+    /// Forward path: what a change of the mesh's material means for its
+    /// pipeline.
+    pub(crate) fn apply_forward_pipeline_change(
+        &mut self,
+        mesh_key: MeshKey,
+        change: ForwardPipelineChange,
+    ) {
+        match change {
+            ForwardPipelineChange::None => {}
+            // Drawn without its normal map until the pipeline with it is there.
+            ForwardPipelineChange::GainsTangents => {
+                self.render_passes
+                    .material_transparent
+                    .pipelines
+                    .mark_outdated(mesh_key);
+                self.hud_resolve.forget(mesh_key);
+            }
+            ForwardPipelineChange::Other => self.drop_forward_pipeline(mesh_key),
         }
     }
 
@@ -1325,14 +1348,18 @@ impl Meshes {
                 }
             });
 
+            // A mirrored mesh: turn its triangles around in the index buffer, so
+            // that every pass that draws or reads through it agrees.
+            let (indices, attribute_index_bytes) = source.counter_clockwise_indices();
+
             // Pack exactly the needed representation(s), once each.
             let visibility_bytes = want_visibility.then(|| {
                 crate::mesh_pack::pack_visibility_bytes(
                     &source.positions,
                     &source.normals,
                     tangents.as_deref(),
-                    &source.indices,
-                    source.front_face,
+                    &indices,
+                    awsm_renderer_core::pipeline::primitive::FrontFace::Ccw,
                 )
             });
             let transparency_bytes = want_transparency.then(|| {
@@ -1385,7 +1412,7 @@ impl Meshes {
                 visibility_bytes.as_deref(),
                 transparency_bytes.as_deref(),
                 &source.custom_attribute_bytes,
-                &source.attribute_index_bytes,
+                &attribute_index_bytes,
                 source.aabb.clone(),
                 source.geometry_morph_key,
                 source.material_morph_key,

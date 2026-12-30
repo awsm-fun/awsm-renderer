@@ -4691,6 +4691,24 @@ async fn forward_live_changes(msaa: bool, prepass: bool) -> Result<String> {
         shows(r, &canvas, "after a removed material", BLUE).await?;
         r.remove_mesh(front);
 
+        // Mirrored by its transform, and one-sided: its front still faces us.
+        let mirrored = r.register_geometry(quad(1.0).into_geometry_source(FrontFace::Cw));
+        let transform = r.transforms.insert(
+            Transform {
+                scale: Vec3::new(-1.0, 1.0, 1.0),
+                ..at(0.3)
+            },
+            None,
+        );
+        let mirrored = r
+            .add_mesh(mirrored, green, transform, AddMeshOpts::default())
+            .map_err(|e| anyhow!("add_mesh: {e}"))?;
+        r.commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+        shows(r, &canvas, "a mirrored quad", GREEN).await?;
+        r.remove_mesh(mirrored);
+
         // Declared, not committed: it is not there yet, and the frame goes on.
         let geometry = r.register_geometry(quad(1.0).into_geometry_source(FrontFace::Ccw));
         let transform = r.transforms.insert(at(0.5), None);
@@ -4760,6 +4778,19 @@ async fn forward_live_changes(msaa: bool, prepass: bool) -> Result<String> {
                 material.normal_tex = Some(normal_map.clone());
             }
         });
+        // Drawn with the old pipeline until the new one is there: never missing,
+        // which would show the green quad behind it.
+        r.render(None).map_err(|e| anyhow!("render: {e}"))?;
+        let pixel = read_canvas_pixel(
+            &canvas,
+            canvas.width() as i32 / 2,
+            canvas.height() as i32 / 2,
+        )?;
+        if pixel[RED] < pixel[GREEN].saturating_add(40) {
+            return Err(anyhow!(
+                "a quad that gets a normal map misses a frame, rgba{pixel:?}"
+            ));
+        }
         shows(r, &canvas, "its normal map, added live", BLUE).await?;
         r.remove_mesh(front);
         r.remove_light(light);
@@ -4799,7 +4830,7 @@ async fn forward_live_changes(msaa: bool, prepass: bool) -> Result<String> {
         return Err(anyhow!("GPU validation error: {message}"));
     }
     Ok(
-        "meshes added, materials swapped and edited, instancing, a cutout, a broken material, a normal map, an MSAA change: all as they should"
+        "meshes added, materials swapped and edited, instancing, a cutout, a mirrored mesh, a broken material, a normal map, an MSAA change: all as they should"
             .to_string(),
     )
 }

@@ -48,6 +48,8 @@ use crate::shaders::{ShaderKey, Shaders};
 pub struct MaterialTransparentPipelines {
     pipeline_layout_key: PipelineLayoutKey,
     render_pipeline_keys: SecondaryMap<MeshKey, RenderPipelineKey>,
+    /// Meshes that are drawn with their pipeline while a better one is made.
+    outdated: SecondaryMap<MeshKey, ()>,
 }
 
 impl MaterialTransparentPipelines {
@@ -77,6 +79,7 @@ impl MaterialTransparentPipelines {
         Ok(Self {
             pipeline_layout_key,
             render_pipeline_keys: SecondaryMap::new(),
+            outdated: SecondaryMap::new(),
         })
     }
 
@@ -165,7 +168,19 @@ impl MaterialTransparentPipelines {
     ) {
         for (mesh_key, pipeline_key) in mesh_keys.into_iter().zip(pipeline_keys) {
             self.render_pipeline_keys.insert(mesh_key, pipeline_key);
+            self.outdated.remove(mesh_key);
         }
+    }
+
+    /// Whether the mesh has no pipeline, or one that is to be replaced.
+    pub(crate) fn wants_pipeline(&self, mesh_key: MeshKey) -> bool {
+        !self.render_pipeline_keys.contains_key(mesh_key) || self.outdated.contains_key(mesh_key)
+    }
+
+    /// Asks for another pipeline for the mesh, and draws it with the one it has
+    /// until then.
+    pub(crate) fn mark_outdated(&mut self, mesh_key: MeshKey) {
+        self.outdated.insert(mesh_key, ());
     }
 
     /// Creates the pipelines of `requests` and files them under their meshes:
@@ -243,11 +258,15 @@ impl MaterialTransparentPipelines {
     pub fn clone_render_pipeline_key(&mut self, from: MeshKey, to: MeshKey) {
         if let Some(key) = self.render_pipeline_keys.get(from).cloned() {
             self.render_pipeline_keys.insert(to, key);
+            if self.outdated.contains_key(from) {
+                self.outdated.insert(to, ());
+            }
         }
     }
 
     /// Removes the cached render pipeline key for a mesh, if present.
     pub fn remove_render_pipeline_key(&mut self, mesh_key: MeshKey) -> Option<RenderPipelineKey> {
+        self.outdated.remove(mesh_key);
         self.render_pipeline_keys.remove(mesh_key)
     }
 
@@ -260,6 +279,7 @@ impl MaterialTransparentPipelines {
     /// the dynamic-material pipeline-leak fix.
     pub fn clear_dynamic_pipelines(&mut self) {
         self.render_pipeline_keys.clear();
+        self.outdated.clear();
     }
 }
 

@@ -112,11 +112,8 @@ impl TaaReactiveSeed {
             PipelineLayoutCacheKey::new(vec![layout_key]),
         )?;
         let formats = &*ctx.render_texture_formats;
-        // Colour target 0 is the pass's colour attachment: left untouched.
-        // (Blend `0 * src + 1 * dst` rather than a zero write mask: the core
-        // `ColorTargetState` -> web_sys conversion skips `set_write_mask` for a
-        // mask of 0, so it silently becomes the default ALL. Pre-existing
-        // renderer-core footgun, listed by the lead.)
+        // Colour target 0 is the pass's colour attachment: left untouched
+        // (blend `0 * src + 1 * dst`).
         let keep = BlendComponent::new()
             .with_src_factor(BlendFactor::Zero)
             .with_dst_factor(BlendFactor::One)

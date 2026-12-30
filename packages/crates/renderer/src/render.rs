@@ -2686,8 +2686,7 @@ impl AwsmRenderer {
                         .render_passes
                         .material_transparent
                         .pipelines
-                        .get_render_pipeline_key(*mesh_key)
-                        .is_none()
+                        .wants_pipeline(*mesh_key)
             })
             .count();
         if !self.meshes.has_seen_hud() && unkeyed_world == 0 {
@@ -2720,8 +2719,7 @@ impl AwsmRenderer {
                 .render_passes
                 .material_transparent
                 .pipelines
-                .get_render_pipeline_key(mesh_key)
-                .is_none();
+                .wants_pipeline(mesh_key);
             if !mesh.hud && !unkeyed {
                 continue;
             }

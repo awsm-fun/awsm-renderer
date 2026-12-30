@@ -43,9 +43,11 @@ Only for code that reaches into the display pass itself: `ShaderCacheKeyDisplay`
   lights. The draw order groups meshes at about the same distance by pipeline and geometry, and what is already set is not
   set again. [FORWARD.md](FORWARD.md#what-a-frame-costs) has the numbers, a comparison with three.js, and what an app can do.
 - **Materials without a normal map don't pay for one**: 4% less time per frame with many lights. Pipelines are made for one or
-  the other, so the first normal map of a scene that had none is one more pipeline.
-- **Shadows need no second copy of the geometry**: 168 bytes less per triangle that casts one. A mesh can now begin to cast
+  the other, so the first normal map of a
+  scene that had none is one more pipeline. A mesh whose material gets one while running is drawn without it until then.
+- **Shadows need no second copy of the geometry**: 180 bytes less per triangle that casts one. A mesh can now begin to cast
   shadows after the load. Cutouts still have the copy, for the holes in their shadow.
+- **Mirrored glTF meshes** (a node with a negative scale) were drawn inside out. So were blended ones on the default path.
 - **`RendererFeatures::forward_depth_prepass`**, off by default: draws the depth first, so that hidden surfaces are not shaded.
   8% faster in the scene with many lights and four layers, 40% slower in the one with many draws. Measure before you use it.
 - **Custom materials with `AlphaMode::Mask` are cut out.** They were drawn solid there, with a warning. It works for alpha
@@ -61,4 +63,6 @@ Only for code that reaches into the display pass itself: `ShaderCacheKeyDisplay`
 Only for code that builds one itself: `DynamicShaderInfo` has the new field `wgsl_alpha`,
 `ShaderCacheKeyMaterialTransparent` has `tangents` and `prepass`, and `ShaderCacheKeyShadow` and
 `ShaderCacheKeyShadowCustomVertex` have `indexed_geometry`. The pipeline keys of the visibility path in `Renderable` are in
-`visibility_keys`. In renderer-core, a `ColorTargetState` whose write mask is empty now writes nothing instead of everything.
+`visibility_keys`, and it can no longer be built outside of the renderer. `push_material_transparent_pass_commands` takes a
+`DrawState`, `MaterialTransparentRenderPass` has `prepass`, `TransparentMeshPipelineRequest::new` replaces building one by
+hand, and `set_render_pipeline_key` is gone (use `set_render_pipeline_keys_batched`). In renderer-core, a `ColorTargetState` whose write mask is empty now writes nothing instead of everything.
