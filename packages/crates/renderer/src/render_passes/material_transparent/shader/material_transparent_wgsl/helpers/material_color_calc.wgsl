@@ -182,6 +182,10 @@ fn pbr_normal(
     world_tangent: vec4<f32>,  // w = handedness (+1 or -1)
     fragment_input: FragmentInput
 ) -> vec3<f32> {
+    {% if !tangents %}
+    // No normal map (see the cache key's `tangents`).
+    return normalize(world_normal);
+    {% else %}
     // Branchless: unbound slot = the 1x1 NEUTRAL flat normal (0.5, 0.5, 1)
     // → tangent (0,0,1) → tbn * (0,0,1) == N exactly.
     // Sample normal map and unpack from [0,1] to [-1,1] range
@@ -201,6 +205,7 @@ fn pbr_normal(
 
     // Transform tangent-space normal to world space
     return normalize(tbn * tangent_normal);
+    {% endif %}
 }
 
 // Sample occlusion texture and apply strength factor

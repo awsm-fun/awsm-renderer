@@ -936,6 +936,8 @@ return TransparentShadingOutput(vec4<f32>(color, alpha));
         let dyn_id = MaterialShaderId::from_dynamic_raw(MaterialShaderId::DYNAMIC_START);
 
         let key = ShaderCacheKeyMaterialTransparent {
+            tangents: true,
+            prepass: Default::default(),
             instancing_transforms: false,
             // 2 UV + 2 COLOR sets so the templated accessors emit real branches.
             attributes: ShaderMaterialVertexAttributes {
@@ -1003,6 +1005,8 @@ return TransparentShadingOutput(vec4<f32>(color, alpha));
         // block must emit nothing — no wrapper, no extra dispatch arm,
         // no MaterialData decl that doesn't belong on this pipeline.
         let key = ShaderCacheKeyMaterialTransparent {
+            tangents: true,
+            prepass: Default::default(),
             instancing_transforms: false,
             attributes: ShaderMaterialVertexAttributes::default(),
             texture_pool_arrays_len: 1,

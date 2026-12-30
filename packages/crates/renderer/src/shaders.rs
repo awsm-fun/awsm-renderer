@@ -674,6 +674,8 @@ mod stale_dynamic_set_tests {
             forward_opaque: false,
             pbr_features: 0,
             // What the transparent pass really passes: always 0.
+            tangents: true,
+            prepass: Default::default(),
             dispatch_hash: 0,
             dynamic_shader_id: custom,
             dynamic_shader: None,

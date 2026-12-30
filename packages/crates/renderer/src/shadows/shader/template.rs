@@ -17,6 +17,7 @@ use crate::{
 #[template(path = "shadow_wgsl/vertex.wgsl", whitespace = "minimize")]
 pub struct ShaderTemplateShadow {
     pub instancing_transforms: bool,
+    pub indexed_geometry: bool,
     pub max_morph_unroll: u32,
     pub max_skin_unroll: u32,
     /// INERT scaffolding for the programmable vertex-displacement hook
@@ -41,6 +42,7 @@ impl TryFrom<&ShaderCacheKeyShadow> for ShaderTemplateShadow {
     fn try_from(value: &ShaderCacheKeyShadow) -> Result<Self> {
         Ok(Self {
             instancing_transforms: value.instancing_transforms,
+            indexed_geometry: value.indexed_geometry,
             max_morph_unroll: 2,
             max_skin_unroll: 2,
             has_custom_vertex: false,

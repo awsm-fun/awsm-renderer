@@ -222,6 +222,48 @@ mod tests {
         assert_eq!(read_f32(36), 1.0); // tangent.w
     }
 
+    /// What a commit does with a mirrored mesh: the same corners in the same
+    /// order as when the packer turns the triangles around, and the attribute
+    /// indices agree with the barycentrics.
+    #[test]
+    fn turned_indices_give_the_order_of_a_clockwise_pack() {
+        use crate::raw_mesh::RawMeshData;
+        let data = RawMeshData {
+            positions: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 1.0, 0.0],
+            ],
+            normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
+            indices: vec![0, 1, 2, 2, 1, 3],
+            ..Default::default()
+        };
+        let source = data.into_geometry_source(FrontFace::Cw);
+        let (indices, bytes) = source.counter_clockwise_indices();
+        assert_eq!(*indices, [0, 2, 1, 2, 3, 1]);
+        let expected: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        assert_eq!(*bytes, expected[..]);
+        let vertices = |indices: &[u32], front_face| {
+            let packed = pack_visibility_bytes(
+                &source.positions,
+                &source.normals,
+                None,
+                indices,
+                front_face,
+            );
+            let record = packed.len() / indices.len();
+            packed
+                .chunks_exact(record)
+                .map(|v| v[record - 4..].to_vec())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            vertices(&indices, FrontFace::Ccw),
+            vertices(&source.indices, FrontFace::Cw)
+        );
+    }
+
     #[test]
     fn cw_front_face_swizzles_corners_and_barycentrics() {
         let (p, n, t, i) = tri();

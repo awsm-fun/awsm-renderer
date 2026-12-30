@@ -68,6 +68,49 @@ use awsm_renderer_materials::{
     unlit::UnlitMaterial,
 };
 
+/// See [`Materials::forward_pipeline_traits`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ForwardPipelineTraits {
+    shader_id: MaterialShaderId,
+    pbr_features: u32,
+    transparent: bool,
+    writes_depth: bool,
+    tangents: bool,
+}
+
+/// What a change of material means for a pipeline that was made for the old one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ForwardPipelineChange {
+    /// It still draws the mesh right. Also when the new material no longer reads
+    /// the tangent: the pipeline then samples a flat normal map.
+    None,
+    /// It draws the mesh, but without the new normal map.
+    GainsTangents,
+    /// It can't draw the mesh any more.
+    Other,
+}
+
+impl ForwardPipelineTraits {
+    pub(crate) fn change(before: Option<Self>, after: Option<Self>) -> ForwardPipelineChange {
+        match (before, after) {
+            (Some(before), Some(after))
+                if after
+                    == (Self {
+                        tangents: after.tangents,
+                        ..before
+                    }) =>
+            {
+                if after.tangents && !before.tangents {
+                    ForwardPipelineChange::GainsTangents
+                } else {
+                    ForwardPipelineChange::None
+                }
+            }
+            _ => ForwardPipelineChange::Other,
+        }
+    }
+}
+
 impl AwsmRenderer {
     /// Updates a material in place.
     pub fn update_material(&mut self, key: MaterialKey, f: impl FnMut(&mut Material)) {
@@ -85,7 +128,9 @@ impl AwsmRenderer {
         self.materials.mark_variants_dirty();
         // Forward path: the edit changed what its meshes' pipelines were made
         // for. Never on a plain parameter edit.
-        if self.materials.forward_pipeline_traits(key) != before {
+        let change =
+            ForwardPipelineTraits::change(before, self.materials.forward_pipeline_traits(key));
+        if before.is_some() && change != ForwardPipelineChange::None {
             let users: Vec<_> = self
                 .meshes
                 .iter()
@@ -93,7 +138,7 @@ impl AwsmRenderer {
                 .map(|(mesh_key, _)| mesh_key)
                 .collect();
             for mesh_key in users {
-                self.drop_forward_pipeline(mesh_key);
+                self.apply_forward_pipeline_change(mesh_key, change);
             }
         }
         // Its TAA temporal class changed (e.g. moved to a re-registered
@@ -401,6 +446,22 @@ impl Material {
                     awsm_renderer_materials::MaterialAlphaMode::Blend
                 )
             }
+        }
+    }
+
+    /// Whether the material's shading reads the tangent: for a normal map, for
+    /// anisotropy, or because its author's code may.
+    pub fn reads_tangents(&self) -> bool {
+        match self {
+            Material::Pbr(m) => {
+                m.normal_tex.is_some()
+                    || m.anisotropy.is_some()
+                    || m.clearcoat
+                        .as_ref()
+                        .is_some_and(|clearcoat| clearcoat.normal_tex.is_some())
+            }
+            Material::Unlit(_) | Material::Toon(_) | Material::FlipBook(_) => false,
+            Material::Custom(_) => true,
         }
     }
 
@@ -1028,16 +1089,25 @@ impl Materials {
     pub(crate) fn forward_pipeline_traits(
         &self,
         key: MaterialKey,
-    ) -> Option<(MaterialShaderId, u32, bool, bool)> {
+    ) -> Option<ForwardPipelineTraits> {
         if !self.forward_opaque || !self.lookup.contains_key(key) {
             return None;
         }
-        Some((
-            self.canonical_shader_id(key),
-            self.transparent_variant(key).1,
-            self.is_transparency_pass(key),
-            self.transparent_writes_depth(key),
-        ))
+        Some(ForwardPipelineTraits {
+            shader_id: self.canonical_shader_id(key),
+            pbr_features: self.transparent_variant(key).1,
+            transparent: self.is_transparency_pass(key),
+            writes_depth: self.transparent_writes_depth(key),
+            tangents: self.reads_tangents(key),
+        })
+    }
+
+    /// Whether the pipeline of the forward (transparent) pass gets the tangent
+    /// of the mesh, and with it the code of the normal map. On the visibility
+    /// path always: only blended meshes are drawn there, and a material can
+    /// get a normal map later without a new pipeline.
+    pub(crate) fn reads_tangents(&self, key: MaterialKey) -> bool {
+        !self.forward_opaque || self.lookup.get(key).is_none_or(Material::reads_tangents)
     }
 
     /// True when a mesh with this material needs a pipeline of the forward
@@ -1633,5 +1703,38 @@ mod masked_builtin_counts_tests {
         // Back to opaque: gone.
         counts.moved(masked_unlit, opaque);
         assert!(counts.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod forward_pipeline_change_tests {
+    use super::{ForwardPipelineChange, ForwardPipelineTraits, MaterialShaderId};
+
+    #[test]
+    fn a_normal_map_keeps_the_mesh_on_screen() {
+        let plain = ForwardPipelineTraits {
+            shader_id: MaterialShaderId::PBR,
+            pbr_features: 0,
+            transparent: false,
+            writes_depth: true,
+            tangents: false,
+        };
+        let mapped = ForwardPipelineTraits {
+            tangents: true,
+            ..plain
+        };
+        let glass = ForwardPipelineTraits {
+            transparent: true,
+            ..mapped
+        };
+        let change = |a, b| ForwardPipelineTraits::change(Some(a), Some(b));
+        assert_eq!(change(plain, plain), ForwardPipelineChange::None);
+        assert_eq!(change(plain, mapped), ForwardPipelineChange::GainsTangents);
+        assert_eq!(change(mapped, plain), ForwardPipelineChange::None);
+        assert_eq!(change(plain, glass), ForwardPipelineChange::Other);
+        assert_eq!(
+            ForwardPipelineTraits::change(None, Some(plain)),
+            ForwardPipelineChange::Other
+        );
     }
 }

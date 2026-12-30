@@ -47,6 +47,11 @@ pub struct ShaderCacheKeyShadowCustomVertex {
     /// custom-vertex path is non-instanced today (always `false`); the field is
     /// carried for parity with the plain + masked shadow variants.
     pub instancing_transforms: bool,
+    /// Whether the caster is drawn from the transparency geometry (one vertex
+    /// per vertex, indexed) instead of the visibility geometry (three per
+    /// triangle): the forward path, which has no other use for the latter.
+    /// Must match the pipeline's vertex-buffer layout.
+    pub indexed_geometry: bool,
 }
 
 impl From<ShaderCacheKeyShadowCustomVertex> for ShaderCacheKey {

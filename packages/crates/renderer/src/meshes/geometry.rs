@@ -8,6 +8,8 @@
 //! `VisibilityGeometryBufferNotFound` class. [`geometry_kind`] is the one function everything funnels
 //! through; the load transaction calls it at commit, against each geometry's final bound materials.
 
+use std::borrow::Cow;
+
 use awsm_renderer_core::pipeline::primitive::FrontFace;
 use slotmap::new_key_type;
 
@@ -54,7 +56,8 @@ pub struct GeometrySource {
     pub tangents: Option<Vec<[f32; 4]>>,
     /// Triangle indices into the per-vertex streams.
     pub indices: Vec<u32>,
-    /// Winding for the packed visibility stream.
+    /// Winding of the triangles in `indices`. `Cw` for a mesh that is mirrored by
+    /// its transform: the commit turns its triangles around.
     pub front_face: FrontFace,
     /// Pass-independent custom-attribute layout (UVs / colors / …), in
     /// declaration order. Becomes the mesh's `buffer_info.triangles.vertex_attributes`.
@@ -90,6 +93,28 @@ impl GeometrySource {
     pub fn triangle_count(&self) -> usize {
         self.indices.len() / 3
     }
+
+    /// The indices and [`attribute_index_bytes`](Self::attribute_index_bytes),
+    /// with each triangle turned around when the source is clockwise.
+    pub(crate) fn counter_clockwise_indices(&self) -> (Cow<'_, [u32]>, Cow<'_, [u8]>) {
+        if self.front_face != FrontFace::Cw {
+            return (
+                Cow::Borrowed(&self.indices),
+                Cow::Borrowed(&self.attribute_index_bytes),
+            );
+        }
+        let mut indices = self.indices.clone();
+        for triangle in indices.chunks_exact_mut(3) {
+            triangle.swap(1, 2);
+        }
+        let mut bytes = self.attribute_index_bytes.clone();
+        for triangle in bytes.chunks_exact_mut(12) {
+            let (_, last_two) = triangle.split_at_mut(4);
+            let (second, third) = last_two.split_at_mut(4);
+            second.swap_with_slice(third);
+        }
+        (Cow::Owned(indices), Cow::Owned(bytes))
+    }
 }
 
 /// Which pass-geometry representation(s) a mesh needs, derived from its material.
@@ -118,9 +143,9 @@ pub enum GeometryKind {
 /// to each geometry to decide what to build.
 ///
 /// Under [`OpaquePath::Forward`](crate::features::OpaquePath::Forward) (`forward`)
-/// everything is drawn from the transparency geometry. An opaque mesh that
-/// casts shadows still needs the visibility geometry, which is what the shadow
-/// passes draw.
+/// everything is drawn from the transparency geometry, shadows too. Only a
+/// cutout that casts shadows also needs the visibility geometry: its shadow
+/// pass finds the texture coordinates through the triangle.
 pub fn geometry_kind(
     material: &Material,
     is_hud: bool,
@@ -128,7 +153,7 @@ pub fn geometry_kind(
     casts_shadows: bool,
 ) -> GeometryKind {
     if forward {
-        if casts_shadows && !material.is_transparency_pass() {
+        if casts_shadows && material.alpha_mask().is_some() && !material.is_transparency_pass() {
             GeometryKind::Both
         } else {
             GeometryKind::Transparency
@@ -220,10 +245,16 @@ mod tests {
             geometry_kind(&blend, false, true, true),
             GeometryKind::Transparency
         );
-        // The shadow passes draw visibility geometry.
         assert_eq!(
             geometry_kind(&opaque, false, true, true),
-            GeometryKind::Both
+            GeometryKind::Transparency
+        );
+        // The shadow of a cutout reads the visibility geometry.
+        let mask = pbr(MaterialAlphaMode::Mask { cutoff: 0.5 });
+        assert_eq!(geometry_kind(&mask, false, true, true), GeometryKind::Both);
+        assert_eq!(
+            geometry_kind(&mask, false, true, false),
+            GeometryKind::Transparency
         );
     }
 

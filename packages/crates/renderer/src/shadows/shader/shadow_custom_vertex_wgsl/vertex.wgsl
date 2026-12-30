@@ -45,13 +45,16 @@ struct ApplyVertexInput {
 struct VertexInput {
     @builtin(vertex_index) vertex_index: u32,
     @location(0) position: vec3<f32>,
-    // Locations 1..=4 are declared because the visibility-geometry vertex buffer
-    // layout includes them; only 0 + 5 are read.
+    {% if !indexed_geometry %}
+    // Unused: declared because the visibility geometry's layout has them.
     @location(1) triangle_index: u32,
     @location(2) barycentric: vec2<f32>,
+    {% endif %}
     @location(3) normal: vec3<f32>,
     @location(4) tangent: vec4<f32>,
+    {% if !indexed_geometry %}
     @location(5) original_vertex_index: u32,
+    {% endif %}
     {% if instancing_transforms %}
     @location(6) instance_transform_row_0: vec4<f32>,
     @location(7) instance_transform_row_1: vec4<f32>,
@@ -74,7 +77,8 @@ fn vert_main(
     {% endif %}
 
     var av_in: ApplyVertexInput;
-    av_in.vertex_index = input.original_vertex_index;
+    let original_vertex_index = input.{% if indexed_geometry %}vertex_index{% else %}original_vertex_index{% endif %};
+    av_in.vertex_index = original_vertex_index;
     av_in.position = input.position;
     av_in.normal = input.normal;
     av_in.tangent = input.tangent;
@@ -114,7 +118,7 @@ fn vert_main(
     for (var _i = 0u; _i < 4u; _i = _i + 1u) {
         _cv_uv[_i] = select(
             vec2<f32>(0.0, 0.0),
-            _mask_uv_per_vertex(_cv_data_offset, _i, input.original_vertex_index, _cv_stride, _mm.uv_sets_index),
+            _mask_uv_per_vertex(_cv_data_offset, _i, original_vertex_index, _cv_stride, _mm.uv_sets_index),
             _i < _cv_uv_count,
         );
     }

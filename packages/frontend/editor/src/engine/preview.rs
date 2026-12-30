@@ -266,6 +266,7 @@ pub(super) async fn build_renderer(
             reverse_z: super::context::reverse_z_flag(),
             // The same path as the main viewport.
             opaque_path: awsm_renderer::features::OpaquePath::Visibility,
+            forward_depth_prepass: false,
             gpu_culling: false,
             decals: false,
             coverage_lod: false,

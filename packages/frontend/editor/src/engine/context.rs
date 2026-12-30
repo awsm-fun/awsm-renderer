@@ -266,6 +266,7 @@ fn editor_features() -> RendererFeatures {
         reverse_z: reverse_z_flag(),
         // Picking and decals read the visibility buffer.
         opaque_path: awsm_renderer::features::OpaquePath::Visibility,
+        forward_depth_prepass: false,
         indirect_first_instance: FeatureToggle::Auto,
     }
 }

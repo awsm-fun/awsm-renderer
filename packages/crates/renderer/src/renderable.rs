@@ -1,5 +1,7 @@
 //! Renderable collection and draw helpers.
 
+use std::cmp::Ordering;
+
 use awsm_renderer_core::{command::render_pass::RenderPassEncoder, pipeline::primitive::CullMode};
 use glam::Mat4;
 
@@ -8,7 +10,10 @@ use crate::{
     error::AwsmError,
     frustum::Frustum,
     materials::MaterialKey,
-    meshes::MeshKey,
+    meshes::{
+        mesh::{DrawState, Mesh},
+        MeshKey,
+    },
     pipelines::{compute_pipeline::ComputePipelineKey, render_pipeline::RenderPipelineKey},
     render::RenderContext,
     render_passes::geometry::bind_group::GeometryBindGroups,
@@ -142,6 +147,11 @@ impl AwsmRenderer {
         }
 
         let forward = self.features.opaque_path.is_forward();
+        let view = self
+            .camera
+            .last_matrices
+            .as_ref()
+            .map(|matrices| &matrices.view);
 
         // Phase 2: build a `Renderable` per visible key (re-fetch the mesh —
         // O(1) `SlotMap` index). Index iteration keeps `pool.visible` (read)
@@ -160,99 +170,26 @@ impl AwsmRenderer {
             // the cheap material's offset is also plumbed into meta.
             let routing_material = mesh.material_key;
 
-            // The opaque compute pipeline is specialized per
-            // `MaterialShaderId` (PBR / Unlit / Toon). Look up the
-            // routing material's shader_id so the pipeline matches
-            // the data the shader will read.
-            let shader_id = self.materials.shader_id(routing_material);
-
             let cull_mode = if mesh.double_sided {
                 CullMode::None
             } else {
                 CullMode::Back
             };
 
-            // -----------------------------------------------------------------
-            // Geometry variant precedence (drawn EXACTLY ONCE):
-            //   combined (masked + custom-vertex) > plain masked
-            //     > plain custom-vertex > solid.
-            // A material that is BOTH glTF `MASK` (`alpha_cutoff` present) AND
-            // custom-vertex (`vertex_shader_info_for` is `Some`) routes to the
-            // COMBINED key when its combined variant is compiled — and in that
-            // case the plain masked + plain custom-vertex keys are forced `None`
-            // so the mesh isn't ALSO drawn in pass 2 / pass 3 (no double-draw).
-            // If the combined variant hasn't compiled yet, the combined key is
-            // `None` and the mesh falls back to its plain masked / custom-vertex
-            // bucket (displaced OR cut, never dropped). Non-instanced only
-            // (matches the compiled shape of every variant pool).
-            // -----------------------------------------------------------------
-            let canonical_shader_id = self.materials.canonical_shader_id(routing_material);
-            let geometry_targets =
-                crate::render_passes::geometry::pipeline::GeometryTargets::from_aa(
-                    &self.anti_aliasing,
-                    &self.render_textures.formats,
-                );
-            let is_masked =
-                !mesh.instanced && self.materials.alpha_cutoff(routing_material).is_some();
-            // Cheap per-frame existence check (no DynamicVertexShaderInfo build /
-            // no WGSL-string alloc — collect_renderables runs every frame).
-            let is_custom_vertex = !mesh.instanced
-                && self
-                    .dynamic_materials
-                    .has_vertex_shader(canonical_shader_id);
-
-            // Combined key — only when the material is BOTH masked AND
-            // custom-vertex AND the combined variant is compiled.
-            let geometry_masked_custom_vertex_render_pipeline_key = if is_masked && is_custom_vertex
-            {
-                self.render_passes
-                    .geometry
-                    .masked_custom_vertex_pipelines
-                    .get(geometry_targets, canonical_shader_id, cull_mode)
+            // The forward path has no geometry pass and no opaque compute pass.
+            let visibility_keys = if forward {
+                VisibilityPipelineKeys::default()
             } else {
-                None
+                self.visibility_pipeline_keys(mesh_key, mesh, cull_mode)
             };
-            // When the combined key claimed this mesh, suppress the plain masked
-            // + plain custom-vertex keys (so pass 4 draws it once). Otherwise the
-            // plain keys apply per their own gating.
-            let combined_claimed = geometry_masked_custom_vertex_render_pipeline_key.is_some();
-
-            // Plain custom-vertex variant: strictly additive + opt-in (a material
-            // with `wgsl_vertex == None` always leaves this `None`). NOT set when
-            // the combined key claimed this mesh.
-            let geometry_custom_vertex_render_pipeline_key =
-                if !combined_claimed && is_custom_vertex {
-                    self.render_passes.geometry.custom_vertex_pipelines.get(
-                        geometry_targets,
-                        canonical_shader_id,
-                        cull_mode,
-                    )
-                } else {
-                    None
-                };
-
-            // Plain masked (alpha-tested) variant: only for non-instanced glTF
-            // MASK meshes whose per-shader-id masked pipeline is compiled, and
-            // NOT already claimed by the combined key. When a mesh is BOTH Mask
-            // AND custom-vertex but the COMBINED variant hasn't compiled yet (so
-            // it fell back), the plain custom-vertex key above took it — suppress
-            // the masked key here too so it's drawn EXACTLY ONCE (custom-vertex
-            // precedence > masked, matching the shadow path). A correct displaced
-            // silhouette matters more than a hole until the combined lands.
-            let geometry_masked_render_pipeline_key = if !combined_claimed
-                && is_masked
-                && geometry_custom_vertex_render_pipeline_key.is_none()
-            {
-                // Key on the CANONICAL id — the masked fragment is
-                // variant-independent.
-                self.render_passes.geometry.masked_pipelines.get(
-                    geometry_targets,
-                    canonical_shader_id,
-                    cull_mode,
-                )
-            } else {
-                None
-            };
+            let material_transparent_render_pipeline_key = self
+                .render_passes
+                .material_transparent
+                .pipelines
+                .get_render_pipeline_key(mesh_key);
+            let view_depth = view
+                .zip(mesh.world_aabb.as_ref())
+                .map(|(view, aabb)| closest_view_depth(view, aabb));
 
             let renderable = Renderable {
                 key: mesh_key,
@@ -262,51 +199,21 @@ impl AwsmRenderer {
                 cull_mode,
                 hud: mesh.hud,
                 material_key: routing_material,
-                geometry_render_pipeline_key: if forward {
-                    None // no geometry pass
+                visibility_keys,
+                material_transparent_render_pipeline_key,
+                view_depth,
+                forward_order: if forward {
+                    ForwardOrder {
+                        depth_bucket: depth_bucket(view_depth),
+                        pipeline: material_transparent_render_pipeline_key,
+                        geometry_offset: self
+                            .meshes
+                            .transparency_geometry_data_buffer_offset(mesh_key)
+                            .unwrap_or_default(),
+                    }
                 } else {
-                    self
-                    .render_passes
-                    .geometry
-                    .pipelines
-                    .get_render_pipeline_key(
-                        crate::render_passes::geometry::pipeline::GeometryRenderPipelineKeyOpts {
-                            anti_aliasing: &self.anti_aliasing,
-                            formats: &self.render_textures.formats,
-                            instancing: mesh.instanced,
-                            cull_mode,
-                            // Mirrors the runtime branch in
-                            // `meshes/mesh.rs::push_geometry_pass_commands`.
-                            meta_storage_array: !mesh.instanced
-                                && self.features.indirect_first_instance_enabled(),
-                        },
-                    )
-                    .inspect_err(|err| {
-                        // Log the *actual* failure reason at collection
-                        // time — `Renderable` only stores
-                        // `Option<RenderPipelineKey>`, so the geometry
-                        // pass's `None` path can only emit a generic
-                        // "missing pipeline" warning. Surface the
-                        // structured error here while we still have it.
-                        tracing::warn!(
-                            "geometry pipeline key lookup failed for mesh {mesh_key:?}: {err:?}"
-                        );
-                    })
-                    .ok()
+                    ForwardOrder::default()
                 },
-                geometry_masked_render_pipeline_key,
-                geometry_custom_vertex_render_pipeline_key,
-                geometry_masked_custom_vertex_render_pipeline_key,
-                material_opaque_compute_pipeline_key: self
-                    .render_passes
-                    .material_opaque
-                    .pipelines
-                    .get_compute_pipeline_key(&self.anti_aliasing, shader_id),
-                material_transparent_render_pipeline_key: self
-                    .render_passes
-                    .material_transparent
-                    .pipelines
-                    .get_render_pipeline_key(mesh_key),
             };
 
             // Route each mesh to the pass it actually has geometry for. A geometry's
@@ -351,74 +258,207 @@ impl AwsmRenderer {
             }
         }
 
-        if let Some(camera_matrices) = self.camera.last_matrices.as_ref() {
-            let view = &camera_matrices.view;
-            pool.opaque
-                .sort_by(|a, b| geometry_sort_renderable(a, b, view, false));
-            pool.transparent
-                .sort_by(|a, b| geometry_sort_renderable(a, b, view, true));
-            pool.hud
-                .sort_by(|a, b| geometry_sort_renderable(a, b, view, true));
+        if view.is_some() {
+            if forward {
+                pool.opaque
+                    .sort_unstable_by_key(|r| (r.forward_order, r.key));
+            } else {
+                pool.opaque.sort_by(opaque_order);
+            }
+            pool.transparent.sort_by(back_to_front);
+            pool.hud.sort_by(back_to_front);
         }
 
         // Put the populated pool back; the mutable borrow ends here.
         self.renderable_pool = pool;
         Ok(())
     }
-}
 
-fn geometry_sort_renderable(
-    a: &Renderable,
-    b: &Renderable,
-    view: &Mat4,
-    transparent: bool,
-) -> std::cmp::Ordering {
-    // For the OPAQUE pass we group by render_pipeline_key first so the
-    // GPU can avoid pipeline switches across consecutive draws — the
-    // depth buffer handles overlap so any in-group order works. For
-    // the TRANSPARENT pass that grouping is *unsafe*: alpha compositing
-    // requires strict back-to-front draw order across *every* renderable,
-    // not within a pipeline group, otherwise a particle in front of a
-    // dome pane (or vice versa) will draw in the wrong order and one
-    // will incorrectly occlude / show-through the other. Skip the
-    // pipeline grouping in the transparent case and let depth alone
-    // decide.
-    if !transparent {
-        match (
-            a.geometry_render_pipeline_key,
-            b.geometry_render_pipeline_key,
-        ) {
-            // No pipeline to group by (the forward path): front to back.
-            (None, None) => {}
-            (None, Some(_)) => return std::cmp::Ordering::Greater,
-            (Some(_), None) => return std::cmp::Ordering::Less,
-            (Some(key_a), Some(key_b)) => {
-                let pipeline_ordering = key_a.cmp(&key_b);
-                if pipeline_ordering != std::cmp::Ordering::Equal {
-                    return pipeline_ordering;
-                }
-            }
+    /// The pipelines of the visibility path for one mesh.
+    fn visibility_pipeline_keys(
+        &self,
+        mesh_key: MeshKey,
+        mesh: &Mesh,
+        cull_mode: CullMode,
+    ) -> VisibilityPipelineKeys {
+        let material_key = mesh.material_key;
+        // -----------------------------------------------------------------
+        // Geometry variant precedence (drawn EXACTLY ONCE):
+        //   combined (masked + custom-vertex) > plain masked
+        //     > plain custom-vertex > solid.
+        // A material that is BOTH glTF `MASK` (`alpha_cutoff` present) AND
+        // custom-vertex (`vertex_shader_info_for` is `Some`) routes to the
+        // COMBINED key when its combined variant is compiled — and in that
+        // case the plain masked + plain custom-vertex keys are forced `None`
+        // so the mesh isn't ALSO drawn in pass 2 / pass 3 (no double-draw).
+        // If the combined variant hasn't compiled yet, the combined key is
+        // `None` and the mesh falls back to its plain masked / custom-vertex
+        // bucket (displaced OR cut, never dropped). Non-instanced only
+        // (matches the compiled shape of every variant pool).
+        // -----------------------------------------------------------------
+        let canonical_shader_id = self.materials.canonical_shader_id(material_key);
+        let geometry_targets = crate::render_passes::geometry::pipeline::GeometryTargets::from_aa(
+            &self.anti_aliasing,
+            &self.render_textures.formats,
+        );
+        let is_masked = !mesh.instanced && self.materials.alpha_cutoff(material_key).is_some();
+        // Cheap per-frame existence check (no DynamicVertexShaderInfo build /
+        // no WGSL-string alloc — collect_renderables runs every frame).
+        let is_custom_vertex = !mesh.instanced
+            && self
+                .dynamic_materials
+                .has_vertex_shader(canonical_shader_id);
+
+        // Combined key — only when the material is BOTH masked AND
+        // custom-vertex AND the combined variant is compiled.
+        let geometry_masked_custom_vertex_render_pipeline_key = if is_masked && is_custom_vertex {
+            self.render_passes
+                .geometry
+                .masked_custom_vertex_pipelines
+                .get(geometry_targets, canonical_shader_id, cull_mode)
+        } else {
+            None
+        };
+        // When the combined key claimed this mesh, suppress the plain masked
+        // + plain custom-vertex keys (so pass 4 draws it once). Otherwise the
+        // plain keys apply per their own gating.
+        let combined_claimed = geometry_masked_custom_vertex_render_pipeline_key.is_some();
+
+        // Plain custom-vertex variant: strictly additive + opt-in (a material
+        // with `wgsl_vertex == None` always leaves this `None`). NOT set when
+        // the combined key claimed this mesh.
+        let geometry_custom_vertex_render_pipeline_key = if !combined_claimed && is_custom_vertex {
+            self.render_passes.geometry.custom_vertex_pipelines.get(
+                geometry_targets,
+                canonical_shader_id,
+                cull_mode,
+            )
+        } else {
+            None
+        };
+
+        // Plain masked (alpha-tested) variant: only for non-instanced glTF
+        // MASK meshes whose per-shader-id masked pipeline is compiled, and
+        // NOT already claimed by the combined key. When a mesh is BOTH Mask
+        // AND custom-vertex but the COMBINED variant hasn't compiled yet (so
+        // it fell back), the plain custom-vertex key above took it — suppress
+        // the masked key here too so it's drawn EXACTLY ONCE (custom-vertex
+        // precedence > masked, matching the shadow path). A correct displaced
+        // silhouette matters more than a hole until the combined lands.
+        let geometry_masked_render_pipeline_key = if !combined_claimed
+            && is_masked
+            && geometry_custom_vertex_render_pipeline_key.is_none()
+        {
+            // Key on the CANONICAL id — the masked fragment is
+            // variant-independent.
+            self.render_passes.geometry.masked_pipelines.get(
+                geometry_targets,
+                canonical_shader_id,
+                cull_mode,
+            )
+        } else {
+            None
+        };
+
+        VisibilityPipelineKeys {
+            geometry: self
+                .render_passes
+                .geometry
+                .pipelines
+                .get_render_pipeline_key(
+                    crate::render_passes::geometry::pipeline::GeometryRenderPipelineKeyOpts {
+                        anti_aliasing: &self.anti_aliasing,
+                        formats: &self.render_textures.formats,
+                        instancing: mesh.instanced,
+                        cull_mode,
+                        // Mirrors the runtime branch in
+                        // `meshes/mesh.rs::push_geometry_pass_commands`.
+                        meta_storage_array: !mesh.instanced
+                            && self.features.indirect_first_instance_enabled(),
+                    },
+                )
+                .inspect_err(|err| {
+                    // Log the *actual* failure reason at collection
+                    // time — `Renderable` only stores
+                    // `Option<RenderPipelineKey>`, so the geometry
+                    // pass's `None` path can only emit a generic
+                    // "missing pipeline" warning. Surface the
+                    // structured error here while we still have it.
+                    tracing::warn!(
+                        "geometry pipeline key lookup failed for mesh {mesh_key:?}: {err:?}"
+                    );
+                })
+                .ok(),
+            geometry_masked: geometry_masked_render_pipeline_key,
+            geometry_custom_vertex: geometry_custom_vertex_render_pipeline_key,
+            geometry_masked_custom_vertex: geometry_masked_custom_vertex_render_pipeline_key,
+            // The opaque compute pipeline is specialized per
+            // `MaterialShaderId` (PBR / Unlit / Toon), so that it matches the
+            // data the shader will read.
+            material_opaque: self
+                .render_passes
+                .material_opaque
+                .pipelines
+                .get_compute_pipeline_key(
+                    &self.anti_aliasing,
+                    self.materials.shader_id(material_key),
+                ),
         }
     }
+}
 
-    match (a.world_aabb.as_ref(), b.world_aabb.as_ref()) {
-        (Some(a_world_aabb), Some(b_world_aabb)) => {
-            let a_closest_depth = closest_view_depth(view, a_world_aabb);
-            let b_closest_depth = closest_view_depth(view, b_world_aabb);
+/// Opaque meshes on the visibility path: grouped by pipeline, so the GPU can
+/// avoid pipeline switches across consecutive draws (the depth buffer handles
+/// overlap), and front to back within a group.
+fn opaque_order(a: &Renderable, b: &Renderable) -> Ordering {
+    // Without a pipeline: last.
+    let pipeline = |r: &Renderable| {
+        (
+            r.visibility_keys.geometry.is_none(),
+            r.visibility_keys.geometry,
+        )
+    };
+    pipeline(a)
+        .cmp(&pipeline(b))
+        .then_with(|| order_depth(a, b, f32::total_cmp))
+}
 
-            if transparent {
-                // Sort back-to-front for transparent objects.
-                // (a larger depth is further away, and we want that to come first)
-                b_closest_depth.total_cmp(&a_closest_depth)
-            } else {
-                // Sort front-to-back for opaque objects.
-                // (a smaller depth is closer, and we want that to come first)
-                a_closest_depth.total_cmp(&b_closest_depth)
-            }
-        }
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => std::cmp::Ordering::Equal,
+/// Transparent meshes. Only the depth counts: alpha compositing requires strict
+/// back-to-front order across *every* renderable, so grouping by pipeline would
+/// let a particle in front of a dome pane be drawn behind it, or the reverse.
+fn back_to_front(a: &Renderable, b: &Renderable) -> Ordering {
+    order_depth(a, b, |a, b| b.total_cmp(a))
+}
+
+/// By depth; a mesh without bounds comes last.
+fn order_depth(a: &Renderable, b: &Renderable, order: impl Fn(&f32, &f32) -> Ordering) -> Ordering {
+    match (&a.view_depth, &b.view_depth) {
+        (Some(a), Some(b)) => order(a, b),
+        (a, b) => a.is_none().cmp(&b.is_none()),
+    }
+}
+
+/// The order of the opaque meshes on the forward path: roughly front to back
+/// (a hidden pixel is then not shaded), and among those at about the same
+/// distance, one pipeline and one geometry after the other, which saves the
+/// calls that set them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct ForwardOrder {
+    depth_bucket: i32,
+    pipeline: Option<RenderPipelineKey>,
+    geometry_offset: usize,
+}
+
+/// Buckets per doubling of the distance: each is about 2% deep. Coarser ones
+/// don't save more calls, and shade more hidden pixels.
+const DEPTH_BUCKETS_PER_OCTAVE: f32 = 32.0;
+
+/// A mesh without bounds comes last. What reaches behind the camera comes
+/// first.
+fn depth_bucket(view_depth: Option<f32>) -> i32 {
+    match view_depth {
+        Some(depth) => (depth.max(1e-3).log2() * DEPTH_BUCKETS_PER_OCTAVE).floor() as i32,
+        None => i32::MAX,
     }
 }
 
@@ -432,6 +472,39 @@ fn closest_view_depth(view: &Mat4, aabb: &Aabb) -> f32 {
     let half = (aabb.max - aabb.min) * 0.5;
     let forward = -view.row(2).truncate();
     -view.transform_point3(center).z - forward.abs().dot(half)
+}
+
+/// The pipelines that draw and shade a mesh on the visibility path. Looked up at
+/// collection time, which lets `collect_renderables` populate the pool before
+/// the `RenderContext` is built.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VisibilityPipelineKeys {
+    /// The solid variant.
+    pub geometry: Option<RenderPipelineKey>,
+    /// Set for glTF `MASK` meshes whose masked (alpha-tested) variant has been
+    /// compiled. When `Some`, the geometry pass draws this mesh with the masked
+    /// pipeline + augmented group-0 (cutoff `discard`); when `None` the mesh
+    /// falls back to `geometry` (renders solid).
+    pub geometry_masked: Option<RenderPipelineKey>,
+    /// Set for a mesh whose material is **custom-vertex** (its registration
+    /// carries a non-empty `wgsl_vertex`) and whose custom-vertex variant has
+    /// been compiled. When `Some`, the geometry pass draws this mesh with the
+    /// custom-vertex pipeline + augmented group-0 (displacement hook) in pass 3;
+    /// when `None` the mesh falls back to `geometry`
+    /// (renders un-displaced). Strictly additive + opt-in — a material with
+    /// `wgsl_vertex == None` always leaves this `None`.
+    pub geometry_custom_vertex: Option<RenderPipelineKey>,
+    /// Set for a mesh whose material is BOTH glTF `MASK` AND **custom-vertex**
+    /// (its registration carries both an alpha body and a `wgsl_vertex` body) and
+    /// whose COMBINED variant has been compiled. When `Some`, the geometry pass
+    /// draws this mesh with the combined pipeline (displaced silhouette AND alpha
+    /// cutout) in pass 4. Takes PRECEDENCE over the plain masked + plain
+    /// custom-vertex keys: when this is `Some`, both of those are forced `None`
+    /// (set in `visibility_pipeline_keys`) so the mesh is drawn EXACTLY ONCE. When
+    /// `None` (variant not compiled yet), the mesh falls back to the plain
+    /// custom-vertex / masked / solid bucket.
+    pub geometry_masked_custom_vertex: Option<RenderPipelineKey>,
+    pub material_opaque: Option<ComputePipelineKey>,
 }
 
 /// Single renderable entity. No lifetime — all fields are owned or
@@ -452,46 +525,24 @@ pub struct Renderable {
     pub cull_mode: CullMode,
     pub hud: bool,
     pub material_key: MaterialKey,
-    /// Precomputed at collection time so the per-frame sort
-    /// comparator stays free of `RenderContext` access (which lets
-    /// `collect_renderables` populate the pool before `ctx` is built).
-    pub geometry_render_pipeline_key: Option<RenderPipelineKey>,
-    /// Set for glTF `MASK` meshes whose masked (alpha-tested) variant has been
-    /// compiled. When `Some`, the geometry pass draws this mesh with the masked
-    /// pipeline + augmented group-0 (cutoff `discard`); when `None` the mesh
-    /// falls back to `geometry_render_pipeline_key` (renders solid).
-    pub geometry_masked_render_pipeline_key: Option<RenderPipelineKey>,
-    /// Set for a mesh whose material is **custom-vertex** (its registration
-    /// carries a non-empty `wgsl_vertex`) and whose custom-vertex variant has
-    /// been compiled. When `Some`, the geometry pass draws this mesh with the
-    /// custom-vertex pipeline + augmented group-0 (displacement hook) in pass 3;
-    /// when `None` the mesh falls back to `geometry_render_pipeline_key`
-    /// (renders un-displaced). Strictly additive + opt-in — a material with
-    /// `wgsl_vertex == None` always leaves this `None`.
-    pub geometry_custom_vertex_render_pipeline_key: Option<RenderPipelineKey>,
-    /// Set for a mesh whose material is BOTH glTF `MASK` AND **custom-vertex**
-    /// (its registration carries both an alpha body and a `wgsl_vertex` body) and
-    /// whose COMBINED variant has been compiled. When `Some`, the geometry pass
-    /// draws this mesh with the combined pipeline (displaced silhouette AND alpha
-    /// cutout) in pass 4. Takes PRECEDENCE over the plain masked + plain
-    /// custom-vertex keys: when this is `Some`, both of those are forced `None`
-    /// (set in `collect_renderables`) so the mesh is drawn EXACTLY ONCE. When
-    /// `None` (variant not compiled yet), the mesh falls back to the plain
-    /// custom-vertex / masked / solid bucket.
-    pub geometry_masked_custom_vertex_render_pipeline_key: Option<RenderPipelineKey>,
-    pub material_opaque_compute_pipeline_key: Option<ComputePipelineKey>,
+    /// The pipelines of the visibility path. All `None` on the forward path.
+    pub visibility_keys: VisibilityPipelineKeys,
     pub material_transparent_render_pipeline_key: Option<RenderPipelineKey>,
+    /// Distance along the view direction to the nearest point of the mesh's
+    /// bounds. `None` without bounds or camera.
+    pub view_depth: Option<f32>,
+    forward_order: ForwardOrder,
 }
 
 impl Renderable {
     /// Returns the geometry render pipeline key.
     pub fn geometry_render_pipeline_key(&self) -> Option<RenderPipelineKey> {
-        self.geometry_render_pipeline_key
+        self.visibility_keys.geometry
     }
 
     /// Returns the opaque compute pipeline key, if any.
     pub fn material_opaque_compute_pipeline_key(&self) -> Option<ComputePipelineKey> {
-        self.material_opaque_compute_pipeline_key
+        self.visibility_keys.material_opaque
     }
 
     /// Returns the transparent render pipeline key, if any.
@@ -559,7 +610,7 @@ impl Renderable {
                 self.key,
                 render_pass,
                 meta,
-                self.geometry_masked_render_pipeline_key.is_some(),
+                self.visibility_keys.geometry_masked.is_some(),
                 true,
             ),
         }
@@ -568,21 +619,21 @@ impl Renderable {
     /// Returns the masked (alpha-tested) geometry pipeline key, if this mesh's
     /// material is glTF `MASK` and its masked variant has been compiled.
     pub fn geometry_masked_render_pipeline_key(&self) -> Option<RenderPipelineKey> {
-        self.geometry_masked_render_pipeline_key
+        self.visibility_keys.geometry_masked
     }
 
     /// Returns the custom-vertex geometry pipeline key, if this mesh's material
     /// declared a `wgsl_vertex` displacement body and its custom-vertex variant
     /// has been compiled.
     pub fn geometry_custom_vertex_render_pipeline_key(&self) -> Option<RenderPipelineKey> {
-        self.geometry_custom_vertex_render_pipeline_key
+        self.visibility_keys.geometry_custom_vertex
     }
 
     /// Returns the COMBINED masked + custom-vertex geometry pipeline key, if this
     /// mesh's material is BOTH glTF `MASK` AND custom-vertex and its combined
     /// variant has been compiled.
     pub fn geometry_masked_custom_vertex_render_pipeline_key(&self) -> Option<RenderPipelineKey> {
-        self.geometry_masked_custom_vertex_render_pipeline_key
+        self.visibility_keys.geometry_masked_custom_vertex
     }
 
     /// Pushes the custom-vertex geometry draw for this renderable: binds the
@@ -611,6 +662,7 @@ impl Renderable {
         ctx: &RenderContext,
         render_pass: &RenderPassEncoder,
         mesh_material_bind_group: &web_sys::GpuBindGroup,
+        state: &mut DrawState,
     ) -> Result<()> {
         let mesh = ctx.meshes.get(self.key)?;
         mesh.push_material_transparent_pass_commands(
@@ -618,6 +670,7 @@ impl Renderable {
             self.key,
             render_pass,
             mesh_material_bind_group,
+            state,
         )
     }
 }
@@ -712,6 +765,20 @@ mod tests {
         assert!(near + 5.0 < far, "near {near}, far {far}");
         // A bigger box around the same centre starts closer to the camera.
         assert!(closest_view_depth(&view, &cube(-4.0, 2.0)) < far);
+    }
+
+    /// Near before far, but not strictly: what is about equally far apart is
+    /// grouped by the rest of `ForwardOrder`.
+    #[test]
+    fn depth_buckets_are_a_few_percent_deep() {
+        use super::depth_bucket;
+        assert_eq!(depth_bucket(Some(10.0)), depth_bucket(Some(10.05)));
+        assert!(depth_bucket(Some(10.0)) < depth_bucket(Some(10.5)));
+        assert!(depth_bucket(Some(1000.0)) < depth_bucket(Some(1050.0)));
+        // Behind the camera, at it, and without bounds.
+        assert_eq!(depth_bucket(Some(-3.0)), depth_bucket(Some(0.0)));
+        assert!(depth_bucket(Some(0.0)) < depth_bucket(Some(0.1)));
+        assert!(depth_bucket(Some(f32::MAX)) < depth_bucket(None));
     }
 
     // (hud, has_visibility, has_transparency, wants_transparency) -> route

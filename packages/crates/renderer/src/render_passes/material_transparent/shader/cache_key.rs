@@ -63,6 +63,13 @@ pub struct ShaderCacheKeyMaterialTransparent {
     /// time `{% if pbr_features.<x> %}` gating in the shared brdf /
     /// material_color_calc includes. Inert for non-PBR bases.
     pub pbr_features: u32,
+    /// Whether the shading reads the tangent
+    /// ([`Material::reads_tangents`](crate::materials::Material::reads_tangents)).
+    /// Without it, the tangent is neither read nor interpolated and the code of
+    /// the PBR normal map is left out. Always `true` on the visibility path.
+    pub tangents: bool,
+    /// This shader's part in the depth prepass of the forward path.
+    pub prepass: PrepassRole,
     /// Stable hash over the currently-registered dynamic-material set
     /// (sorted by shader_id). `0` when none registered — pre-feature
     /// WGSL is bit-identical.
@@ -88,6 +95,18 @@ pub struct ShaderCacheKeyMaterialTransparent {
     /// shader (matches the cull pass's WGSL `SLICE_COUNT`). The
     /// shading-time froxel index calculation constant-folds this.
     pub froxel_slice_count: u32,
+}
+
+/// See [`RendererFeatures::forward_depth_prepass`](crate::features::RendererFeatures::forward_depth_prepass).
+#[derive(Hash, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PrepassRole {
+    /// There is none, or the mesh is not in it.
+    #[default]
+    None,
+    /// Draws the depth and nothing else.
+    DepthOnly,
+    /// Shades what the prepass left visible: the same position, to the bit.
+    After,
 }
 
 impl From<ShaderCacheKeyMaterialTransparent> for ShaderCacheKey {

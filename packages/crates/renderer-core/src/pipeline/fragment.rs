@@ -244,10 +244,8 @@ impl From<ColorTargetState> for web_sys::GpuColorTargetState {
     fn from(state: ColorTargetState) -> web_sys::GpuColorTargetState {
         let state_js = web_sys::GpuColorTargetState::new(state.format);
 
-        let write_mask = state.write_mask_u32();
-        if write_mask != 0 {
-            state_js.set_write_mask(write_mask);
-        }
+        // Also when it is 0: unset means all channels.
+        state_js.set_write_mask(state.write_mask_u32());
 
         if let Some(blend) = state.blend {
             state_js.set_blend(&web_sys::GpuBlendState::from(blend));

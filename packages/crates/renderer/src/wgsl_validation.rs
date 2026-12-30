@@ -29,7 +29,9 @@ use crate::render_passes::material_opaque::shader::cache_key::{
     DynamicShaderInfo, ShaderCacheKeyMaterialOpaque,
 };
 use crate::render_passes::material_opaque::shader::template::ShaderTemplateMaterialOpaque;
-use crate::render_passes::material_transparent::shader::cache_key::ShaderCacheKeyMaterialTransparent;
+use crate::render_passes::material_transparent::shader::cache_key::{
+    PrepassRole, ShaderCacheKeyMaterialTransparent,
+};
 use crate::render_passes::material_transparent::shader::template::ShaderTemplateMaterialTransparent;
 use crate::render_passes::shared::material::cache_key::ShaderMaterialVertexAttributes;
 
@@ -1390,12 +1392,51 @@ pub(crate) fn transparent_first_party_key(
         base,
         forward_opaque: false,
         pbr_features: awsm_renderer_materials::pbr::PbrFeatures::default().bits(),
+        tangents: true,
+        prepass: Default::default(),
         dispatch_hash: 0,
         dynamic_shader_id: None,
         dynamic_shader: None,
         dynamic_vertex_shader: None,
         froxel_slice_count: crate::render_passes::light_culling::buffers::DEFAULT_SLICE_COUNT,
     }
+}
+
+/// Without a use for the tangent, it is not interpolated and the normal map not
+/// sampled. The depth prepass outputs the position alone, marked invariant in
+/// it and in the shader that runs after it.
+#[test]
+fn forward_shaders_leave_out_what_they_do_not_need() {
+    let render = |key: &ShaderCacheKeyMaterialTransparent| {
+        let src = ShaderTemplateMaterialTransparent::try_from(key)
+            .unwrap()
+            .into_source()
+            .unwrap();
+        naga_validate(&src, "forward");
+        src
+    };
+    let mut key = transparent_first_party_key(ShadingBase::Pbr, None);
+    key.forward_opaque = true;
+    let with = render(&key);
+    assert!(
+        with.contains("world_tangent: vec4<f32>,    //")
+            && with.contains("material.normal_tex_info")
+    );
+    assert!(!with.contains("@invariant"));
+    key.tangents = false;
+    key.prepass = PrepassRole::After;
+    let without = render(&key);
+    assert!(!without.contains("@location(2) world_tangent"));
+    assert!(!without.contains("texture_uv(material.normal_tex_info"));
+    assert!(without.contains("@invariant"));
+
+    let depth = render(
+        &crate::render_passes::material_transparent::prepass::shader_cache_key(false, 1, 1, true),
+    );
+    assert!(depth.contains("@invariant") && depth.contains("fn fs_main() {}"));
+    // The fragment stage still declares its input, for the helpers; the vertex
+    // stage must not output it.
+    assert_eq!(depth.matches("@location(0) world_position").count(), 1);
 }
 
 #[test]
@@ -1467,6 +1508,18 @@ pub(crate) fn transparent_layout_variants() -> Vec<(String, String)> {
             key.instancing_transforms = instancing;
             keys.push((format!("transparent {base:?} inst={instancing}"), key));
         }
+    }
+    for instancing in [false, true] {
+        let mut key = transparent_first_party_key(ShadingBase::Pbr, Some(4));
+        key.instancing_transforms = instancing;
+        key.forward_opaque = true;
+        key.tangents = false;
+        key.prepass = PrepassRole::After;
+        keys.push((format!("forward without tangents inst={instancing}"), key));
+        let key = crate::render_passes::material_transparent::prepass::shader_cache_key(
+            instancing, 1, 1, true,
+        );
+        keys.push((format!("forward prepass inst={instancing}"), key));
     }
     let hook = crate::render_passes::geometry::shader::variant_tests::dynamic_vertex();
     let mut key = transparent_first_party_key(ShadingBase::Custom, None);

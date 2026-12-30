@@ -329,6 +329,7 @@ struct RenderPassesRanges {
 /// captured in the cache keys themselves (e.g. the opaque pass's
 /// `slots`, or the decal pass's `is_msaa`).
 struct RenderPassesPerPassDescs {
+    forward_prepass: Option<material_transparent::prepass::ForwardDepthPrepass>,
     forward_sky: Option<forward_sky::render_pass::ForwardSkyRenderPass>,
     geometry: crate::render_passes::geometry::pipeline::GeometryPrewarmDescriptors,
     light_culling: LightCullingPrewarmDescriptors,
@@ -840,6 +841,9 @@ impl RenderPasses {
             Default::default()
         };
 
+        // Its pipelines come with the first commit.
+        let forward_prepass =
+            (!visibility_path && ctx.features.forward_depth_prepass).then(Default::default);
         let forward_sky = if visibility_path {
             None
         } else {
@@ -958,6 +962,7 @@ impl RenderPasses {
             },
             visibility_path,
             per_pass_descs: RenderPassesPerPassDescs {
+                forward_prepass,
                 forward_sky,
                 geometry: geometry_descs,
                 light_culling: light_culling_descs,
@@ -1185,6 +1190,7 @@ impl RenderPasses {
         let material_transparent = MaterialTransparentRenderPass {
             bind_groups: transparent_bg,
             pipelines: transparent_pipelines,
+            prepass: per_pass_descs.forward_prepass,
         };
 
         let forward_sky = per_pass_descs.forward_sky;

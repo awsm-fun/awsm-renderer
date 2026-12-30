@@ -333,12 +333,13 @@ pub async fn run_all() {
         .as_ref()
         .is_none_or(|f| f.iter().any(|f| f == "forward-live-changes"))
     {
-        for (name, msaa) in [
-            ("forward-live-changes", true),
-            ("forward-live-changes:no-msaa", false),
+        for (name, msaa, prepass) in [
+            ("forward-live-changes", true, false),
+            ("forward-live-changes:no-msaa", false, false),
+            ("forward-live-changes:prepass", true, true),
         ] {
             set_hud(&format!("player-tests: {name}"));
-            report.emit_result(name, forward_live_changes(msaa).await);
+            report.emit_result(name, forward_live_changes(msaa, prepass).await);
         }
     }
 
@@ -440,13 +441,16 @@ pub async fn run_all() {
     report.emit_result("gpu-written-textures", gpu_written_textures().await);
 
     // ── 26. a casting light declared before the commit has its shadow; one
-    //        switched on live gets it with the pipelines. Needs no bundle. ───
-    for (name, live) in [
-        ("shadows-after-commit", false),
-        ("shadows-after-commit:live-light", true),
+    //        switched on live gets it with the pipelines. On the forward path,
+    //        so does a mesh that begins to cast after it. Needs no bundle. ───
+    for (name, live, forward) in [
+        ("shadows-after-commit", false, false),
+        ("shadows-after-commit:live-light", true, false),
+        ("shadows-after-commit:forward", false, true),
+        ("shadows-after-commit:forward-live-light", true, true),
     ] {
         set_hud(&format!("player-tests: {name}"));
-        report.emit_result(name, shadows_after_commit(live).await);
+        report.emit_result(name, shadows_after_commit(live, forward).await);
     }
 
     // ── 27. the app's own compute pass is timed with the frame's. ──────────
@@ -2552,7 +2556,14 @@ async fn aa_switch_during_load() -> Result<String> {
 pub(crate) async fn with_validated_renderer(
     body: impl AsyncFnOnce(&mut AwsmRenderer, &web_sys::HtmlCanvasElement) -> Result<String>,
 ) -> Result<String> {
-    let (mut renderer, canvas) = create_renderer(base_features()).await?;
+    with_validated_renderer_of(base_features(), body).await
+}
+
+async fn with_validated_renderer_of(
+    features: RendererFeatures,
+    body: impl AsyncFnOnce(&mut AwsmRenderer, &web_sys::HtmlCanvasElement) -> Result<String>,
+) -> Result<String> {
+    let (mut renderer, canvas) = create_renderer(features).await?;
     push_validation_scope(&renderer)?;
     let out = body(&mut renderer, &canvas).await;
     let error = pop_validation_scope(&renderer).await;
@@ -2835,12 +2846,16 @@ async fn gpu_written_textures() -> Result<String> {
 /// a slanted light. With the light casting from the start, one commit is all
 /// it takes. With `live`, casting is switched on afterwards: no shadow and no
 /// false darkening until the pipelines are compiled, then the shadow.
-async fn shadows_after_commit(live: bool) -> Result<String> {
+///
+/// With `forward`, on the forward path, and the quad casts only after the
+/// commit: its shadow is drawn from the geometry it is drawn with anyway.
+async fn shadows_after_commit(live: bool, forward: bool) -> Result<String> {
+    use awsm_renderer::features::OpaquePath;
     use awsm_renderer::lights::Light;
     use awsm_renderer::materials::pbr::PbrMaterial;
     use awsm_renderer::materials::{Material, MaterialAlphaMode};
     use awsm_renderer::raw_mesh::{AddMeshOpts, RawMeshData};
-    use awsm_renderer::shadows::LightShadowParams;
+    use awsm_renderer::shadows::{LightShadowParams, MeshShadowFlags};
     use awsm_renderer::transforms::Transform;
     use awsm_renderer_core::pipeline::primitive::FrontFace;
     use glam::{Mat4, Vec3};
@@ -2851,7 +2866,15 @@ async fn shadows_after_commit(live: bool) -> Result<String> {
     const SHADED: Vec3 = Vec3::new(1.0, 0.0, 0.0);
     const LIT: Vec3 = Vec3::new(-1.5, 0.0, 0.0);
 
-    with_validated_renderer(async |renderer, canvas| {
+    let features = if forward {
+        RendererFeatures {
+            opaque_path: OpaquePath::Forward,
+            ..Default::default()
+        }
+    } else {
+        base_features()
+    };
+    with_validated_renderer_of(features, async |renderer, canvas| {
         renderer.begin_load();
         let casting = LightShadowParams {
             cast: true,
@@ -2871,6 +2894,18 @@ async fn shadows_after_commit(live: bool) -> Result<String> {
                 }),
             )
             .map_err(|e| anyhow!("insert_light: {e}"))?;
+        let set_casting = |renderer: &mut AwsmRenderer, mesh, cast| {
+            renderer
+                .set_mesh_shadow_flags(
+                    mesh,
+                    MeshShadowFlags {
+                        cast,
+                        receive: true,
+                    },
+                )
+                .map_err(|e| anyhow!("set_mesh_shadow_flags: {e}"))
+        };
+        let mut casts_later = None;
         for (height, half) in [(0.0_f32, 6.0_f32), (1.0, 0.5)] {
             let mut pbr = PbrMaterial::new(MaterialAlphaMode::Opaque, true);
             pbr.base_color_factor = [0.5, 0.5, 0.5, 1.0];
@@ -2902,9 +2937,13 @@ async fn shadows_after_commit(live: bool) -> Result<String> {
                 ..Default::default()
             };
             let geometry = renderer.register_geometry(quad.into_geometry_source(FrontFace::Ccw));
-            renderer
+            let mesh = renderer
                 .add_mesh(geometry, material, transform, AddMeshOpts::default())
                 .map_err(|e| anyhow!("add_mesh: {e}"))?;
+            if forward && height > 0.0 {
+                casts_later = Some(mesh);
+                set_casting(renderer, mesh, false)?;
+            }
         }
         renderer
             .commit_load(|_| {})
@@ -2938,6 +2977,13 @@ async fn shadows_after_commit(live: bool) -> Result<String> {
         // The ambient light is bright and the display curve flattens the rest.
         let has_shadow = |(shaded, lit): (i32, i32)| lit > 40 && shaded + 25 < lit;
 
+        if let Some(mesh) = casts_later {
+            let before = measure(renderer).await?;
+            if has_shadow(before) {
+                return Err(anyhow!("a shadow of a mesh that casts none: {before:?}"));
+            }
+            set_casting(renderer, mesh, true)?;
+        }
         let first = measure(renderer).await?;
         if !live {
             return if has_shadow(first) {
@@ -4442,12 +4488,14 @@ async fn grade_live_changes() -> Result<String> {
 /// pipeline of its own, made for its material and vertex layout. After the
 /// commit a scene can change without another one, and each change has to show:
 /// meshes added one at a time, another material family, a material turned
-/// transparent or alpha-tested, a mesh turned instanced. A mesh still waiting for
-/// its commit must not stop the frame.
+/// transparent or alpha-tested, a normal map for a material that had none, a
+/// mesh turned instanced. A mesh still waiting for its commit must not stop the
+/// frame. All of it again with the depth prepass, which must hide none of it.
 ///
 /// Read from the middle of the canvas, under a WebGPU validation scope.
-async fn forward_live_changes(msaa: bool) -> Result<String> {
+async fn forward_live_changes(msaa: bool, prepass: bool) -> Result<String> {
     use awsm_renderer::features::OpaquePath;
+    use awsm_renderer::lights::Light;
     use awsm_renderer::materials::pbr::PbrMaterial;
     use awsm_renderer::materials::toon::ToonMaterial;
     use awsm_renderer::materials::unlit::UnlitMaterial;
@@ -4539,6 +4587,7 @@ async fn forward_live_changes(msaa: bool) -> Result<String> {
 
     let features = RendererFeatures {
         opaque_path: OpaquePath::Forward,
+        forward_depth_prepass: prepass,
         ..Default::default()
     };
     let (mut renderer, canvas) = create_renderer_with_msaa(features, msaa).await?;
@@ -4642,6 +4691,24 @@ async fn forward_live_changes(msaa: bool) -> Result<String> {
         shows(r, &canvas, "after a removed material", BLUE).await?;
         r.remove_mesh(front);
 
+        // Mirrored by its transform, and one-sided: its front still faces us.
+        let mirrored = r.register_geometry(quad(1.0).into_geometry_source(FrontFace::Cw));
+        let transform = r.transforms.insert(
+            Transform {
+                scale: Vec3::new(-1.0, 1.0, 1.0),
+                ..at(0.3)
+            },
+            None,
+        );
+        let mirrored = r
+            .add_mesh(mirrored, green, transform, AddMeshOpts::default())
+            .map_err(|e| anyhow!("add_mesh: {e}"))?;
+        r.commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+        shows(r, &canvas, "a mirrored quad", GREEN).await?;
+        r.remove_mesh(mirrored);
+
         // Declared, not committed: it is not there yet, and the frame goes on.
         let geometry = r.register_geometry(quad(1.0).into_geometry_source(FrontFace::Ccw));
         let transform = r.transforms.insert(at(0.5), None);
@@ -4681,6 +4748,53 @@ async fn forward_live_changes(msaa: bool) -> Result<String> {
         pop_validation_scope(r).await?;
         push_validation_scope(r)?;
 
+        // Lit red from the front, until a normal map turns the surface away.
+        // Its first pipeline was made without tangents and normal map.
+        let normal_map = tilted_normal_map(r)?;
+        let light = r
+            .insert_light(
+                Light::Directional {
+                    color: [1.0, 0.0, 0.0],
+                    intensity: 20.0,
+                    direction: [0.0, 0.0, -1.0],
+                    volumetric_intensity: 0.0,
+                },
+                None,
+            )
+            .map_err(|e| anyhow!("insert_light: {e}"))?;
+        r.commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+        let mut lit = PbrMaterial::new(MaterialAlphaMode::Opaque, true);
+        lit.base_color_factor = [1.0, 0.0, 0.0, 1.0];
+        lit.metallic_factor = 0.0;
+        lit.roughness_factor = 1.0;
+        lit.emissive_factor = [0.0, 0.0, 0.25];
+        let lit = insert(r, Material::Pbr(Box::new(lit)));
+        let front = add(r, 0.56, lit)?;
+        shows(r, &canvas, "a lit quad", RED).await?;
+        r.update_material(lit, |material| {
+            if let Material::Pbr(material) = material {
+                material.normal_tex = Some(normal_map.clone());
+            }
+        });
+        // Drawn with the old pipeline until the new one is there: never missing,
+        // which would show the green quad behind it.
+        r.render(None).map_err(|e| anyhow!("render: {e}"))?;
+        let pixel = read_canvas_pixel(
+            &canvas,
+            canvas.width() as i32 / 2,
+            canvas.height() as i32 / 2,
+        )?;
+        if pixel[RED] < pixel[GREEN].saturating_add(40) {
+            return Err(anyhow!(
+                "a quad that gets a normal map misses a frame, rgba{pixel:?}"
+            ));
+        }
+        shows(r, &canvas, "its normal map, added live", BLUE).await?;
+        r.remove_mesh(front);
+        r.remove_light(light);
+
         // A pipeline that is still compiling when the MSAA mode changes is for
         // the old one. A fresh feature set, so that it does have to compile.
         let mut late = PbrMaterial::new(MaterialAlphaMode::Opaque, true);
@@ -4716,9 +4830,36 @@ async fn forward_live_changes(msaa: bool) -> Result<String> {
         return Err(anyhow!("GPU validation error: {message}"));
     }
     Ok(
-        "meshes added, materials swapped and edited, instancing, a cutout, a broken material, an MSAA change: all as they should"
+        "meshes added, materials swapped and edited, instancing, a cutout, a mirrored mesh, a broken material, a normal map, an MSAA change: all as they should"
             .to_string(),
     )
+}
+
+/// A normal map of one texel that turns the normal along the tangent.
+fn tilted_normal_map(
+    renderer: &mut AwsmRenderer,
+) -> Result<awsm_renderer::materials::MaterialTexture> {
+    use awsm_renderer_core::texture::mipmap::MipmapTextureKind;
+    use awsm_renderer_core::texture::texture_pool::TextureColorInfo;
+    let sampler = renderer
+        .textures
+        .get_sampler_key(&renderer.gpu, Default::default())
+        .map_err(|e| anyhow!("sampler: {e}"))?;
+    let color = TextureColorInfo {
+        mipmap_kind: MipmapTextureKind::Normal,
+        srgb_to_linear: false,
+        premultiplied_alpha: Some(false),
+    };
+    let key = renderer
+        .textures
+        .add_image_rgba_raw(&[255, 128, 128, 255], 1, 1, sampler, color)
+        .map_err(|e| anyhow!("texture: {e}"))?;
+    Ok(awsm_renderer::materials::MaterialTexture {
+        key,
+        sampler_key: Some(sampler),
+        uv_index: Some(0),
+        transform_key: None,
+    })
 }
 
 /// A registered custom material whose WGSL names something that doesn't exist.

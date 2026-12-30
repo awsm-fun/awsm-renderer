@@ -25,6 +25,8 @@ pub struct ShaderTemplateShadowCustomVertex {
     /// Whether the pipeline reads the per-instance transform vertex buffer at
     /// slot 1 (and the uniform-with-dynamic-offset meta binding).
     instancing_transforms: bool,
+    /// See [`ShaderCacheKeyShadowCustomVertex::indexed_geometry`].
+    indexed_geometry: bool,
     max_morph_unroll: u32,
     max_skin_unroll: u32,
     /// Texture-pool array bindings the included bind groups declare.
@@ -45,6 +47,7 @@ impl TryFrom<&ShaderCacheKeyShadowCustomVertex> for ShaderTemplateShadowCustomVe
     fn try_from(value: &ShaderCacheKeyShadowCustomVertex) -> Result<Self> {
         Ok(Self {
             instancing_transforms: value.instancing_transforms,
+            indexed_geometry: value.indexed_geometry,
             max_morph_unroll: 2,
             max_skin_unroll: 2,
             texture_pool_arrays_len: value.texture_pool_arrays_len,

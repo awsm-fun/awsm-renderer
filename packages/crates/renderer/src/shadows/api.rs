@@ -291,10 +291,12 @@ impl AwsmRenderer {
             && self.features.opaque_path.is_forward()
             && !mesh.has_visibility_geometry
             && mesh.has_transparency_geometry
+            && self.materials.alpha_cutoff(mesh.material_key).is_some()
         {
             tracing::warn!(
-                "mesh {key:?} casts no shadow: on the forward path only a mesh that cast \
-                 shadows when it was loaded has the geometry for it"
+                "mesh {key:?} casts the shadow of its whole surface, without the holes: on the \
+                 forward path only a cutout that cast shadows when it was loaded has the \
+                 geometry for them"
             );
         }
         mesh.cast_shadows = flags.cast;

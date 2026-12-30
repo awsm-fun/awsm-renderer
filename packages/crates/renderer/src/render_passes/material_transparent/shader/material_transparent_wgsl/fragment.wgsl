@@ -4,7 +4,9 @@ struct FragmentInput {
     @builtin(front_facing) front_facing: bool,
     @location(0) world_position: vec3<f32>,     // World position
     @location(1) world_normal: vec3<f32>,     // Transformed world-space normal
+    {% if tangents %}
     @location(2) world_tangent: vec4<f32>,    // Transformed world-space tangent (w = handedness)
+    {% endif %}
     @location(3) @interpolate(flat) instance_id: u32,
     {% for i in 0..color_sets %}
         @location({{ in_color_set_start + i }}) color_{{ i }}: vec4<f32>,
@@ -15,6 +17,11 @@ struct FragmentInput {
     {% endfor %}
 }
 
+{% if depth_only %}
+// The depth prepass: no output (the pipeline masks the colour).
+@fragment
+fn fs_main() {}
+{% else %}
 {% if reactive %}
 // TAA's reactive value for a transparent fragment of coverage `alpha`:
 // `alpha * k_transparent` (camera `dof_params.z`) for glass, water, lines and
@@ -299,7 +306,7 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
     // Handle double-sided materials: flip normal and tangent handedness for back faces
     // This must be done BEFORE material color computation so normal mapping uses the correct orientation
     var world_normal = input.world_normal;
-    var world_tangent = input.world_tangent;
+    var world_tangent = {% if tangents %}input.world_tangent{% else %}vec4<f32>(1.0, 0.0, 0.0, 1.0){% endif %};
     if (!input.front_facing) {
         world_normal = -world_normal;
         // Flip tangent handedness to maintain correct TBN orientation
@@ -514,3 +521,4 @@ fn fs_main(input: FragmentInput) -> FragmentOutput {
 
     return out;
 }
+{% endif %}

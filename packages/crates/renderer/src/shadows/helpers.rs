@@ -17,6 +17,7 @@ use awsm_renderer_core::{
         depth_stencil::DepthStencilState,
         multisample::MultisampleState,
         primitive::{CullMode, FrontFace, PrimitiveState, PrimitiveTopology},
+        vertex::{VertexAttribute, VertexBufferLayout, VertexFormat},
     },
     renderer::AwsmRendererWebGpu,
     texture::{TextureFormat, TextureViewDescriptor, TextureViewDimension},
@@ -26,6 +27,7 @@ use std::borrow::Cow;
 
 use crate::{
     bind_group_layout::{BindGroupLayoutKey, BindGroupLayouts},
+    meshes::buffer_info::MeshBufferVertexInfo,
     pipeline_layouts::PipelineLayoutKey,
     pipelines::render_pipeline::RenderPipelineCacheKey,
     render_passes::geometry::pipeline::{VERTEX_BUFFER_LAYOUT, VERTEX_BUFFER_LAYOUT_INSTANCING},
@@ -255,6 +257,42 @@ pub(super) fn build_shadow_view_bind_group(
     Ok(gpu.create_bind_group(&descriptor.into()))
 }
 
+/// The transparency geometry as the casters of the forward path read it: the
+/// attributes keep the locations they have in the visibility geometry
+/// ([`VERTEX_BUFFER_LAYOUT`]), and the vertex index is the built-in one.
+static INDEXED_VERTEX_BUFFER_LAYOUT: LazyLock<VertexBufferLayout> =
+    LazyLock::new(|| VertexBufferLayout {
+        array_stride: MeshBufferVertexInfo::TRANSPARENCY_GEOMETRY_BYTE_SIZE as u64,
+        step_mode: None,
+        attributes: vec![
+            VertexAttribute {
+                format: VertexFormat::Float32x3,
+                offset: 0,
+                shader_location: 0,
+            },
+            VertexAttribute {
+                format: VertexFormat::Float32x3,
+                offset: 12,
+                shader_location: 3,
+            },
+            VertexAttribute {
+                format: VertexFormat::Float32x4,
+                offset: 24,
+                shader_location: 4,
+            },
+        ],
+    });
+
+/// The layout of a caster's geometry buffer. See
+/// [`ShaderCacheKeyShadow::indexed_geometry`](crate::shadows::ShaderCacheKeyShadow::indexed_geometry).
+pub(crate) fn caster_vertex_buffer_layout(indexed_geometry: bool) -> VertexBufferLayout {
+    if indexed_geometry {
+        INDEXED_VERTEX_BUFFER_LAYOUT.clone()
+    } else {
+        VERTEX_BUFFER_LAYOUT.clone()
+    }
+}
+
 /// Builds a `RenderPipelineCacheKey` for one shadow-caster pipeline
 /// variant. Pure-sync — caller is responsible for ensuring
 /// `shader_key` is already in the `Shaders` cache before passing it
@@ -267,9 +305,10 @@ pub(crate) fn shadow_pipeline_cache_key(
     instancing: bool,
     cube_face: bool,
     double_sided: bool,
+    indexed_geometry: bool,
     depth: crate::depth_convention::DepthConvention,
 ) -> RenderPipelineCacheKey {
-    let mut vertex_buffer_layouts = vec![VERTEX_BUFFER_LAYOUT.clone()];
+    let mut vertex_buffer_layouts = vec![caster_vertex_buffer_layout(indexed_geometry)];
     if instancing {
         vertex_buffer_layouts.push(VERTEX_BUFFER_LAYOUT_INSTANCING.clone());
     }

@@ -22,7 +22,7 @@ use crate::bind_groups::{BindGroupCreate, BindGroups};
 use crate::bounds::Aabb;
 use crate::buffer::dynamic_storage::DynamicStorageBuffer;
 use crate::instances::Instances;
-use crate::materials::Materials;
+use crate::materials::{ForwardPipelineChange, ForwardPipelineTraits, Materials};
 use crate::meshes::buffer_info::MeshBufferVertexInfo;
 use crate::transforms::{Transform, TransformKey, Transforms};
 use crate::{AwsmRenderer, AwsmRendererLogging};
@@ -285,10 +285,14 @@ impl AwsmRenderer {
         }
         // Two looks of one shader (a team's home and away colours) are drawn
         // by one pipeline: keeping it, the mesh misses no frame.
-        let old_traits = self.materials.forward_pipeline_traits(old_material_key);
-        let same_pipeline = old_double_sided == mesh.double_sided
-            && old_traits.is_some()
-            && old_traits == self.materials.forward_pipeline_traits(new_material_key);
+        let change = if old_double_sided == mesh.double_sided {
+            ForwardPipelineTraits::change(
+                self.materials.forward_pipeline_traits(old_material_key),
+                self.materials.forward_pipeline_traits(new_material_key),
+            )
+        } else {
+            ForwardPipelineChange::Other
+        };
         self.meshes
             .refresh_meta_for_mesh_public(mesh_key, &self.materials, &self.transforms)?;
         // The spatial index mirrors the material's blend classification
@@ -297,9 +301,7 @@ impl AwsmRenderer {
         // actually flipped, bump the caster-set revision so cached per-view
         // shadow caster lists rebuild (same contract as a cast-flag flip in
         // `set_mesh_shadow_flags`).
-        if !same_pipeline {
-            self.drop_forward_pipeline(mesh_key);
-        }
+        self.apply_forward_pipeline_change(mesh_key, change);
         let blend_changed = self.materials.is_transparency_pass(old_material_key)
             != self.materials.is_transparency_pass(new_material_key);
         self.sync_spatial_for_mesh(mesh_key);
@@ -520,13 +522,33 @@ impl AwsmRenderer {
         }
     }
 
+    /// Forward path: what a change of the mesh's material means for its
+    /// pipeline.
+    pub(crate) fn apply_forward_pipeline_change(
+        &mut self,
+        mesh_key: MeshKey,
+        change: ForwardPipelineChange,
+    ) {
+        match change {
+            ForwardPipelineChange::None => {}
+            // Drawn without its normal map until the pipeline with it is there.
+            ForwardPipelineChange::GainsTangents => {
+                self.render_passes
+                    .material_transparent
+                    .pipelines
+                    .mark_outdated(mesh_key);
+                self.hud_resolve.forget(mesh_key);
+            }
+            ForwardPipelineChange::Other => self.drop_forward_pipeline(mesh_key),
+        }
+    }
+
     /// Enables GPU instancing for a mesh with explicit instance transforms.
     pub async fn enable_mesh_instancing(
         &mut self,
         mesh_key: MeshKey,
         transforms: &[Transform],
     ) -> crate::error::Result<()> {
-        let buffer_info_key = self.meshes.buffer_info_key(mesh_key)?;
         let transform_key = self.meshes.get(mesh_key)?.transform_key;
         if transforms.is_empty() {
             return Err(AwsmMeshError::InstancingMissingTransforms(mesh_key).into());
@@ -542,57 +564,28 @@ impl AwsmRenderer {
 
         self.instances.transform_insert(transform_key, transforms)?;
 
-        let mesh = self.meshes.get(mesh_key)?;
-        // Only transparent-pass meshes get a transparent pipeline (see the
-        // matching guard in `add_raw_mesh`): an opaque dynamic material's
-        // author WGSL targets the opaque contract and can't compile against
-        // the transparent fragment.
-        if !self.materials.wants_forward_pipeline(mesh.material_key) {
-            return Ok(());
-        }
-        let writes_depth = self.materials.transparent_writes_depth(mesh.material_key);
-        let (mat_base, mat_pbr_features) = self.materials.transparent_variant(mesh.material_key);
-        let dynamic_shader_id = matches!(mat_base, crate::dynamic_materials::ShadingBase::Custom)
-            .then(|| self.materials.shader_id(mesh.material_key));
-        let dynamic_shader =
-            dynamic_shader_id.and_then(|id| self.dynamic_materials.shader_info_for(id));
-        // See the matching guard in `finalize_gpu_textures`: a mesh whose
-        // custom material is no longer registered gets no pipeline rather
-        // than a shader that cannot compile.
-        if dynamic_shader_id.is_some() && dynamic_shader.is_none() {
-            return Ok(());
-        }
-        let dynamic_vertex_shader =
-            dynamic_shader_id.and_then(|id| self.dynamic_materials.vertex_shader_info_for(id));
+        let request = crate::render_passes::material_transparent::pipeline::TransparentMeshPipelineRequest::new(
+            &self.meshes,
+            &self.materials,
+            &self.dynamic_materials,
+            mesh_key,
+            self.meshes.get(mesh_key)?,
+        )?;
         self.render_passes
             .material_transparent
             .pipelines
-            .set_render_pipeline_key(
+            .set_render_pipeline_keys_batched(
                 &self.gpu,
-                mesh,
-                mesh_key,
-                buffer_info_key,
+                request.into_iter().collect(),
                 &mut self.shaders,
                 &mut self.pipelines,
                 &self.render_passes.material_transparent.bind_groups,
                 &self.pipeline_layouts,
-                &self.meshes.buffer_infos,
                 &self.anti_aliasing,
-                &self.textures,
                 &self.render_textures.formats,
-                self.features.depth().compare(),
-                self.features.reverse_z,
-                writes_depth,
-                self.materials.is_forward_opaque(mesh.material_key),
-                mat_base,
-                mat_pbr_features,
-                dynamic_shader_id,
-                dynamic_shader,
-                dynamic_vertex_shader,
+                &self.features,
             )
-            .await?;
-
-        Ok(())
+            .await
     }
 
     /// Replaces all instance transforms for an instanced mesh.
@@ -1355,14 +1348,18 @@ impl Meshes {
                 }
             });
 
+            // A mirrored mesh: turn its triangles around in the index buffer, so
+            // that every pass that draws or reads through it agrees.
+            let (indices, attribute_index_bytes) = source.counter_clockwise_indices();
+
             // Pack exactly the needed representation(s), once each.
             let visibility_bytes = want_visibility.then(|| {
                 crate::mesh_pack::pack_visibility_bytes(
                     &source.positions,
                     &source.normals,
                     tangents.as_deref(),
-                    &source.indices,
-                    source.front_face,
+                    &indices,
+                    awsm_renderer_core::pipeline::primitive::FrontFace::Ccw,
                 )
             });
             let transparency_bytes = want_transparency.then(|| {
@@ -1415,7 +1412,7 @@ impl Meshes {
                 visibility_bytes.as_deref(),
                 transparency_bytes.as_deref(),
                 &source.custom_attribute_bytes,
-                &source.attribute_index_bytes,
+                &attribute_index_bytes,
                 source.aabb.clone(),
                 source.geometry_morph_key,
                 source.material_morph_key,

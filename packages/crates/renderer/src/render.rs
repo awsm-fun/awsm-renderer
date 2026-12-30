@@ -2061,7 +2061,7 @@ impl AwsmRenderer {
                 ctx.begin_forward_pass_timed(keep_color || before_hook.is_some(), keep_depth)?;
             self.render_passes
                 .material_transparent
-                .draw(&ctx, &render_pass, renderables.opaque)?;
+                .draw_forward_opaque(&ctx, &render_pass, renderables.opaque)?;
             if let Some(sky) = self.render_passes.forward_sky.as_ref() {
                 sky.draw(&ctx, &render_pass)?;
             }
@@ -2686,8 +2686,7 @@ impl AwsmRenderer {
                         .render_passes
                         .material_transparent
                         .pipelines
-                        .get_render_pipeline_key(*mesh_key)
-                        .is_none()
+                        .wants_pipeline(*mesh_key)
             })
             .count();
         if !self.meshes.has_seen_hud() && unkeyed_world == 0 {
@@ -2716,56 +2715,24 @@ impl AwsmRenderer {
         // pipeline key (see `unkeyed_world` above).
         let mut requests: Vec<TransparentMeshPipelineRequest> = Vec::new();
         for (mesh_key, mesh) in self.meshes.iter() {
-            // Only warm transparent pipelines for meshes that route to the
-            // transparent pass — an opaque (incl. opaque-dynamic) material's
-            // fragment can't compile against the transparent contract.
-            if !self.materials.wants_forward_pipeline(mesh.material_key) {
-                continue;
-            }
             let unkeyed = self
                 .render_passes
                 .material_transparent
                 .pipelines
-                .get_render_pipeline_key(mesh_key)
-                .is_none();
+                .wants_pipeline(mesh_key);
             if !mesh.hud && !unkeyed {
                 continue;
             }
-            if self.meshes.resource_key(mesh_key).is_err()
-                || self.hud_resolve.broken.contains(&mesh_key)
-            {
+            if self.hud_resolve.broken.contains(&mesh_key) {
                 continue;
             }
-            let buffer_info_key = self.meshes.buffer_info_key(mesh_key)?;
-            let writes_depth = self.materials.transparent_writes_depth(mesh.material_key);
-            let (base, pbr_features) = self.materials.transparent_variant(mesh.material_key);
-            let dynamic_shader_id = matches!(base, crate::dynamic_materials::ShadingBase::Custom)
-                .then(|| self.materials.shader_id(mesh.material_key));
-            let dynamic_shader =
-                dynamic_shader_id.and_then(|id| self.dynamic_materials.shader_info_for(id));
-            // A mesh can outlive its custom material's registration (the
-            // material was unregistered while the mesh awaits teardown).
-            // Without the registration there is no `MaterialData` struct to
-            // emit, and the shader would fail to compile ("unresolved type
-            // 'MaterialData'") — failing the whole batch, i.e. every other
-            // mesh's pipeline too. Leave that one mesh without a pipeline.
-            if dynamic_shader_id.is_some() && dynamic_shader.is_none() {
-                continue;
-            }
-            let dynamic_vertex_shader =
-                dynamic_shader_id.and_then(|id| self.dynamic_materials.vertex_shader_info_for(id));
-            requests.push(TransparentMeshPipelineRequest {
-                mesh,
+            requests.extend(TransparentMeshPipelineRequest::new(
+                &self.meshes,
+                &self.materials,
+                &self.dynamic_materials,
                 mesh_key,
-                buffer_info_key,
-                writes_depth,
-                opaque: self.materials.is_forward_opaque(mesh.material_key),
-                base,
-                pbr_features,
-                dynamic_shader_id,
-                dynamic_shader,
-                dynamic_vertex_shader,
-            });
+                mesh,
+            )?);
         }
         if requests.is_empty() {
             self.hud_resolve.last_sig = Some(sig);
@@ -2776,10 +2743,9 @@ impl AwsmRenderer {
         let shader_cache_keys = MaterialTransparentPipelines::shader_cache_keys_for_requests(
             &requests,
             bind_groups,
-            &self.meshes.buffer_infos,
             &self.anti_aliasing,
-            self.features.reverse_z,
-        )?;
+            &self.features,
+        );
         self.shaders.ensure_keys_sync_skip_validate(
             &self.gpu,
             shader_cache_keys.into_iter().map(ShaderCacheKey::from),
@@ -2800,11 +2766,9 @@ impl AwsmRenderer {
                 &requests,
                 &mut self.shaders,
                 &self.render_passes.material_transparent.bind_groups,
-                &self.meshes.buffer_infos,
                 &self.anti_aliasing,
                 &self.render_textures.formats,
-                self.features.depth().compare(),
-                self.features.reverse_z,
+                &self.features,
             )
             .now_or_never()
         {

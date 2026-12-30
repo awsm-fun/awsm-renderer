@@ -18,32 +18,38 @@ use awsm_renderer_materials::MaterialShaderId;
 use slotmap::SecondaryMap;
 
 use crate::anti_alias::AntiAliasing;
+use crate::dynamic_materials::{DynamicMaterials, ShadingBase};
 use crate::error::Result;
+use crate::features::RendererFeatures;
+use crate::materials::Materials;
 use crate::meshes::buffer_info::{
-    MeshBufferCustomVertexAttributeInfo, MeshBufferInfo, MeshBufferInfoKey, MeshBufferInfos,
-    MeshBufferVertexAttributeInfo, MeshBufferVertexInfo,
+    MeshBufferCustomVertexAttributeInfo, MeshBufferInfo, MeshBufferVertexAttributeInfo,
+    MeshBufferVertexInfo,
 };
 use crate::meshes::mesh::Mesh;
-use crate::meshes::MeshKey;
+use crate::meshes::{MeshKey, Meshes};
 use crate::pipeline_layouts::{PipelineLayoutCacheKey, PipelineLayoutKey, PipelineLayouts};
 use crate::pipelines::render_pipeline::{RenderPipelineCacheKey, RenderPipelineKey};
 use crate::pipelines::Pipelines;
 use crate::render_passes::{
+    geometry::shader::cache_key::DynamicVertexShaderInfo,
+    material_opaque::shader::cache_key::DynamicShaderInfo,
     material_transparent::{
         bind_group::MaterialTransparentBindGroups,
-        shader::cache_key::ShaderCacheKeyMaterialTransparent,
+        shader::cache_key::{PrepassRole, ShaderCacheKeyMaterialTransparent},
     },
     shared::material::cache_key::ShaderMaterialVertexAttributes,
     RenderPassInitContext,
 };
 use crate::render_textures::RenderTextureFormats;
 use crate::shaders::{ShaderKey, Shaders};
-use crate::textures::Textures;
 
 /// Render pipeline cache for transparent materials.
 pub struct MaterialTransparentPipelines {
     pipeline_layout_key: PipelineLayoutKey,
     render_pipeline_keys: SecondaryMap<MeshKey, RenderPipelineKey>,
+    /// Meshes that are drawn with their pipeline while a better one is made.
+    outdated: SecondaryMap<MeshKey, ()>,
 }
 
 impl MaterialTransparentPipelines {
@@ -73,79 +79,8 @@ impl MaterialTransparentPipelines {
         Ok(Self {
             pipeline_layout_key,
             render_pipeline_keys: SecondaryMap::new(),
+            outdated: SecondaryMap::new(),
         })
-    }
-
-    /// Creates and caches a render pipeline for a single mesh.
-    ///
-    /// `material_writes_depth` is supplied by the caller (computed
-    /// from `Materials::transparent_writes_depth(mesh.material_key)`)
-    /// because this function lives in a sub-module that doesn't carry a
-    /// `&Materials` of its own. It drives the depth-write state — see
-    /// `build_transparent_pipeline_cache_key` for the rationale.
-    ///
-    /// Thin wrapper over [`Self::set_render_pipeline_keys_batched`].
-    /// Hot-path one-mesh callers (procedural meshes inserted live,
-    /// instancing-promotion) keep their existing single-await API;
-    /// bulk callers (gltf populate, texture-pool finalize) should use
-    /// the batched form so Dawn parallelises the compiles.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn set_render_pipeline_key(
-        &mut self,
-        gpu: &AwsmRendererWebGpu,
-        mesh: &Mesh,
-        mesh_key: MeshKey,
-        buffer_info_key: MeshBufferInfoKey,
-        shaders: &mut Shaders,
-        pipelines: &mut Pipelines,
-        material_bind_groups: &MaterialTransparentBindGroups,
-        pipeline_layouts: &PipelineLayouts,
-        mesh_buffer_infos: &MeshBufferInfos,
-        anti_aliasing: &AntiAliasing,
-        textures: &Textures,
-        render_texture_formats: &RenderTextureFormats,
-        depth_compare: CompareFunction,
-        reverse_z: bool,
-        material_writes_depth: bool,
-        material_opaque: bool,
-        material_base: crate::dynamic_materials::ShadingBase,
-        material_pbr_features: u32,
-        dynamic_shader_id: Option<MaterialShaderId>,
-        dynamic_shader: Option<
-            crate::render_passes::material_opaque::shader::cache_key::DynamicShaderInfo,
-        >,
-        dynamic_vertex_shader: Option<
-            crate::render_passes::geometry::shader::cache_key::DynamicVertexShaderInfo,
-        >,
-    ) -> Result<RenderPipelineKey> {
-        let keys = self
-            .set_render_pipeline_keys_batched(
-                gpu,
-                std::iter::once(TransparentMeshPipelineRequest {
-                    mesh,
-                    mesh_key,
-                    buffer_info_key,
-                    writes_depth: material_writes_depth,
-                    opaque: material_opaque,
-                    base: material_base,
-                    pbr_features: material_pbr_features,
-                    dynamic_shader_id,
-                    dynamic_shader,
-                    dynamic_vertex_shader,
-                }),
-                shaders,
-                pipelines,
-                material_bind_groups,
-                pipeline_layouts,
-                mesh_buffer_infos,
-                anti_aliasing,
-                textures,
-                render_texture_formats,
-                depth_compare,
-                reverse_z,
-            )
-            .await?;
-        Ok(keys[0])
     }
 
     /// Updates the per-pass pipeline layout key after a
@@ -174,44 +109,16 @@ impl MaterialTransparentPipelines {
     /// Sync; the pooled `finalize_gpu_textures` path uses this to
     /// merge per-mesh transparent shader-warm into a single
     /// cross-pass `Shaders::ensure_keys`.
-    pub fn shader_cache_keys_for_requests<'a, I>(
-        requests: I,
+    pub fn shader_cache_keys_for_requests(
+        requests: &[TransparentMeshPipelineRequest<'_>],
         material_bind_groups: &MaterialTransparentBindGroups,
-        mesh_buffer_infos: &MeshBufferInfos,
         anti_aliasing: &AntiAliasing,
-        reverse_z: bool,
-    ) -> Result<Vec<ShaderCacheKeyMaterialTransparent>>
-    where
-        I: IntoIterator<Item = &'a TransparentMeshPipelineRequest<'a>>,
-    {
-        let texture_pool_arrays_len = material_bind_groups.texture_pool_arrays_len;
-        let texture_pool_samplers_len = material_bind_groups.texture_pool_samplers_len;
-        let mut out = Vec::new();
-        for req in requests {
-            let mesh_buffer_info = mesh_buffer_infos.get(req.buffer_info_key)?;
-            out.push(ShaderCacheKeyMaterialTransparent {
-                attributes: mesh_buffer_info.into(),
-                texture_pool_arrays_len,
-                texture_pool_samplers_len,
-                msaa_sample_count: anti_aliasing.msaa_sample_count,
-                reactive: writes_reactive(anti_aliasing, req.mesh),
-                hud_post: hud_post(anti_aliasing, req.mesh),
-                mipmaps: anti_aliasing.mipmap,
-                reverse_z,
-                base: req.base,
-                forward_opaque: req.opaque,
-                pbr_features: req.pbr_features,
-                dispatch_hash: 0,
-                dynamic_shader_id: req.dynamic_shader_id,
-                dynamic_shader: req.dynamic_shader.clone(),
-                dynamic_vertex_shader: req.dynamic_vertex_shader.clone(),
-                instancing_transforms: req.mesh.instanced,
-                // GPU light-culling consumer-side cache key field
-                // (froxel slice count baked into the z-slice math).
-                froxel_slice_count: crate::render_passes::light_culling::DEFAULT_SLICE_COUNT,
-            });
-        }
-        Ok(out)
+        features: &RendererFeatures,
+    ) -> Vec<ShaderCacheKeyMaterialTransparent> {
+        requests
+            .iter()
+            .map(|req| req.shader_cache_key(material_bind_groups, anti_aliasing, features))
+            .collect()
     }
 
     /// Builds the per-mesh render pipeline cache keys. Requires that
@@ -219,64 +126,32 @@ impl MaterialTransparentPipelines {
     /// [`Self::shader_cache_keys_for_requests`]. Sync apart from the
     /// `Shaders::get_key` hash hits.
     #[allow(clippy::too_many_arguments)]
-    pub async fn pipeline_cache_keys_for_requests<'a, I>(
+    pub async fn pipeline_cache_keys_for_requests(
         &self,
         gpu: &AwsmRendererWebGpu,
-        requests: I,
+        requests: &[TransparentMeshPipelineRequest<'_>],
         shaders: &mut Shaders,
         material_bind_groups: &MaterialTransparentBindGroups,
-        mesh_buffer_infos: &MeshBufferInfos,
         anti_aliasing: &AntiAliasing,
         render_texture_formats: &RenderTextureFormats,
-        depth_compare: CompareFunction,
-        reverse_z: bool,
-    ) -> Result<Vec<RenderPipelineCacheKey>>
-    where
-        I: IntoIterator<Item = &'a TransparentMeshPipelineRequest<'a>>,
-    {
-        let texture_pool_arrays_len = material_bind_groups.texture_pool_arrays_len;
-        let texture_pool_samplers_len = material_bind_groups.texture_pool_samplers_len;
-
-        let mut out = Vec::new();
+        features: &RendererFeatures,
+    ) -> Result<Vec<RenderPipelineCacheKey>> {
+        let mut out = Vec::with_capacity(requests.len());
         for req in requests {
-            let mesh_buffer_info = mesh_buffer_infos.get(req.buffer_info_key)?;
-            let shader_cache_key = ShaderCacheKeyMaterialTransparent {
-                attributes: mesh_buffer_info.into(),
-                texture_pool_arrays_len,
-                texture_pool_samplers_len,
-                msaa_sample_count: anti_aliasing.msaa_sample_count,
-                reactive: writes_reactive(anti_aliasing, req.mesh),
-                hud_post: hud_post(anti_aliasing, req.mesh),
-                mipmaps: anti_aliasing.mipmap,
-                reverse_z,
-                base: req.base,
-                forward_opaque: req.opaque,
-                pbr_features: req.pbr_features,
-                dispatch_hash: 0,
-                dynamic_shader_id: req.dynamic_shader_id,
-                dynamic_shader: req.dynamic_shader.clone(),
-                dynamic_vertex_shader: req.dynamic_vertex_shader.clone(),
-                instancing_transforms: req.mesh.instanced,
-                froxel_slice_count: crate::render_passes::light_culling::DEFAULT_SLICE_COUNT,
-            };
+            let shader_cache_key =
+                req.shader_cache_key(material_bind_groups, anti_aliasing, features);
             let reactive = shader_cache_key.reactive;
             let shader_key = shaders.get_key(gpu, shader_cache_key).await?;
-            let vbo_layouts = vertex_buffer_layouts(req.mesh.instanced, mesh_buffer_info);
-            let cull_mode = if req.mesh.double_sided {
-                CullMode::None
-            } else {
-                CullMode::Back
-            };
             out.push(build_transparent_pipeline_cache_key(
                 render_texture_formats.depth,
                 self.pipeline_layout_key,
                 shader_key,
-                vbo_layouts,
+                vertex_buffer_layouts(req.mesh.instanced, req.tangents, req.buffer_info),
                 &color_targets(render_texture_formats, reactive, req.opaque),
                 anti_aliasing.msaa_sample_count,
-                cull_mode,
+                cull_mode(req.mesh.double_sided),
                 req.writes_depth,
-                depth_compare,
+                features.depth().compare(),
             ));
         }
         Ok(out)
@@ -293,125 +168,85 @@ impl MaterialTransparentPipelines {
     ) {
         for (mesh_key, pipeline_key) in mesh_keys.into_iter().zip(pipeline_keys) {
             self.render_pipeline_keys.insert(mesh_key, pipeline_key);
+            self.outdated.remove(mesh_key);
         }
     }
 
-    /// Batched form of [`Self::set_render_pipeline_key`] — issues one
-    /// `Shaders::ensure_keys` + one `RenderPipelines::ensure_keys` for
-    /// the entire request list, then folds the results into the
-    /// per-mesh `render_pipeline_keys` map.
+    /// Whether the mesh has no pipeline, or one that is to be replaced.
+    pub(crate) fn wants_pipeline(&self, mesh_key: MeshKey) -> bool {
+        !self.render_pipeline_keys.contains_key(mesh_key) || self.outdated.contains_key(mesh_key)
+    }
+
+    /// Asks for another pipeline for the mesh, and draws it with the one it has
+    /// until then.
+    pub(crate) fn mark_outdated(&mut self, mesh_key: MeshKey) {
+        self.outdated.insert(mesh_key, ());
+    }
+
+    /// Creates the pipelines of `requests` and files them under their meshes:
+    /// one `Shaders::ensure_keys` + one `RenderPipelines::ensure_keys` for the
+    /// entire list.
     ///
     /// On a cold PSO disk cache this turns "N meshes × per-mesh wall
     /// clock for shader + pipeline compile" into max(shader_compile) +
-    /// max(pipeline_compile) bounded by Dawn's compile pool. Returns
-    /// the resolved keys in request order so the caller can pair them
-    /// with their inputs (e.g. for follow-up bookkeeping).
+    /// max(pipeline_compile) bounded by Dawn's compile pool.
     #[allow(clippy::too_many_arguments)]
-    pub async fn set_render_pipeline_keys_batched<'a, I>(
+    pub async fn set_render_pipeline_keys_batched(
         &mut self,
         gpu: &AwsmRendererWebGpu,
-        requests: I,
+        requests: Vec<TransparentMeshPipelineRequest<'_>>,
         shaders: &mut Shaders,
         pipelines: &mut Pipelines,
         material_bind_groups: &MaterialTransparentBindGroups,
         pipeline_layouts: &PipelineLayouts,
-        mesh_buffer_infos: &MeshBufferInfos,
         anti_aliasing: &AntiAliasing,
-        _textures: &Textures,
         render_texture_formats: &RenderTextureFormats,
-        depth_compare: CompareFunction,
-        reverse_z: bool,
-    ) -> Result<Vec<RenderPipelineKey>>
-    where
-        I: IntoIterator<Item = TransparentMeshPipelineRequest<'a>>,
-    {
-        // Collect inputs into a vec so we can iterate twice.
-        let requests: Vec<TransparentMeshPipelineRequest<'a>> = requests.into_iter().collect();
+        features: &RendererFeatures,
+    ) -> Result<()> {
         if requests.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let texture_pool_arrays_len = material_bind_groups.texture_pool_arrays_len;
-        let texture_pool_samplers_len = material_bind_groups.texture_pool_samplers_len;
-
-        // Build all shader cache keys first.
-        let mut shader_cache_keys: Vec<ShaderCacheKeyMaterialTransparent> =
-            Vec::with_capacity(requests.len());
-        for req in &requests {
-            let mesh_buffer_info = mesh_buffer_infos.get(req.buffer_info_key)?;
-            shader_cache_keys.push(ShaderCacheKeyMaterialTransparent {
-                attributes: mesh_buffer_info.into(),
-                texture_pool_arrays_len,
-                texture_pool_samplers_len,
-                msaa_sample_count: anti_aliasing.msaa_sample_count,
-                reactive: writes_reactive(anti_aliasing, req.mesh),
-                hud_post: hud_post(anti_aliasing, req.mesh),
-                mipmaps: anti_aliasing.mipmap,
-                reverse_z,
-                base: req.base,
-                forward_opaque: req.opaque,
-                pbr_features: req.pbr_features,
-                dispatch_hash: 0,
-                dynamic_shader_id: req.dynamic_shader_id,
-                dynamic_shader: req.dynamic_shader.clone(),
-                dynamic_vertex_shader: req.dynamic_vertex_shader.clone(),
-                instancing_transforms: req.mesh.instanced,
-                froxel_slice_count: crate::render_passes::light_culling::DEFAULT_SLICE_COUNT,
-            });
+            return Ok(());
         }
 
         // Batch 1: shader compiles in parallel.
+        let shader_cache_keys = Self::shader_cache_keys_for_requests(
+            &requests,
+            material_bind_groups,
+            anti_aliasing,
+            features,
+        );
         shaders
             .ensure_keys(
                 gpu,
                 shader_cache_keys
-                    .iter()
-                    .cloned()
+                    .into_iter()
                     .map(crate::shaders::ShaderCacheKey::from),
             )
             .await?;
 
-        // Build per-mesh pipeline cache keys (shaders now warm).
-        let mut pipeline_cache_keys: Vec<RenderPipelineCacheKey> =
-            Vec::with_capacity(requests.len());
-        for (req, shader_cache_key) in requests.iter().zip(shader_cache_keys.iter()) {
-            let mesh_buffer_info = mesh_buffer_infos.get(req.buffer_info_key)?;
-            let shader_key = shaders.get_key(gpu, shader_cache_key.clone()).await?;
-            let vbo_layouts = vertex_buffer_layouts(req.mesh.instanced, mesh_buffer_info);
-            let cull_mode = if req.mesh.double_sided {
-                CullMode::None
-            } else {
-                CullMode::Back
-            };
-            pipeline_cache_keys.push(build_transparent_pipeline_cache_key(
-                render_texture_formats.depth,
-                self.pipeline_layout_key,
-                shader_key,
-                vbo_layouts,
-                &color_targets(
-                    render_texture_formats,
-                    shader_cache_key.reactive,
-                    req.opaque,
-                ),
-                anti_aliasing.msaa_sample_count,
-                cull_mode,
-                req.writes_depth,
-                depth_compare,
-            ));
-        }
-
         // Batch 2: render pipeline creates in parallel.
+        let pipeline_cache_keys = self
+            .pipeline_cache_keys_for_requests(
+                gpu,
+                &requests,
+                shaders,
+                material_bind_groups,
+                anti_aliasing,
+                render_texture_formats,
+                features,
+            )
+            .await?;
         let pipeline_keys = pipelines
             .render
             .ensure_keys(gpu, shaders, pipeline_layouts, pipeline_cache_keys)
             .await?;
+        self.install_per_mesh_keys(requests.iter().map(|req| req.mesh_key), pipeline_keys);
+        Ok(())
+    }
 
-        // Fold per-mesh map.
-        for (req, &pipeline_key) in requests.iter().zip(pipeline_keys.iter()) {
-            self.render_pipeline_keys.insert(req.mesh_key, pipeline_key);
-        }
-
-        Ok(pipeline_keys)
+    /// The layout every pipeline of this pass has. A new one after the texture
+    /// pool grew.
+    pub(crate) fn pipeline_layout_key(&self) -> PipelineLayoutKey {
+        self.pipeline_layout_key
     }
 
     /// Returns the cached render pipeline key for a mesh, if present.
@@ -423,11 +258,15 @@ impl MaterialTransparentPipelines {
     pub fn clone_render_pipeline_key(&mut self, from: MeshKey, to: MeshKey) {
         if let Some(key) = self.render_pipeline_keys.get(from).cloned() {
             self.render_pipeline_keys.insert(to, key);
+            if self.outdated.contains_key(from) {
+                self.outdated.insert(to, ());
+            }
         }
     }
 
     /// Removes the cached render pipeline key for a mesh, if present.
     pub fn remove_render_pipeline_key(&mut self, mesh_key: MeshKey) -> Option<RenderPipelineKey> {
+        self.outdated.remove(mesh_key);
         self.render_pipeline_keys.remove(mesh_key)
     }
 
@@ -440,6 +279,7 @@ impl MaterialTransparentPipelines {
     /// the dynamic-material pipeline-leak fix.
     pub fn clear_dynamic_pipelines(&mut self) {
         self.render_pipeline_keys.clear();
+        self.outdated.clear();
     }
 }
 
@@ -454,6 +294,14 @@ pub fn writes_reactive(anti_aliasing: &AntiAliasing, mesh: &Mesh) -> bool {
 /// with the unjittered camera.
 pub fn hud_post(anti_aliasing: &AntiAliasing, mesh: &Mesh) -> bool {
     anti_aliasing.taa.is_some() && mesh.hud
+}
+
+pub(super) fn cull_mode(double_sided: bool) -> CullMode {
+    if double_sided {
+        CullMode::None
+    } else {
+        CullMode::Back
+    }
 }
 
 /// The transparent pass's colour targets: premultiplied-alpha colour, plus
@@ -501,7 +349,8 @@ pub(crate) fn reactive_target(formats: &RenderTextureFormats) -> ColorTargetStat
 ///
 /// Pure-sync; the batched caller hands the resulting keys to
 /// `RenderPipelines::ensure_keys` to compile them in parallel.
-fn build_transparent_pipeline_cache_key(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_transparent_pipeline_cache_key(
     depth_texture_format: TextureFormat,
     pipeline_layout_key: PipelineLayoutKey,
     shader_key: ShaderKey,
@@ -574,107 +423,205 @@ fn build_transparent_pipeline_cache_key(
 pub struct TransparentMeshPipelineRequest<'a> {
     pub mesh: &'a Mesh,
     pub mesh_key: MeshKey,
-    pub buffer_info_key: MeshBufferInfoKey,
+    pub buffer_info: &'a MeshBufferInfo,
     /// Whether this material writes depth in the transparent pass. ON for
     /// transmissive and alpha-masked (cutout) materials, OFF for pure
-    /// alpha-blend. Derive via `Materials::transparent_writes_depth`. Part
-    /// of the pipeline cache key so depth-writing and non-depth-writing
-    /// transparents get distinct pipelines.
+    /// alpha-blend (`Materials::transparent_writes_depth`). Part of the
+    /// pipeline cache key so depth-writing and non-depth-writing transparents
+    /// get distinct pipelines.
     pub writes_depth: bool,
     /// An opaque material on the forward path (`Materials::is_forward_opaque`):
     /// drawn without blending, with the opaque author contract.
     pub opaque: bool,
     /// Shading family of this mesh's material — the transparent fragment
     /// specializes its body at compile time on it (no uber runtime
-    /// branch). Derive via `Materials::transparent_variant`.
-    pub base: crate::dynamic_materials::ShadingBase,
+    /// branch).
+    pub base: ShadingBase,
     /// PBR feature mask this transparent PBR pipeline is specialized for
     /// (`PbrFeatures::from_material(..).bits()`); inert for non-PBR.
     pub pbr_features: u32,
+    /// Whether the material reads the tangent (`Materials::reads_tangents`).
+    pub tangents: bool,
     /// For a `Custom`-base (dynamic) mesh: the registered material's
     /// shader id, else `None`. Mirrors the opaque path so the cache key
     /// distinguishes per-registration pipelines.
     pub dynamic_shader_id: Option<MaterialShaderId>,
     /// For a `Custom`-base (dynamic) mesh: the auto-generated `MaterialData`
-    /// struct decl + loader + author fragment. MUST be `Some` whenever
+    /// struct decl + loader + author fragment. `Some` whenever
     /// `base == Custom` — the transparent fragment references `MaterialData`
     /// inside the `{% if base == Custom %}` wrapper, so a missing decl is a
-    /// WGSL "unresolved type". Build via `DynamicMaterials::shader_info_for`.
-    pub dynamic_shader:
-        Option<crate::render_passes::material_opaque::shader::cache_key::DynamicShaderInfo>,
+    /// WGSL "unresolved type".
+    pub dynamic_shader: Option<DynamicShaderInfo>,
     /// For a mesh whose material declared a `custom_displace_vertex` hook: the
     /// auto-generated `MaterialData` struct decl + loader + author vertex body
     /// (byte-identical to the fragment hook's). `None` for every transparent
-    /// mesh without a custom-vertex body → the shared fast vertex path. Build
-    /// via `DynamicMaterials::vertex_shader_info_for`. Independent of
-    /// `dynamic_shader` (the fragment hook).
-    pub dynamic_vertex_shader:
-        Option<crate::render_passes::geometry::shader::cache_key::DynamicVertexShaderInfo>,
+    /// mesh without a custom-vertex body → the shared fast vertex path.
+    /// Independent of `dynamic_shader` (the fragment hook).
+    pub dynamic_vertex_shader: Option<DynamicVertexShaderInfo>,
 }
 
-fn vertex_buffer_layouts(instanced: bool, buffer_info: &MeshBufferInfo) -> Vec<VertexBufferLayout> {
+impl<'a> TransparentMeshPipelineRequest<'a> {
+    /// What `mesh_key` needs. `None` when it gets no pipeline of this pass:
+    ///
+    /// - its material is drawn elsewhere (an opaque one on the visibility
+    ///   path: its author WGSL can't compile against this pass's contract)
+    /// - it has no geometry yet (added during an open load: the commit makes
+    ///   its geometry and then asks again)
+    /// - its custom material is no longer registered (it can outlive that while
+    ///   it awaits teardown). Without the registration there is no
+    ///   `MaterialData` to emit, and the shader error would fail the whole
+    ///   batch, i.e. every other mesh's pipeline too.
+    pub fn new(
+        meshes: &'a Meshes,
+        materials: &Materials,
+        dynamic_materials: &DynamicMaterials,
+        mesh_key: MeshKey,
+        mesh: &'a Mesh,
+    ) -> Result<Option<Self>> {
+        let material_key = mesh.material_key;
+        if !materials.wants_forward_pipeline(material_key) || meshes.resource_key(mesh_key).is_err()
+        {
+            return Ok(None);
+        }
+        let (base, pbr_features) = materials.transparent_variant(material_key);
+        let dynamic_shader_id =
+            (base == ShadingBase::Custom).then(|| materials.shader_id(material_key));
+        let dynamic_shader = dynamic_shader_id.and_then(|id| dynamic_materials.shader_info_for(id));
+        if dynamic_shader_id.is_some() && dynamic_shader.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            mesh,
+            mesh_key,
+            buffer_info: meshes.buffer_info(mesh_key)?,
+            writes_depth: materials.transparent_writes_depth(material_key),
+            opaque: materials.is_forward_opaque(material_key),
+            base,
+            pbr_features,
+            tangents: materials.reads_tangents(material_key),
+            dynamic_shader_id,
+            dynamic_shader,
+            dynamic_vertex_shader: dynamic_shader_id
+                .and_then(|id| dynamic_materials.vertex_shader_info_for(id)),
+        }))
+    }
+
+    /// The same for every mesh that needs one.
+    pub fn for_all_meshes(
+        meshes: &'a Meshes,
+        materials: &Materials,
+        dynamic_materials: &DynamicMaterials,
+    ) -> Result<Vec<Self>> {
+        meshes
+            .iter()
+            .filter_map(|(mesh_key, mesh)| {
+                Self::new(meshes, materials, dynamic_materials, mesh_key, mesh).transpose()
+            })
+            .collect()
+    }
+
+    fn shader_cache_key(
+        &self,
+        material_bind_groups: &MaterialTransparentBindGroups,
+        anti_aliasing: &AntiAliasing,
+        features: &RendererFeatures,
+    ) -> ShaderCacheKeyMaterialTransparent {
+        ShaderCacheKeyMaterialTransparent {
+            attributes: self.buffer_info.into(),
+            texture_pool_arrays_len: material_bind_groups.texture_pool_arrays_len,
+            texture_pool_samplers_len: material_bind_groups.texture_pool_samplers_len,
+            msaa_sample_count: anti_aliasing.msaa_sample_count,
+            reactive: writes_reactive(anti_aliasing, self.mesh),
+            hud_post: hud_post(anti_aliasing, self.mesh),
+            mipmaps: anti_aliasing.mipmap,
+            reverse_z: features.reverse_z,
+            base: self.base,
+            forward_opaque: self.opaque,
+            pbr_features: self.pbr_features,
+            tangents: self.tangents,
+            prepass: if self.opaque && features.forward_depth_prepass {
+                PrepassRole::After
+            } else {
+                PrepassRole::None
+            },
+            dispatch_hash: 0,
+            dynamic_shader_id: self.dynamic_shader_id,
+            dynamic_shader: self.dynamic_shader.clone(),
+            dynamic_vertex_shader: self.dynamic_vertex_shader.clone(),
+            instancing_transforms: self.mesh.instanced,
+            // GPU light-culling consumer-side cache key field
+            // (froxel slice count baked into the z-slice math).
+            froxel_slice_count: crate::render_passes::light_culling::DEFAULT_SLICE_COUNT,
+        }
+    }
+}
+
+/// The first shader location after the geometry's own (position, normal,
+/// tangent), which keep theirs also without the tangent.
+const FIRST_INSTANCING_LOCATION: u32 = 3;
+
+/// The layouts every draw has: the geometry (slot 0) and the instance
+/// transforms (slot 1, instanced only).
+pub(super) fn geometry_buffer_layouts(instanced: bool, tangents: bool) -> Vec<VertexBufferLayout> {
+    let mut attributes = vec![
+        // Position (vec3<f32>)
+        VertexAttribute {
+            format: VertexFormat::Float32x3,
+            offset: 0,
+            shader_location: 0,
+        },
+        // Normal (vec3<f32>)
+        VertexAttribute {
+            format: VertexFormat::Float32x3,
+            offset: 12,
+            shader_location: 1,
+        },
+    ];
+    if tangents {
+        // Tangent (vec4<f32>)
+        attributes.push(VertexAttribute {
+            format: VertexFormat::Float32x4,
+            offset: 24,
+            shader_location: 2,
+        });
+    }
     let mut out = vec![VertexBufferLayout {
         // this is the stride across all of the attributes
         // position (12) + normal (12) + tangent (16) = 40 bytes
         array_stride: MeshBufferVertexInfo::TRANSPARENCY_GEOMETRY_BYTE_SIZE as u64,
         step_mode: None,
-        attributes: vec![
-            // Position (vec3<f32>)
-            VertexAttribute {
-                format: VertexFormat::Float32x3,
-                offset: 0,
-                shader_location: 0,
-            },
-            // Normal (vec3<f32>)
-            VertexAttribute {
-                format: VertexFormat::Float32x3,
-                offset: 12,
-                shader_location: 1,
-            },
-            // Tangent (vec4<f32>)
-            VertexAttribute {
-                format: VertexFormat::Float32x4,
-                offset: 24,
-                shader_location: 2,
-            },
-        ],
+        attributes,
     }];
 
     if instanced {
-        let mut vertex_buffer_layout_instancing = VertexBufferLayout {
+        out.push(VertexBufferLayout {
             // this is the stride across all of the attributes
             array_stride: MeshBufferVertexInfo::INSTANCING_BYTE_SIZE as u64,
             step_mode: Some(VertexStepMode::Instance),
-            attributes: Vec::new(),
-        };
-
-        let start_location = out[0].attributes.len() as u32;
-
-        for i in 0..4 {
-            vertex_buffer_layout_instancing
-                .attributes
-                .push(VertexAttribute {
+            attributes: (0..4)
+                .map(|i| VertexAttribute {
                     format: VertexFormat::Float32x4,
-                    offset: i * 16,
-                    shader_location: start_location + i as u32,
-                });
-        }
-
-        out.push(vertex_buffer_layout_instancing);
+                    offset: i as u64 * 16,
+                    shader_location: FIRST_INSTANCING_LOCATION + i,
+                })
+                .collect(),
+        });
     }
+    out
+}
+
+fn vertex_buffer_layouts(
+    instanced: bool,
+    tangents: bool,
+    buffer_info: &MeshBufferInfo,
+) -> Vec<VertexBufferLayout> {
+    let mut out = geometry_buffer_layouts(instanced, tangents);
 
     let mut attributes = vec![];
 
     let mut offset = 0;
 
-    let start_shader_location = out
-        .last()
-        .unwrap()
-        .attributes
-        .last()
-        .unwrap()
-        .shader_location
-        + 1;
+    let start_shader_location = FIRST_INSTANCING_LOCATION + if instanced { 4 } else { 0 };
 
     // The location says which attribute it is: the shader has the colour sets
     // first, then the UV sets (`in_color_set_start`, `in_uv_set_start` in
@@ -718,7 +665,6 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::dynamic_materials::ShadingBase;
     use crate::meshes::buffer_info::{
         MeshBufferAttributeIndexInfo, MeshBufferTriangleDataInfo, MeshBufferTriangleInfo,
     };
@@ -761,9 +707,14 @@ mod tests {
     }
 
     /// The vertex inputs of the generated shader, by name.
-    fn shader_locations(info: &MeshBufferInfo, instanced: bool) -> BTreeMap<String, u32> {
+    fn shader_locations(
+        info: &MeshBufferInfo,
+        instanced: bool,
+        tangents: bool,
+    ) -> BTreeMap<String, u32> {
         let mut key = crate::wgsl_validation::transparent_first_party_key(ShadingBase::Pbr, None);
         key.instancing_transforms = instanced;
+        key.tangents = tangents;
         key.attributes = info.into();
         let source = ShaderTemplateMaterialTransparent::try_from(&key)
             .unwrap()
@@ -804,11 +755,13 @@ mod tests {
             &[uv(0)],
         ];
         for attributes in orders {
-            for instanced in [false, true] {
-                let label = format!("{attributes:?} instanced={instanced}");
+            for (instanced, tangents) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let label = format!("{attributes:?} instanced={instanced} tangents={tangents}");
                 let info = buffer_info(attributes);
-                let locations = shader_locations(&info, instanced);
-                let layouts = vertex_buffer_layouts(instanced, &info);
+                let locations = shader_locations(&info, instanced, tangents);
+                let layouts = vertex_buffer_layouts(instanced, tangents, &info);
 
                 let mut bound: Vec<u32> = layouts
                     .iter()

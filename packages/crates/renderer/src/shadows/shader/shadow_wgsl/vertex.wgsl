@@ -30,14 +30,18 @@ struct ApplyVertexInput {
 struct VertexInput {
     @builtin(vertex_index) vertex_index: u32,
     @location(0) position: vec3<f32>,
+    {% if !indexed_geometry %}
     // The shadow VS only reads location 0 and 5; locations 1..=4 must
     // still be declared because the visibility-geometry vertex buffer
     // layout includes them, but they are unused.
     @location(1) triangle_index: u32,
     @location(2) barycentric: vec2<f32>,
+    {% endif %}
     @location(3) normal: vec3<f32>,
     @location(4) tangent: vec4<f32>,
+    {% if !indexed_geometry %}
     @location(5) original_vertex_index: u32,
+    {% endif %}
     {% if instancing_transforms %}
     @location(6) instance_transform_row_0: vec4<f32>,
     @location(7) instance_transform_row_1: vec4<f32>,
@@ -60,7 +64,7 @@ fn vert_main(
     {% endif %}
 
     var av_in: ApplyVertexInput;
-    av_in.vertex_index = input.original_vertex_index;
+    av_in.vertex_index = input.{% if indexed_geometry %}vertex_index{% else %}original_vertex_index{% endif %};
     av_in.position = input.position;
     av_in.normal = input.normal;
     av_in.tangent = input.tangent;

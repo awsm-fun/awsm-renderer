@@ -480,15 +480,15 @@ impl ShadowsDescriptors {
     /// This helper exists only as the standalone-`Shadows::new` path's
     /// own pre-warm and as a discoverable list for callers that want
     /// to know which shaders Shadows depends on.
-    pub fn caster_shader_cache_keys() -> Vec<ShaderCacheKey> {
-        vec![
-            ShaderCacheKey::from(crate::shadows::shader::cache_key::ShaderCacheKeyShadow {
-                instancing_transforms: false,
-            }),
-            ShaderCacheKey::from(crate::shadows::shader::cache_key::ShaderCacheKeyShadow {
-                instancing_transforms: true,
-            }),
-        ]
+    pub fn caster_shader_cache_keys(indexed_geometry: bool) -> Vec<ShaderCacheKey> {
+        [false, true]
+            .map(|instancing_transforms| {
+                ShaderCacheKey::from(crate::shadows::shader::cache_key::ShaderCacheKeyShadow {
+                    instancing_transforms,
+                    indexed_geometry,
+                })
+            })
+            .to_vec()
     }
 }
 
@@ -516,6 +516,7 @@ impl Shadows {
         render_texture_formats: &RenderTextureFormats,
         config: ShadowsConfig,
         depth: crate::depth_convention::DepthConvention,
+        indexed_geometry: bool,
     ) -> Result<Self, AwsmShadowError> {
         let descs = Self::build_descriptors(
             gpu,
@@ -526,13 +527,17 @@ impl Shadows {
             render_texture_formats,
             config,
             depth,
+            indexed_geometry,
         )
         .await?;
 
         // Caster shader pre-warm (pooled in the orchestrator path, but
         // we still need to ensure here for the standalone case).
         shaders
-            .ensure_keys(gpu, ShadowsDescriptors::caster_shader_cache_keys())
+            .ensure_keys(
+                gpu,
+                ShadowsDescriptors::caster_shader_cache_keys(indexed_geometry),
+            )
             .await?;
 
         // Caster render pipelines.
@@ -590,6 +595,7 @@ impl Shadows {
         _render_texture_formats: &RenderTextureFormats,
         config: ShadowsConfig,
         depth: crate::depth_convention::DepthConvention,
+        indexed_geometry: bool,
     ) -> Result<ShadowsDescriptors, AwsmShadowError> {
         warn_view_budget(&config);
         // Every map starts as the smallest texture its bindings accept. The real
@@ -828,6 +834,7 @@ impl Shadows {
                 gpu,
                 crate::shadows::shader::cache_key::ShaderCacheKeyShadow {
                     instancing_transforms: false,
+                    indexed_geometry,
                 },
             )
             .await?;
@@ -836,6 +843,7 @@ impl Shadows {
                 gpu,
                 crate::shadows::shader::cache_key::ShaderCacheKeyShadow {
                     instancing_transforms: true,
+                    indexed_geometry,
                 },
             )
             .await?;
@@ -851,6 +859,7 @@ impl Shadows {
                 false,
                 false,
                 false,
+                indexed_geometry,
                 depth,
             ),
             shadow_pipeline_cache_key(
@@ -859,6 +868,7 @@ impl Shadows {
                 true,
                 false,
                 false,
+                indexed_geometry,
                 depth,
             ),
             shadow_pipeline_cache_key(
@@ -867,6 +877,7 @@ impl Shadows {
                 false,
                 true,
                 false,
+                indexed_geometry,
                 depth,
             ),
             shadow_pipeline_cache_key(
@@ -875,6 +886,7 @@ impl Shadows {
                 true,
                 true,
                 false,
+                indexed_geometry,
                 depth,
             ),
             shadow_pipeline_cache_key(
@@ -883,6 +895,7 @@ impl Shadows {
                 false,
                 false,
                 true,
+                indexed_geometry,
                 depth,
             ),
             shadow_pipeline_cache_key(
@@ -891,6 +904,7 @@ impl Shadows {
                 true,
                 false,
                 true,
+                indexed_geometry,
                 depth,
             ),
             shadow_pipeline_cache_key(
@@ -899,6 +913,7 @@ impl Shadows {
                 false,
                 true,
                 true,
+                indexed_geometry,
                 depth,
             ),
             shadow_pipeline_cache_key(
@@ -907,6 +922,7 @@ impl Shadows {
                 true,
                 true,
                 true,
+                indexed_geometry,
                 depth,
             ),
         ];
