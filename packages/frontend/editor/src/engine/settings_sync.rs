@@ -286,6 +286,12 @@ pub fn start() {
                         .grade
                         .active_lut()
                         .and_then(crate::engine::bridge::lut_cache::lut);
+                    let transparency =
+                        awsm_renderer_scene_loader::transparency_to_renderer(pp.transparency);
+                    if let Err(e) = r.set_transparency(transparency).await {
+                        tracing::error!("set_transparency: {e}");
+                        Toast::error(format!("Transparency was not applied: {e}"));
+                    }
                     if let Err(e) = r.set_post_processing(rpp).await {
                         // The renderer keeps what it had. Most likely a grading
                         // shader that the command's check let through.

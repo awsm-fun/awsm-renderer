@@ -93,7 +93,8 @@ fn compute_inner(
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     let mut found = false;
-    for r in rs.opaque.iter().chain(rs.transparent.iter()) {
+    let object_passes = rs.opaque.iter().chain(rs.transparent).chain(rs.weighted);
+    for r in object_passes {
         if mesh_keys.contains(&r.key) {
             if let Some(aabb) = r.world_aabb() {
                 min = min.min(aabb.min);

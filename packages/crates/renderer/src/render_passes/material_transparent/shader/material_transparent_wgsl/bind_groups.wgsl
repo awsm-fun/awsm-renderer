@@ -62,7 +62,7 @@ struct CullParams {
     debug_light_heatmap: u32,           // 0 = normal; 1 = applied-light-count heatmap
     debug_view_mode: u32,               // 0 = normal lit; 1 = unlit/flat (base color only)
     debug_wireframe: u32,               // 0 = off; 1 = triangle-edge overlay
-    _pad2: u32,
+    weighted_blend_near: f32,           // weighted blended transparency: the depth with the full weight
     _pad3: u32,
     _pad4: u32,
 };

@@ -24,7 +24,8 @@ fn custom_shade_<ID>(input: TransparentShadingInput) -> TransparentShadingOutput
 ```
 
 The transparent fragment shader (which runs per mesh, per pipeline,
-back-to-front sorted by the existing transparent pass) dispatches
+back-to-front sorted unless the scene asks for
+[weighted blending](#sorting)) dispatches
 `custom_shade_<ID>(input)` from its `@fragment` entrypoint and writes
 the result as the fragment color.
 
@@ -163,6 +164,13 @@ Transparent meshes are sorted back-to-front by the existing transparent
 pass machinery (the same path PBR transmission + Unlit blend draw
 through). Custom transparents participate on equal footing — there is no
 per-shader-id sort order; only per-mesh world-space depth.
+
+That is the default. With `Transparency::WeightedBlended`
+([TRANSPARENCY.md](../TRANSPARENCY.md)) nothing is sorted: the renderer weights
+the colour you return by its depth, sums up all layers and lays the average over
+the scene. The contract is the same, premultiplied colour and alpha included, so
+a material doesn't have to know which of the two is on. Added light (a colour
+beyond the alpha) is summed up on its own and stays about as bright.
 
 ---
 

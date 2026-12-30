@@ -1198,6 +1198,7 @@ impl DynamicMaterials {
             msaa_sample_count: None,
             reactive: false,
             hud_post: false,
+            weighted: false,
             mipmaps: true,
             reverse_z: false,
             base: crate::dynamic_materials::ShadingBase::Custom,

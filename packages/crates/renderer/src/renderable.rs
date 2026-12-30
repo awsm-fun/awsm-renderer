@@ -32,6 +32,7 @@ use crate::{
 pub struct RenderablePool {
     opaque: Vec<Renderable>,
     transparent: Vec<Renderable>,
+    weighted: Vec<Renderable>,
     hud: Vec<Renderable>,
     /// Reused scratch for the per-frame visible mesh-key set. Was a fresh
     /// `Vec::with_capacity(mesh_count)` every frame — allocator/GC churn that grows
@@ -49,6 +50,7 @@ impl RenderablePool {
     fn clear(&mut self) {
         self.opaque.clear();
         self.transparent.clear();
+        self.weighted.clear();
         self.hud.clear();
         self.visible.clear();
     }
@@ -61,18 +63,21 @@ impl RenderablePool {
 pub struct Renderables<'r> {
     pub opaque: &'r [Renderable],
     pub transparent: &'r [Renderable],
+    /// Blended meshes that are drawn without an order
+    /// ([`Transparency::WeightedBlended`](crate::transparency::Transparency)).
+    pub weighted: &'r [Renderable],
     pub hud: &'r [Renderable],
 }
 
 impl Renderables<'_> {
     /// Returns true if there are no renderables.
     pub fn is_empty(&self) -> bool {
-        self.opaque.is_empty() && self.transparent.is_empty() && self.hud.is_empty()
+        self.len() == 0
     }
 
     /// Returns the total number of renderables.
     pub fn len(&self) -> usize {
-        self.opaque.len() + self.transparent.len() + self.hud.len()
+        self.opaque.len() + self.transparent.len() + self.weighted.len() + self.hud.len()
     }
 }
 
@@ -83,6 +88,7 @@ impl AwsmRenderer {
         Renderables {
             opaque: &self.renderable_pool.opaque,
             transparent: &self.renderable_pool.transparent,
+            weighted: &self.renderable_pool.weighted,
             hud: &self.renderable_pool.hud,
         }
     }
@@ -182,14 +188,38 @@ impl AwsmRenderer {
             } else {
                 self.visibility_pipeline_keys(mesh_key, mesh, cull_mode)
             };
-            let material_transparent_render_pipeline_key = self
+            let mesh_pipeline = self
                 .render_passes
                 .material_transparent
                 .pipelines
-                .get_render_pipeline_key(mesh_key);
+                .get_mesh_pipeline(mesh_key);
+            // The pipeline decides the pass, not the setting or the material:
+            // those can have changed since it was made, and it fits no other.
+            let weighted = mesh_pipeline.is_some_and(|pipeline| pipeline.weighted);
+            let mut material_transparent_render_pipeline_key =
+                mesh_pipeline.map(|pipeline| pipeline.key);
             let view_depth = view
                 .zip(mesh.world_aabb.as_ref())
                 .map(|(view, aabb)| closest_view_depth(view, aabb));
+
+            // Ground-truth routing: a mesh's geometry capability is cached on `Mesh`
+            // (set at commit from the shared geometry resource's reps; zero-cost
+            // field reads, no per-mesh buffer_info lookup in this hot path). The
+            // material's transparency classification disambiguates a mesh that
+            // carries BOTH buffers — the dedup case (one geometry under an opaque +
+            // a transparent material) and the free opaque↔blend live-reassignment.
+            let route = route_renderable(
+                mesh.hud,
+                mesh.has_visibility_geometry,
+                mesh.has_transparency_geometry,
+                self.materials.is_transparency_pass(routing_material),
+                forward,
+            );
+            let weighted_route = weighted && matches!(route, RenderableRoute::Transparent);
+            if weighted && !weighted_route {
+                // Not drawn until the resolve has made one that fits.
+                material_transparent_render_pipeline_key = None;
+            }
 
             let renderable = Renderable {
                 key: mesh_key,
@@ -233,21 +263,8 @@ impl AwsmRenderer {
             // list regardless of how its material currently classifies. A mesh with
             // neither buffer yet (mid-upload) is skipped this frame rather than
             // crashing a pass.
-            // Ground-truth routing: a mesh's geometry capability is cached on `Mesh`
-            // (set at commit from the shared geometry resource's reps; zero-cost
-            // field reads, no per-mesh buffer_info lookup in this hot path). The
-            // material's transparency classification disambiguates a mesh that
-            // carries BOTH buffers — the dedup case (one geometry under an opaque +
-            // a transparent material) and the free opaque↔blend live-reassignment.
-            let wants_transparency = self.materials.is_transparency_pass(routing_material);
-
-            match route_renderable(
-                mesh.hud,
-                mesh.has_visibility_geometry,
-                mesh.has_transparency_geometry,
-                wants_transparency,
-                forward,
-            ) {
+            match route {
+                RenderableRoute::Transparent if weighted_route => pool.weighted.push(renderable),
                 RenderableRoute::Hud => pool.hud.push(renderable),
                 RenderableRoute::Opaque => pool.opaque.push(renderable),
                 RenderableRoute::Transparent => pool.transparent.push(renderable),
@@ -266,8 +283,14 @@ impl AwsmRenderer {
                 pool.opaque.sort_by(opaque_order);
             }
             pool.transparent.sort_by(back_to_front);
+            // Any order gives the same picture: the one with the fewest changes
+            // of the pipeline.
+            pool.weighted
+                .sort_unstable_by_key(|r| (r.material_transparent_render_pipeline_key, r.key));
             pool.hud.sort_by(back_to_front);
         }
+
+        self.weighted_blend_near = weighted_blend_near(&pool.weighted);
 
         // Put the populated pool back; the mutable borrow ends here.
         self.renderable_pool = pool;
@@ -428,6 +451,21 @@ fn opaque_order(a: &Renderable, b: &Renderable) -> Ordering {
 /// let a particle in front of a dome pane be drawn behind it, or the reverse.
 fn back_to_front(a: &Renderable, b: &Renderable) -> Ordering {
     order_depth(a, b, |a, b| b.total_cmp(a))
+}
+
+/// The depth of the nearest of these meshes, rounded down to a power of two so
+/// that the uniform it goes into rarely changes. The next frame weighs with it:
+/// it cancels out as long as it is about right. `None` without such a mesh, or when
+/// the camera is inside the bounds of one (smoke all around it): the camera's near
+/// plane takes its place.
+fn weighted_blend_near(renderables: &[Renderable]) -> Option<f32> {
+    renderables
+        .iter()
+        .filter_map(|renderable| renderable.view_depth)
+        .filter(|depth| depth.is_finite())
+        .min_by(f32::total_cmp)
+        .filter(|depth| *depth > 0.0)
+        .map(|depth| depth.log2().floor().exp2())
 }
 
 /// By depth; a mesh without bounds comes last.

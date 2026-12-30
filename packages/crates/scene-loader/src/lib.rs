@@ -982,6 +982,19 @@ pub fn set_node_visible(renderer: &mut AwsmRenderer, handles: &NodeHandles, visi
     }
 }
 
+/// The scene's transparency mode as the renderer's. The loader applies it; a host
+/// that wants its own calls `set_transparency` after the load.
+pub fn transparency_to_renderer(
+    transparency: awsm_renderer_scene::TransparencyConfig,
+) -> awsm_renderer::transparency::Transparency {
+    use awsm_renderer::transparency::Transparency;
+    use awsm_renderer_scene::TransparencyConfig;
+    match transparency {
+        TransparencyConfig::Sorted => Transparency::Sorted,
+        TransparencyConfig::WeightedBlended => Transparency::WeightedBlended,
+    }
+}
+
 /// The scene's authored anti-aliasing as renderer settings, keeping every
 /// other field of `current` (mip-mapping etc.). The loader applies this; a
 /// host can call it again to return to the authored choice after overriding.
@@ -1742,6 +1755,12 @@ async fn load_scene_for_player_inner(
                 tracing::warn!("anti-aliasing apply failed, keeping the renderer's: {err}");
             }
         }
+    }
+
+    // How blended surfaces are combined, before the commit for the same reason.
+    let transparency = transparency_to_renderer(scene.post_process.transparency);
+    if let Err(err) = renderer.set_transparency(transparency).await {
+        tracing::warn!("transparency not applied, keeping the renderer's: {err}");
     }
 
     // ── Phase 4: THE commit — finalize the texture pool ONCE + compile every

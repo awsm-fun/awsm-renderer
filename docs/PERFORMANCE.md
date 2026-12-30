@@ -123,8 +123,8 @@ Frame structure (per `packages/crates/renderer/src/render.rs::render`):
 └──────────┬───────────┘
            │
 ┌──────────▼───────────┐
-│ Lines / transparent /│  Forward passes.
-│ HUD / blit / effects/│
+│ Lines / transparent /│  Forward passes. With weighted blended transparency
+│ HUD / blit / effects/│  (TRANSPARENCY.md), one more and its composite.
 │ display              │
 └──────────────────────┘
 ```
@@ -514,6 +514,7 @@ AwsmRendererBuilder::new(gpu)
 | `AntiAliasing::mipmap` | anti_alias.rs | varies | Mipmap-derivatives mode for the visibility decode. |
 | `AntiAliasing::smaa` | anti_alias.rs | `false` | SMAA post-process. Alone (`AntiAliasing::smaa()`) or on top of MSAA. |
 | `AntiAliasing::taa` | anti_alias.rs | `None` | TAA (`AntiAliasing::taa(TaaConfig)`), exclusive with MSAA and SMAA. `TaaConfig::render_scale` below 1 upscales: 0.67 shades 45% of the pixels, 0.5 shades 25%. See [TAA](TAA.md) for costs and quality per scale. |
+| `Transparency` | transparency.rs | `Sorted` | `WeightedBlended` blends without an order: 16 bytes per pixel, 64 with MSAA 4×, and two passes on frames with a blended mesh. See [TRANSPARENCY.md](TRANSPARENCY.md). |
 | `default_cheap_material_pixel_threshold` | lib.rs | 64 | Global default for `Mesh::cheap_material_pixel_threshold`. Override per-frame from your quality system if you want tier-tied behaviour. |
 
 ### Per-light shadow knobs (`shadows::LightShadowParams`)

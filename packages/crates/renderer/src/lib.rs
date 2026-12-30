@@ -85,6 +85,7 @@ pub mod size;
 pub mod taa;
 pub mod textures;
 pub mod transforms;
+pub mod transparency;
 pub mod update;
 pub mod web_global;
 pub mod workers;

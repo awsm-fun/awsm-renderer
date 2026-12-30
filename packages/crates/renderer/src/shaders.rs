@@ -668,6 +668,7 @@ mod stale_dynamic_set_tests {
             msaa_sample_count: Some(4),
             reactive: false,
             hud_post: false,
+            weighted: false,
             mipmaps: true,
             reverse_z: false,
             base,

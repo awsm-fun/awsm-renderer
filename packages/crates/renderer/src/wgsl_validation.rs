@@ -1387,6 +1387,7 @@ pub(crate) fn transparent_first_party_key(
         msaa_sample_count: msaa,
         reactive: false,
         hud_post: false,
+        weighted: false,
         mipmaps: true,
         reverse_z: false,
         base,
@@ -1598,6 +1599,85 @@ fn custom_transparent_shaders_validate() {
                 .unwrap_or_else(|e| panic!("{label}: render failed: {e:?}"));
             naga_validate(&src, &label);
         }
+    }
+}
+
+/// The meshes of weighted blended transparency, for every shading family, with
+/// MSAA and with the reactive mask, and the composite. The interface has to fit
+/// the pipeline's targets: colour, weight, then the mask.
+#[test]
+fn weighted_blend_shaders_validate() {
+    let dyn_id = MaterialShaderId::from_dynamic_raw(MaterialShaderId::DYNAMIC_START);
+    for base in [
+        ShadingBase::Pbr,
+        ShadingBase::Unlit,
+        ShadingBase::Toon,
+        ShadingBase::Flipbook,
+        ShadingBase::Custom,
+    ] {
+        for (msaa, reactive) in [(None, false), (Some(4), false), (None, true)] {
+            let mut key = transparent_first_party_key(base, msaa);
+            key.reactive = reactive;
+            if base == ShadingBase::Custom {
+                key.dynamic_shader_id = Some(dyn_id);
+                key.dynamic_shader = Some(DynamicShaderInfo {
+                    wgsl_alpha: None,
+                    shader_includes: awsm_renderer_materials::ShaderIncludes::empty(),
+                    struct_decl: "struct MaterialData { _pad: u32, };".to_string(),
+                    loader_decl: "fn material_data_load(byte_offset: u32) -> MaterialData { return MaterialData(0u); }".to_string(),
+                    wgsl_fragment: "return TransparentShadingOutput(vec4<f32>(0.5));".to_string(),
+                });
+            }
+            for weighted in [false, true] {
+                key.weighted = weighted;
+                let label = format!(
+                    "transparent {base:?} msaa={msaa:?} reactive={reactive} weighted={weighted}"
+                );
+                let src = ShaderTemplateMaterialTransparent::try_from(&key)
+                    .unwrap()
+                    .into_source()
+                    .unwrap();
+                naga_validate(&src, &label);
+                assert_eq!(
+                    src.contains("@location(1) light: vec4<f32>"),
+                    weighted,
+                    "{label}"
+                );
+                // One per fragment exit: a custom material returns early.
+                let exits = if base == ShadingBase::Custom { 2 } else { 1 };
+                assert_eq!(
+                    src.matches("out = weighted_output(").count(),
+                    if weighted { exits } else { 0 },
+                    "{label}"
+                );
+                assert_eq!(
+                    src.matches("out.color = ").count(),
+                    if weighted { 1 } else { exits },
+                    "{label}: nothing writes the plain colour"
+                );
+                let mask = if weighted { 2 } else { 1 };
+                assert_eq!(
+                    src.contains(&format!("@location({mask}) reactive: f32")),
+                    reactive,
+                    "{label}"
+                );
+            }
+        }
+    }
+
+    use crate::render_passes::weighted_blend::shader::{
+        cache_key::ShaderCacheKeyWeightedBlend, template::ShaderTemplateWeightedBlend,
+    };
+    for multisampled in [false, true] {
+        let src =
+            ShaderTemplateWeightedBlend::try_from(&ShaderCacheKeyWeightedBlend { multisampled })
+                .unwrap()
+                .into_source()
+                .unwrap();
+        naga_validate(
+            &src,
+            &format!("weighted blend composite multisampled={multisampled}"),
+        );
     }
 }
 

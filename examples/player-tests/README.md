@@ -37,9 +37,10 @@ URL params: `?bundles=<origin>` (default `http://localhost:9084`),
 
 ## How long a frame takes
 
-`?bench=draws` and `?bench=lights` measure two scenes instead of running the checks, and need no
-bundles; `three-bench.html?bench=…` (`&renderer=webgl`) draws the same with three.js. The parameters
-are described in [`src/bench.rs`](src/bench.rs), results in [`docs/FORWARD.md`](../../docs/FORWARD.md).
+`?bench=draws`, `?bench=lights` and `?bench=blend` measure a scene instead of running the checks, and need no
+bundles; `three-bench.html?bench=…` (`&renderer=webgl`) draws the first two with three.js. The parameters
+are described in [`src/bench.rs`](src/bench.rs), results in [`docs/FORWARD.md`](../../docs/FORWARD.md)
+and [`docs/TRANSPARENCY.md`](../../docs/TRANSPARENCY.md).
 
 Build with `--release`, and compare numbers of one machine only. Nothing else may use the GPU, also
 no other tab of the page. To measure on a phone: `trunk serve --release`, `adb reverse tcp:9091 tcp:9091`, and
@@ -70,6 +71,7 @@ Every scene gets a **fresh renderer + device** (cold, isolated loads).
 | `raw-mesh-uvs-and-colors` | A raw mesh with two UV sets and vertex colours, once in the opaque and once in the transparent pass: `material_uv` and `material_vertex_color` give each its own gradient, the same in both. `:late` adds the mesh to a running empty scene, so the prep textures are replaced by ones with more layers. |
 | `normals-survive-the-gbuffer` | An opaque material is given the normal and tangent its quad was authored with, along the axes, with x or y exactly 0, and close to -Z, where the octahedral encoding and the tangent basis have their special cases. Two quads have a small scale: (0.001, 0.001, 0.005) and 1e-5. |
 | `forward-live-changes`, `…:no-msaa`, `…:prepass` | The forward path: meshes added, materials swapped, edited, removed and broken, a cutout, a normal map for a material that had none, instancing and an MSAA change on a running scene all show, with no GPU validation error. `:prepass` is the same with `forward_depth_prepass`. |
+| `weighted-transparency`, `…:no-msaa`, `…:taa`, `…:forward`, `…:forward-no-msaa` | Two blended quads swap places by a hair: the picture jumps when sorted and doesn't with weighted blended transparency. One layer looks the same with both. The setting, materials, the HUD flag, MSAA and the canvas size change on the running scene. |
 | `grade-live-changes` | The colour grade's LUT and shader come, go and are replaced on a running scene. A shader that cannot be used is an error both times it is set, and the next frame has the look from before, with no GPU validation error. |
 
 A failed load fails its dependent checks with a "skipped" detail, so the

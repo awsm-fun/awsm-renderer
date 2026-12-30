@@ -883,6 +883,7 @@ impl AwsmRenderer {
             )
             .await?;
         }
+        self.ensure_weighted_blend().await?;
 
         // ── Phase 5: transparent pipelines depend on per-mesh
         //    attributes AND AA settings — recompile every live

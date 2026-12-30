@@ -390,7 +390,9 @@ impl AwsmRenderer {
         // -----------------------------------------------------------
         // Phase B — collect every shader cache key across every pass
         // -----------------------------------------------------------
-        use crate::render_passes::material_transparent::pipeline::TransparentMeshPipelineRequest;
+        use crate::render_passes::material_transparent::pipeline::{
+            MeshPipeline, TransparentMeshPipelineRequest,
+        };
 
         // One request per mesh: `Shaders::ensure_keys` and
         // `RenderPipelines::ensure_keys` both dedupe by their cache keys.
@@ -537,6 +539,8 @@ impl AwsmRenderer {
             )
             .await?;
 
+        let transparent_weighted: Vec<bool> =
+            transparent_requests.iter().map(|r| r.weighted).collect();
         let transparent_pipeline_keys = self
             .pipelines
             .render
@@ -572,7 +576,13 @@ impl AwsmRenderer {
         self.render_passes
             .material_transparent
             .pipelines
-            .install_per_mesh_keys(mesh_keys, transparent_pipeline_keys);
+            .install_per_mesh_keys(
+                mesh_keys,
+                transparent_pipeline_keys
+                    .into_iter()
+                    .zip(transparent_weighted)
+                    .map(|(key, weighted)| MeshPipeline { key, weighted }),
+            );
         self.ensure_forward_prepass().await?;
 
         // -----------------------------------------------------------

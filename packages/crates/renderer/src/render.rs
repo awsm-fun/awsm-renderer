@@ -22,6 +22,7 @@ use crate::render_passes::RenderPasses;
 use crate::render_textures::{RenderTextureViews, RenderTextures};
 use crate::scene_spatial::SceneSpatial;
 use crate::transforms::Transforms;
+use crate::transparency::Transparency;
 use crate::{AwsmRenderer, AwsmRendererLogging};
 
 /// Per-opaque-renderable snapshot the occlusion + indirect-draw path consumes
@@ -562,6 +563,13 @@ impl AwsmRenderer {
             self.light_culling_debug_heatmap,
             self.debug_view_mode,
             self.debug_wireframe,
+            // 0 with sorted transparency: no shader reads it.
+            match self.transparency() {
+                Transparency::Sorted => 0.0,
+                Transparency::WeightedBlended => {
+                    self.weighted_blend_near.unwrap_or(0.0).max(z_near_for_cull)
+                }
+            },
         )?;
         self.light_culling_buffers.reset_overflow(&self.gpu)?;
         laps.lap("Prep: Light Culling Buffers");
@@ -1200,6 +1208,17 @@ impl AwsmRenderer {
         // clear-and-extend the pool's Vecs in place, while ctx holds
         // immutable references into `self`.
         self.collect_renderables()?;
+        // The targets of the weighted blended meshes, on the first frame with one.
+        if !self.renderables().weighted.is_empty() {
+            if let Some(pass) = self.render_passes.weighted_blend.as_mut() {
+                pass.ensure_targets(
+                    &self.gpu,
+                    &self.bind_group_layouts,
+                    frame_sizes.render,
+                    self.anti_aliasing.msaa_sample_count,
+                )?;
+            }
+        }
         laps.lap("Prep: Collect Renderables");
 
         // Take the reused per-frame cull-path scratch out of `self` BEFORE the
@@ -2002,7 +2021,7 @@ impl AwsmRenderer {
             .and_then(|h| h.after_transparent_pass.as_ref())
             .is_some()
             || !renderables.hud.is_empty();
-        let keep_color = !msaa_on || color_read_later;
+        let keep_color = !msaa_on || color_read_later || !renderables.weighted.is_empty();
         let lines_drawable = self.lines.has_drawable();
         // TAA: seed the reactive mask from `temporal: reactive` opaque
         // materials (03 §5.2) and from the HUD drawn with the scene (03
@@ -2055,6 +2074,7 @@ impl AwsmRenderer {
                 crate::profiling::cpu_scope(&self.logging, "Forward RenderPass", true);
             // Depth is only stored for whoever reads or tests it afterwards.
             let keep_depth = hooks.is_some()
+                || !renderables.weighted.is_empty()
                 || ctx.post_processing.dof
                 || ctx.post_processing.atmosphere.mode != crate::post_process::AtmosphereMode::Off;
             let render_pass =
@@ -2146,6 +2166,14 @@ impl AwsmRenderer {
                 renderables.transparent,
             )?;
             render_pass.end();
+        }
+
+        if !renderables.weighted.is_empty() {
+            if let Some(pass) = self.render_passes.weighted_blend.as_ref() {
+                let _maybe_span_guard =
+                    crate::profiling::cpu_scope(&self.logging, "Weighted Blend RenderPass", true);
+                pass.render(&ctx, renderables.weighted, color_read_later)?;
+            }
         }
 
         if let Some(hook) = hooks.and_then(|h| h.after_transparent_pass.as_ref()) {
@@ -2654,8 +2682,9 @@ impl AwsmRenderer {
     fn kick_hud_resolve(&mut self) -> Result<()> {
         use crate::pipelines::render_pipeline::{RenderPipelineCacheKey, RenderPipelines};
         use crate::render_passes::material_transparent::pipeline::{
-            MaterialTransparentPipelines, TransparentMeshPipelineRequest,
+            MaterialTransparentPipelines, MeshPipeline, TransparentMeshPipelineRequest,
         };
+        use crate::render_passes::weighted_blend::render_pass::is_weighted;
         use crate::shaders::ShaderCacheKey;
         use futures::FutureExt;
         use std::collections::HashMap;
@@ -2686,7 +2715,10 @@ impl AwsmRenderer {
                         .render_passes
                         .material_transparent
                         .pipelines
-                        .wants_pipeline(*mesh_key)
+                        .wants_pipeline(
+                            *mesh_key,
+                            self.materials.is_weighted_blended(mesh.material_key),
+                        )
             })
             .count();
         if !self.meshes.has_seen_hud() && unkeyed_world == 0 {
@@ -2719,7 +2751,10 @@ impl AwsmRenderer {
                 .render_passes
                 .material_transparent
                 .pipelines
-                .wants_pipeline(mesh_key);
+                .wants_pipeline(
+                    mesh_key,
+                    !mesh.hud && self.materials.is_weighted_blended(mesh.material_key),
+                );
             if !mesh.hud && !unkeyed {
                 continue;
             }
@@ -2782,15 +2817,17 @@ impl AwsmRenderer {
         // Step 3: split cache hits (install now) from misses (compile).
         // Misses are deduped by cache key — many HUD meshes share one.
         let mut hit_mesh_keys: Vec<crate::meshes::MeshKey> = Vec::new();
-        let mut hit_pipeline_keys: Vec<crate::pipelines::render_pipeline::RenderPipelineKey> =
-            Vec::new();
+        let mut hit_pipelines: Vec<MeshPipeline> = Vec::new();
         let mut unique_miss_keys: Vec<RenderPipelineCacheKey> = Vec::new();
         let mut miss_mesh_keys: Vec<Vec<crate::meshes::MeshKey>> = Vec::new();
         let mut idx_for_key: HashMap<RenderPipelineCacheKey, usize> = HashMap::new();
         for (mesh_key, cache_key) in mesh_keys.into_iter().zip(cache_keys) {
             if let Some(pipeline_key) = self.pipelines.render.get_cached_key(&cache_key) {
                 hit_mesh_keys.push(mesh_key);
-                hit_pipeline_keys.push(pipeline_key);
+                hit_pipelines.push(MeshPipeline {
+                    key: pipeline_key,
+                    weighted: is_weighted(&cache_key),
+                });
             } else if let Some(&u) = idx_for_key.get(&cache_key) {
                 miss_mesh_keys[u].push(mesh_key);
             } else {
@@ -2805,7 +2842,7 @@ impl AwsmRenderer {
             self.render_passes
                 .material_transparent
                 .pipelines
-                .install_per_mesh_keys(hit_mesh_keys, hit_pipeline_keys);
+                .install_per_mesh_keys(hit_mesh_keys, hit_pipelines);
         }
 
         if unique_miss_keys.is_empty() {
@@ -2826,7 +2863,6 @@ impl AwsmRenderer {
             prep: prepped.prep,
             joined,
             miss_mesh_keys,
-            sig,
         });
         Ok(())
     }
@@ -2838,6 +2874,10 @@ impl AwsmRenderer {
     /// out to the HUD meshes that requested it. No-op when nothing is in
     /// flight.
     fn poll_hud_resolve(&mut self) -> Result<()> {
+        use crate::render_passes::{
+            material_transparent::pipeline::MeshPipeline, weighted_blend::render_pass::is_weighted,
+        };
+
         use futures::FutureExt;
 
         let ready = match self.hud_resolve.inflight.as_mut() {
@@ -2856,7 +2896,6 @@ impl AwsmRenderer {
         let HudResolveInflight {
             mut prep,
             mut miss_mesh_keys,
-            sig,
             ..
         } = inflight;
         let mut results = results;
@@ -2893,17 +2932,22 @@ impl AwsmRenderer {
 
         // Resolved keys come back in `unique_miss_keys` (== prep input)
         // order, which is parallel to `miss_mesh_keys`.
+        let weighted: Vec<bool> = prep.inputs.iter().map(is_weighted).collect();
         let resolved = self.pipelines.render.ensure_keys_install(prep, results)?;
-        for (mesh_keys, pipeline_key) in miss_mesh_keys.into_iter().zip(resolved) {
+        let resolved = resolved
+            .into_iter()
+            .zip(weighted)
+            .map(|(key, weighted)| MeshPipeline { key, weighted });
+        for (mesh_keys, pipeline) in miss_mesh_keys.into_iter().zip(resolved) {
             let count = mesh_keys.len();
             self.render_passes
                 .material_transparent
                 .pipelines
-                .install_per_mesh_keys(mesh_keys, std::iter::repeat_n(pipeline_key, count));
+                .install_per_mesh_keys(mesh_keys, std::iter::repeat_n(pipeline, count));
         }
-        // Forward path: a mesh added while this batch compiled leaves the same
-        // count of missing pipelines behind, so look again.
-        self.hud_resolve.last_sig = (!forward).then_some(sig);
+        // A mesh that lost its pipeline while this batch compiled leaves the
+        // same count of missing ones behind, so look again.
+        self.hud_resolve.last_sig = None;
         Ok(())
     }
 }
@@ -2948,9 +2992,6 @@ struct HudResolveInflight {
     /// Per-unique-miss (parallel to the prep inputs) list of HUD mesh
     /// keys whose pipeline key should be set to that resolved variant.
     miss_mesh_keys: Vec<Vec<crate::meshes::MeshKey>>,
-    /// The signature this batch resolves; written to `last_sig` on
-    /// install so a sig change *during* the compile re-triggers.
-    sig: HudResolveSig,
 }
 
 /// Auto-drive state for HUD transparent pipeline resolution. `Default`
@@ -3338,18 +3379,8 @@ impl<'a> RenderContext<'a> {
                 color_attachment.with_resolve_target(&self.render_texture_views.composite);
         }
         let mut color_attachments = vec![color_attachment];
-        if let Some(view) = self
-            .render_texture_views
-            .reactive
-            .as_ref()
-            .filter(|_| reactive)
-        {
-            let load = if self.reactive_written.replace(true) {
-                LoadOp::Load
-            } else {
-                LoadOp::Clear
-            };
-            color_attachments.push(ColorAttachment::new(view, load, StoreOp::Store));
+        if reactive {
+            color_attachments.extend(self.reactive_attachment());
         }
 
         let render_pass = self.command_encoder.begin_render_pass(
@@ -3379,6 +3410,18 @@ impl<'a> RenderContext<'a> {
             )?;
         }
         Ok(render_pass)
+    }
+
+    /// The TAA reactive mask as the last colour target of a pass, `None` without
+    /// TAA. The first pass of the frame clears it.
+    pub(crate) fn reactive_attachment(&self) -> Option<ColorAttachment<'_, '_>> {
+        let view = self.render_texture_views.reactive.as_ref()?;
+        let load = if self.reactive_written.replace(true) {
+            LoadOp::Load
+        } else {
+            LoadOp::Clear
+        };
+        Some(ColorAttachment::new(view, load, StoreOp::Store))
     }
 
     /// Begins the world pass of the forward path: the same targets as
