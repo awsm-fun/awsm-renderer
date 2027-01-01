@@ -70,7 +70,7 @@ What helps, for an app:
 - **Use few combinations of texture size and format.** Each is a texture array of its own, and a texture is picked from them
   in the shader. 1 more array costs nothing measurable, 7 more cost 6% of a frame in `lights`, 15 more 27% (`&arrays=N`).
 - **Mind detail maps on surfaces that cover each other.** Three on every material (`&mr=1&detail=1`) add 1.8 ms to `lights`, where four
-  layers are shaded, and 0.5 ms on the visibility path, which shades each pixel once. A material without them pays nothing.
+  layers are shaded, and 0.6 ms on the visibility path, which shades each pixel once. A material without them pays nothing.
 - **Leave out normal maps that do nothing.** Without a normal map or anisotropy, a PBR material gets a shader without them.
   A scene that has both kinds needs one more pipeline.
 
