@@ -5,17 +5,6 @@
    further down is ungated. #}
 {% if inc.material_color_calc %}
 {% if mipmap.is_gradient() %}
-// ── Specular anti-shimmer tuning (see the roughness-floor block below) ──────
-// The floor stays ZERO until the MR texture is minified past
-// SPEC_AA_FLOOR_START_LOD mips (close-ups are untouched), then rises
-// SPEC_AA_FLOOR_PER_LOD of perceptual roughness per mip, capped at
-// SPEC_AA_FLOOR_MAX so intentionally-mirrory distant surfaces still read as
-// such. At the jetpack-joust floor's shimmer distance (mr LOD ≈ 3–4) the
-// floor lands around 0.25–0.35 — wide enough to stop the dot crawl.
-const SPEC_AA_FLOOR_START_LOD: f32 = 1.0;
-const SPEC_AA_FLOOR_PER_LOD: f32 = 0.12;
-const SPEC_AA_FLOOR_MAX: f32 = 0.45;
-
 // What the texture samples need for their gradients. Derivatives depend only
 // on a texture's UV set, so instead of one per texture (up to ~24 UvDerivs,
 // nearly 100 floats held live across the whole material evaluation, which
@@ -153,9 +142,9 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
     {% endif %}
 
     {% if pbr_features.secondary_maps %}
-    // Secondary base color: x2 multiply overlay (mid-grey neutral). Skip
-    // branch is legal here: explicit-gradient sampling has no
-    // uniform-control-flow requirement, and the flag is uniform per material.
+    // Secondary base color. Skip branch is legal here: explicit-gradient
+    // sampling has no uniform-control-flow requirement, and the flag is
+    // uniform per material.
     if (secondary.base_color_tex_info.exists) {
         let s_uv = texture_uv(
             attribute_data_offset,
@@ -166,8 +155,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             uv_sets_index,
         );
         let s_tex = {{ mipmap.sample_fn() }}(secondary.base_color_tex_info, s_uv{% if mipmap.is_gradient() %}, pbr_grad(gradients, secondary.base_color_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index){% endif %});
-        let detail = mix(vec3<f32>(1.0), s_tex.rgb * 2.0, secondary.base_color_strength);
-        base = vec4<f32>(base.rgb * detail, base.a);
+        base = detail_base_color(base, s_tex, secondary.base_color_strength);
     }
     {% endif %}
 
@@ -203,20 +191,12 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             metallic_roughness_uv,
             pbr_grad(gradients, material.metallic_roughness_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index),
         );
-        let rough_floor = min(
-            SPEC_AA_FLOOR_PER_LOD * max(mr_lod - SPEC_AA_FLOOR_START_LOD, 0.0),
-            SPEC_AA_FLOOR_MAX,
-        );
-        metallic_roughness = vec2<f32>(
-            metallic_roughness.x,
-            max(metallic_roughness.y, rough_floor),
-        );
+        metallic_roughness.y = spec_aa_roughness_floor(metallic_roughness.y, mr_lod);
     }
     {% endif %}
 
     {% if pbr_features.secondary_maps %}
-    // Secondary metallic-roughness: roughness (G) overlay-blends
-    // (mid-grey neutral), metallic (B) multiplies (white neutral).
+    // Secondary metallic-roughness.
     if (secondary.metallic_roughness_tex_info.exists) {
         let s_uv = texture_uv(
             attribute_data_offset,
@@ -227,12 +207,8 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             uv_sets_index,
         );
         let s_tex = {{ mipmap.sample_fn() }}(secondary.metallic_roughness_tex_info, s_uv{% if mipmap.is_gradient() %}, pbr_grad(gradients, secondary.metallic_roughness_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index){% endif %});
-        let detail_rough = mix(0.5, s_tex.g, secondary.metallic_roughness_strength);
-        let detail_metal = mix(1.0, s_tex.b, secondary.metallic_roughness_strength);
-        metallic_roughness = vec2<f32>(
-            metallic_roughness.x * detail_metal,
-            _pbr_overlay_scalar(metallic_roughness.y, detail_rough),
-        );
+        metallic_roughness =
+            detail_metallic_roughness(metallic_roughness, s_tex, secondary.metallic_roughness_strength);
     }
     {% endif %}
 
@@ -276,7 +252,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
     );
 
     {% if pbr_features.secondary_maps %}
-    // Secondary occlusion: cavity multiply (white neutral).
+    // Secondary occlusion.
     if (secondary.occlusion_tex_info.exists) {
         let s_uv = texture_uv(
             attribute_data_offset,
@@ -287,7 +263,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             uv_sets_index,
         );
         let s_tex = {{ mipmap.sample_fn() }}(secondary.occlusion_tex_info, s_uv{% if mipmap.is_gradient() %}, pbr_grad(gradients, secondary.occlusion_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index){% endif %});
-        occlusion *= mix(1.0, s_tex.r, secondary.occlusion_strength);
+        occlusion = detail_occlusion(occlusion, s_tex, secondary.occlusion_strength);
     }
     {% endif %}
 
@@ -306,7 +282,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
     );
 
     {% if pbr_features.secondary_maps %}
-    // Secondary emissive: additive (black neutral).
+    // Secondary emissive.
     if (secondary.emissive_tex_info.exists) {
         let s_uv = texture_uv(
             attribute_data_offset,
@@ -317,7 +293,7 @@ fn pbr_get_material_color{{ mipmap.suffix() }}(
             uv_sets_index,
         );
         let s_tex = {{ mipmap.sample_fn() }}(secondary.emissive_tex_info, s_uv{% if mipmap.is_gradient() %}, pbr_grad(gradients, secondary.emissive_tex_info, triangle_indices, attribute_data_offset, vertex_attribute_stride, uv_sets_index){% endif %});
-        emissive += mix(vec3<f32>(0.0), s_tex.rgb, secondary.emissive_strength);
+        emissive = detail_emissive(emissive, s_tex, secondary.emissive_strength);
     }
     {% endif %}
 
@@ -638,10 +614,8 @@ fn _pbr_normal_color{{ mipmap.suffix() }}(
     );
 
     {% if pbr_features.secondary_maps %}
-    // Secondary / detail normal: RNM blend (Barré-Brisebois & Hill) in
-    // tangent space, before the TBN transform. Strength scales the detail
-    // XY (flattening toward (0,0,1) — the blend-neutral). Detail maps are
-    // always full-RGB (no two-channel packing pair for the secondary slot).
+    // Secondary / detail normal. Detail maps are always full-RGB (no
+    // two-channel packing pair for the secondary slot).
     if (secondary.normal_tex_info.exists) {
         let s_tex = {{ mipmap.sample_fn() }}(secondary.normal_tex_info, secondary_uv{% if mipmap.is_gradient() %}, secondary_uv_derivs{% endif %});
         let detail = _pbr_unpack_tangent_normal{{ mipmap.suffix() }}(
@@ -649,9 +623,7 @@ fn _pbr_normal_color{{ mipmap.suffix() }}(
             0u,
             secondary.normal_strength,
         );
-        let t = normalize(tangent_normal) + vec3<f32>(0.0, 0.0, 1.0);
-        let u = normalize(detail) * vec3<f32>(-1.0, -1.0, 1.0);
-        tangent_normal = t * dot(t, u) / t.z - u;
+        tangent_normal = detail_normal(tangent_normal, detail);
     }
     {% endif %}
 
@@ -659,18 +631,6 @@ fn _pbr_normal_color{{ mipmap.suffix() }}(
     let tbn_matrix = mat3x3<f32>(geometry_tbn.T, geometry_tbn.B, geometry_tbn.N);
     return normalize(tbn_matrix * tangent_normal);
 }
-
-{% if pbr_features.secondary_maps %}
-// Photoshop-style scalar overlay: a < 0.5 darkens (2ab), a >= 0.5
-// brightens (1 - 2(1-a)(1-b)). Neutral b = 0.5 is the identity, so the
-// secondary-roughness strength lerp toward 0.5 makes strength 0 a no-op.
-fn _pbr_overlay_scalar(a: f32, b: f32) -> f32 {
-    if (a < 0.5) {
-        return 2.0 * a * b;
-    }
-    return 1.0 - 2.0 * (1.0 - a) * (1.0 - b);
-}
-{% endif %}
 
 // Occlusion
 fn _pbr_occlusion_color{{ mipmap.suffix() }}(

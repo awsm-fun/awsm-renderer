@@ -41,6 +41,9 @@ fn pbr_get_material_color(
     let diffuse_trans = pbr_material_load_diffuse_transmission(material.diffuse_transmission_index);
     let anisotropy = pbr_material_load_anisotropy(material.anisotropy_index);
     let iridescence = pbr_material_load_iridescence(material.iridescence_index);
+    {% if pbr_features.secondary_maps %}
+    let secondary = pbr_material_load_secondary_maps(material.secondary_maps_index);
+    {% endif %}
 
     var base = pbr_material_base_color(material, fragment_input);
 
@@ -48,6 +51,14 @@ fn pbr_get_material_color(
     {%- if color_sets.is_some() %}
         let vertex_color_info = pbr_material_load_vertex_color_info(material.vertex_color_info_index);
         base *= vertex_color(vertex_color_info, fragment_input);
+    {% endif %}
+
+    {% if pbr_features.secondary_maps %}
+    if (secondary.base_color_tex_info.exists) {
+        let uv = texture_uv(secondary.base_color_tex_info, fragment_input);
+        let detail = texture_pool_sample(secondary.base_color_tex_info, uv);
+        base = detail_base_color(base, detail, secondary.base_color_strength);
+    }
     {% endif %}
 
     if material.alpha_mode == ALPHA_MODE_MASK {
@@ -59,10 +70,54 @@ fn pbr_get_material_color(
         }
     }
 
-    let metallic_roughness = pbr_material_metallic_roughness(material, fragment_input);
-    let normal = pbr_normal(material, world_normal, world_tangent, fragment_input);
-    let occlusion = pbr_occlusion(material, fragment_input);
-    let emissive = pbr_emissive(material, emissive_strength, fragment_input);
+    var metallic_roughness = pbr_material_metallic_roughness(material, fragment_input);
+    {% if specular_aa %}
+    metallic_roughness.y = pbr_roughness_floor(material, metallic_roughness.y, fragment_input);
+    {% endif %}
+    {% if pbr_features.secondary_maps %}
+    if (secondary.metallic_roughness_tex_info.exists) {
+        let uv = texture_uv(secondary.metallic_roughness_tex_info, fragment_input);
+        let detail = texture_pool_sample(secondary.metallic_roughness_tex_info, uv);
+        metallic_roughness =
+            detail_metallic_roughness(metallic_roughness, detail, secondary.metallic_roughness_strength);
+    }
+    {% endif %}
+    {% if specular_aa %}
+    // Last, as on the visibility path. That one compares the normals of
+    // neighbouring pixels; here it is the normal's own derivatives, which stay
+    // within one triangle and so don't see a hard edge.
+    let geometry_normal = normalize(world_normal);
+    let normal_dx = dpdx(geometry_normal);
+    let normal_dy = dpdy(geometry_normal);
+    metallic_roughness.y = spec_aa_widen(
+        metallic_roughness.y,
+        dot(normal_dx, normal_dx),
+        dot(normal_dy, normal_dy),
+    );
+    {% endif %}
+    let normal = pbr_normal(
+        material,
+        {% if pbr_features.secondary_maps %}secondary,{% endif %}
+        world_normal,
+        world_tangent,
+        fragment_input,
+    );
+    var occlusion = pbr_occlusion(material, fragment_input);
+    {% if pbr_features.secondary_maps %}
+    if (secondary.occlusion_tex_info.exists) {
+        let uv = texture_uv(secondary.occlusion_tex_info, fragment_input);
+        let detail = texture_pool_sample(secondary.occlusion_tex_info, uv);
+        occlusion = detail_occlusion(occlusion, detail, secondary.occlusion_strength);
+    }
+    {% endif %}
+    var emissive = pbr_emissive(material, emissive_strength, fragment_input);
+    {% if pbr_features.secondary_maps %}
+    if (secondary.emissive_tex_info.exists) {
+        let uv = texture_uv(secondary.emissive_tex_info, fragment_input);
+        let detail = texture_pool_sample(secondary.emissive_tex_info, uv);
+        emissive = detail_emissive(emissive, detail, secondary.emissive_strength);
+    }
+    {% endif %}
     let specular_factor = pbr_specular(specular, fragment_input);
     let specular_color_factor = pbr_specular_color(specular, fragment_input);
     let transmission_factor = pbr_transmission(transmission, fragment_input);
@@ -156,6 +211,25 @@ fn pbr_material_metallic_roughness(
     return color;
 }
 
+{% if specular_aa %}
+// The roughness floor for a minified metallic-roughness texture (see
+// specular_aa.wgsl). ALU only: the size is in the texture info.
+fn pbr_roughness_floor(
+    material: PbrMaterial,
+    perceptual_roughness: f32,
+    fragment_input: FragmentInput
+) -> f32 {
+    let info = material.metallic_roughness_tex_info;
+    let uv = texture_transform_uvs(texture_uv(info, fragment_input), info);
+    let texels = uv * vec2<f32>(info.size);
+    let floored = spec_aa_roughness_floor(
+        perceptual_roughness,
+        spec_aa_lod(dpdx(texels), dpdy(texels)),
+    );
+    return select(perceptual_roughness, floored, info.exists);
+}
+{% endif %}
+
 // Apply normal mapping using interpolated tangent space basis from vertex shader
 // Unpack a sampled normal-map texel to tangent space, honoring the two-channel
 // packing pair (docs/plans/compression.md F3): 0 = full RGB (Z from .b),
@@ -178,6 +252,7 @@ fn pbr_unpack_tangent_normal(tex: vec4<f32>, packing: u32, scale: f32) -> vec3<f
 // Much simpler than compute version - relies on vertex shader providing correct tangents
 fn pbr_normal(
     material: PbrMaterial,
+    {% if pbr_features.secondary_maps %}secondary: PbrSecondaryMaps,{% endif %}
     world_normal: vec3<f32>,
     world_tangent: vec4<f32>,  // w = handedness (+1 or -1)
     fragment_input: FragmentInput
@@ -191,11 +266,23 @@ fn pbr_normal(
     // Sample normal map and unpack from [0,1] to [-1,1] range
     let uv = texture_uv(material.normal_tex_info, fragment_input);
     let tex = texture_pool_sample(material.normal_tex_info, uv);
-    let tangent_normal = pbr_unpack_tangent_normal(
+    var tangent_normal = pbr_unpack_tangent_normal(
         tex,
         material.normal_packing & 3u,
         material.normal_scale,
     );
+
+    {% if pbr_features.secondary_maps %}
+    // Detail maps are always full RGB.
+    if (secondary.normal_tex_info.exists) {
+        let detail_uv = texture_uv(secondary.normal_tex_info, fragment_input);
+        let detail = texture_pool_sample(secondary.normal_tex_info, detail_uv);
+        tangent_normal = detail_normal(
+            tangent_normal,
+            pbr_unpack_tangent_normal(detail, 0u, secondary.normal_strength),
+        );
+    }
+    {% endif %}
 
     // Build TBN matrix from interpolated vertex data
     let N = normalize(world_normal);

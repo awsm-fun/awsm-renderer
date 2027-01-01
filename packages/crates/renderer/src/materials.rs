@@ -460,6 +460,9 @@ impl Material {
                     || m.clearcoat
                         .as_ref()
                         .is_some_and(|clearcoat| clearcoat.normal_tex.is_some())
+                    || m.secondary_maps
+                        .as_ref()
+                        .is_some_and(|detail| detail.normal_tex.is_some())
             }
             Material::Unlit(_) | Material::Toon(_) | Material::FlipBook(_) => false,
             Material::Custom(_) => true,

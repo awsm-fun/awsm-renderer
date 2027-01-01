@@ -21,14 +21,15 @@
 //! - `gpu`: the GPU's own timestamps (`gpu_frame_timing`), 0 without them
 //!
 //! Other parameters: `path=forward|visibility`, `prepass=1`, `msaa=0`, `canvas=WxH`,
-//! `transparency=weighted_blended`, `seconds=N`, `normals=0` (no normal maps), `arrays=N` (N more arrays in the
-//! texture pool).
+//! `transparency=weighted_blended`, `seconds=N`, `normals=0` (no normal maps), `mr=1` (a metallic-roughness
+//! texture on every material), `detail=1` (detail maps for colour, normal and roughness on every material), `arrays=N`
+//! (N more arrays in the texture pool).
 
 use anyhow::{anyhow, Result};
 use awsm_renderer::debug::TimingTier;
 use awsm_renderer::features::{OpaquePath, RendererFeatures};
 use awsm_renderer::lights::Light;
-use awsm_renderer::materials::pbr::PbrMaterial;
+use awsm_renderer::materials::pbr::{PbrMaterial, PbrMaterialSecondaryMaps};
 use awsm_renderer::materials::{Material, MaterialAlphaMode, MaterialKey, MaterialTexture};
 use awsm_renderer::profiling::gpu_frame_timing;
 use awsm_renderer::raw_mesh::{AddMeshOpts, RawMeshData};
@@ -355,6 +356,20 @@ fn material(
     pbr.normal_tex = normal
         .filter(|_| url_flag_value("normals").as_deref() != Some("0"))
         .cloned();
+    if url_flag_value("mr").as_deref() == Some("1") {
+        pbr.metallic_roughness_tex = base.cloned();
+    }
+    if url_flag_value("detail").as_deref() == Some("1") {
+        pbr.secondary_maps = Some(PbrMaterialSecondaryMaps {
+            base_color_tex: base.cloned(),
+            base_color_strength: 0.5,
+            normal_tex: normal.cloned(),
+            normal_strength: 0.5,
+            metallic_roughness_tex: base.cloned(),
+            metallic_roughness_strength: 0.5,
+            ..Default::default()
+        });
+    }
     renderer.materials.insert(
         Material::Pbr(Box::new(pbr)),
         &renderer.textures,

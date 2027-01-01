@@ -69,6 +69,8 @@ What helps, for an app:
 - **Share geometry and materials** between meshes. Meshes at about the same distance then need fewer calls.
 - **Use few combinations of texture size and format.** Each is a texture array of its own, and a texture is picked from them
   in the shader. 1 more array costs nothing measurable, 7 more cost 6% of a frame in `lights`, 15 more 27% (`&arrays=N`).
+- **Mind detail maps on surfaces that cover each other.** Three on every material (`&mr=1&detail=1`) add 1.8 ms to `lights`, where four
+  layers are shaded, and 0.5 ms on the visibility path, which shades each pixel once. A material without them pays nothing.
 - **Leave out normal maps that do nothing.** Without a normal map or anisotropy, a PBR material gets a shader without them.
   A scene that has both kinds needs one more pipeline.
 
@@ -107,6 +109,7 @@ material that does more with it than multiply, such as squaring a baked light, s
 | Hooks before the world pass | They run, but there is no scene depth yet, and `begin_world_geometry_extension_pass` is an error |
 | Turning on `cast_shadows` of a cutout after the load | The shadow has no holes, with a warning: they need geometry that is only made while loading. The same goes, without a warning, for a mesh whose material turns into a cutout later. Other meshes cast as usual |
 | Contact shadows, soft shadow masks | Shadow maps work, the screen-space parts don't |
+| The smoothing of a highlight across a hard edge | The visibility path compares the normals of neighbouring pixels, this one sees only its own triangle. Round shapes and fine textures are smoothed alike |
 | Smooth cutout edges | Alpha is tested once per pixel, not per MSAA sample, so the edge of a cutout is harder. Geometry edges are as smooth as on the other path |
 | Transmission | Refracts the environment, not the opaque meshes behind it |
 | Custom materials with `AlphaMode::Mask` whose alpha WGSL reads the triangle (`barycentric`, `triangle_indices`, the attribute offsets) | Drawn without their cutout, with a warning. With only `uv` and `material` they cut out as usual |
@@ -120,4 +123,8 @@ Blended meshes are sorted here too, or [weighted](TRANSPARENCY.md) if the scene 
 
 A material feature has to look the same on both paths. `examples/bundle-player` draws any test scene
 on either: add `?opaque=forward`, and `&prepass=1` for the depth prepass. `examples/player-tests` checks that changes to
-a running scene show (`?scenes=forward-live-changes`).
+a running scene show (`?scenes=forward-live-changes`), and compares the colours of materials on both paths
+(`?scenes=same-on-both-paths`): a material feature that reads the pixel's surroundings or a texture of its own gets a case there.
+
+What both paths compute goes into `shared_wgsl/`: `specular_aa.wgsl` makes small and distant shiny detail rougher, so that it
+doesn't sparkle, and `detail_maps.wgsl` blends the detail maps.

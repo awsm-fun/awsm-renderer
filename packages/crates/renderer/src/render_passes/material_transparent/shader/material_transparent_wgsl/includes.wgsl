@@ -110,6 +110,18 @@
 {% include "material_transparent_wgsl/helpers/texture_uvs.wgsl" %}
 /*************** END texture_uvs.wgsl ******************/
 
+{% if specular_aa %}
+/*************** START specular_aa.wgsl ******************/
+{% include "shared_wgsl/specular_aa.wgsl" %}
+/*************** END specular_aa.wgsl ******************/
+{% endif %}
+
+{% if inc.material_color_calc && pbr_features.secondary_maps %}
+/*************** START detail_maps.wgsl ******************/
+{% include "shared_wgsl/detail_maps.wgsl" %}
+/*************** END detail_maps.wgsl ******************/
+{% endif %}
+
 /*************** START material_color.wgsl ******************/
 {% include "material_transparent_wgsl/helpers/material_color_calc.wgsl" %}
 /*************** END material_color.wgsl ******************/

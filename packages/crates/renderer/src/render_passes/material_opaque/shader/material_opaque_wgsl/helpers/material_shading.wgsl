@@ -91,9 +91,6 @@ fn msaa_load_sample_textures(coords: vec2<i32>, sample_index: u32) -> MsaaSample
         // untouched. Uses the min of forward/backward differences per axis
         // so an unrelated surface across a silhouette can't inflate the
         // estimate — a real crease shows on both sides.
-        const SPEC_AA_NORMAL_STRENGTH: f32 = 0.25;
-        const SPEC_AA_NORMAL_MAX_KERNEL: f32 = 0.18;
-
         fn spec_aa_widen_roughness(
             perceptual_roughness: f32,
             coords: vec2<i32>,
@@ -109,14 +106,7 @@ fn msaa_load_sample_textures(coords: vec2<i32>, sample_index: u32) -> MsaaSample
             let du = n_u - center_n;
             let dx2 = min(dot(dr, dr), dot(dl, dl));
             let dy2 = min(dot(dd, dd), dot(du, du));
-            let kernel2 = min(
-                2.0 * SPEC_AA_NORMAL_STRENGTH * (dx2 + dy2),
-                SPEC_AA_NORMAL_MAX_KERNEL,
-            );
-            let alpha = perceptual_roughness * perceptual_roughness;
-            let alpha2 = min(alpha * alpha + kernel2, 1.0);
-            // alpha² → alpha → perceptual.
-            return sqrt(sqrt(alpha2));
+            return spec_aa_widen(perceptual_roughness, dx2, dy2);
         }
 
         // Compute material color with gradient-based mipmapping

@@ -131,6 +131,17 @@
 {% include "material_opaque_wgsl/helpers/standard.wgsl" %}
 /*************** END standard.wgsl ******************/
 
+{% if inc.material_color_calc %}
+/*************** START specular_aa.wgsl ******************/
+{% include "shared_wgsl/specular_aa.wgsl" %}
+/*************** END specular_aa.wgsl ******************/
+{% if pbr_features.secondary_maps %}
+/*************** START detail_maps.wgsl ******************/
+{% include "shared_wgsl/detail_maps.wgsl" %}
+/*************** END detail_maps.wgsl ******************/
+{% endif %}
+{% endif %}
+
 /*************** START material_color.wgsl ******************/
 {% include "material_opaque_wgsl/helpers/material_color_calc.wgsl" %}
 /*************** END material_color.wgsl ******************/
