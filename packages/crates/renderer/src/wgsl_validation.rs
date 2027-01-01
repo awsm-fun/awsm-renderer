@@ -5020,9 +5020,6 @@ fn forward_opaque_modules_validate() {
     }
 }
 
-/// A custom material that declares `ibl` and nothing else can call `sample_ibl`
-/// and its two halves in the forward pass: an opaque one of the forward path as
-/// in the compute kernel, and a blended one.
 /// The forward path keeps up with the visibility path: shiny detail gets rougher
 /// with the distance, and detail maps are drawn. A material pays for neither where it
 /// has no use for it.
@@ -5107,6 +5104,9 @@ fn a_detail_normal_map_needs_tangents() {
     }
 }
 
+/// A custom material that declares `ibl` and nothing else can call `sample_ibl`
+/// and its two halves in the forward pass: an opaque one of the forward path as
+/// in the compute kernel, and a blended one.
 #[test]
 fn forward_custom_material_ibl_include_validates() {
     let decls = crate::render_passes::geometry::shader::variant_tests::dynamic_vertex();

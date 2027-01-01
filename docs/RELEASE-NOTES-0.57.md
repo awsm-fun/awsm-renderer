@@ -18,6 +18,9 @@ less than 0.1 ms of GPU time per frame with many draws, on an Apple M1 Max. Phon
 material without them. In one that has them, each is one more texture read for every layer that is drawn.
 
 A material whose only normal map is the detail one now gets tangents, on both paths. Without them the detail came out flat or
-turned the wrong way.
+turned the wrong way. They are made when the mesh is loaded: one that was loaded with another material keeps what it has, as
+with any normal map.
 
 `examples/player-tests` has a new check, `?scenes=same-on-both-paths`, that compares the colours of materials on both paths.
+
+Only for code that builds one itself: `ShaderTemplateTransparentMaterialIncludes` has the field `specular_aa`.
