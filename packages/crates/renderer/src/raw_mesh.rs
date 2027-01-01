@@ -258,14 +258,18 @@ impl RawMeshData {
     }
 }
 
-/// True when a material samples a normal map (base or clearcoat) and therefore
+/// True when a material samples a normal map (base, clearcoat or detail) and therefore
 /// needs a real tangent basis. Mirrors `renderer-gltf`'s `ensure_tangents`
 /// gating so the raw-mesh path generates tangents in exactly the cases the
 /// gltf path does.
 pub(crate) fn material_wants_tangents(mat: &Material) -> bool {
     match mat {
         Material::Pbr(m) => {
-            m.normal_tex.is_some() || m.clearcoat.as_ref().is_some_and(|c| c.normal_tex.is_some())
+            m.normal_tex.is_some()
+                || m.clearcoat.as_ref().is_some_and(|c| c.normal_tex.is_some())
+                || m.secondary_maps
+                    .as_ref()
+                    .is_some_and(|s| s.normal_tex.is_some())
         }
         _ => false,
     }

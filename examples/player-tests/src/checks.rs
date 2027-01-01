@@ -343,6 +343,20 @@ pub async fn run_all() {
         }
     }
 
+    // ── 30. a material looks the same on both paths. ────────────────────────
+    if filter
+        .as_ref()
+        .is_none_or(|f| f.iter().any(|f| f == "same-on-both-paths"))
+    {
+        for (name, msaa) in [
+            ("same-on-both-paths", true),
+            ("same-on-both-paths:no-msaa", false),
+        ] {
+            set_hud(&format!("player-tests: {name}"));
+            report.emit_result(name, same_on_both_paths(msaa).await);
+        }
+    }
+
     // ── 29. weighted blended transparency. ──────────────────────────────────
     if filter
         .as_ref()
@@ -5197,9 +5211,311 @@ async fn forward_live_changes(msaa: bool, prepass: bool) -> Result<String> {
     )
 }
 
-/// A normal map of one texel that turns the normal along the tangent.
-fn tilted_normal_map(
+/// What a quad of [`same_on_both_paths`] has besides the plain material.
+struct PathCase {
+    name: &'static str,
+    /// Vertex normals that lean far apart, as on a small round thing, with a strong
+    /// lamp right in front. Only its middle counts. Without the smoothing the highlight
+    /// is too small to see.
+    round: bool,
+    edit: fn(&mut awsm_renderer::materials::pbr::PbrMaterial, &PathTextures),
+}
+
+struct PathTextures {
+    /// Smooth and not metallic, many texels to a pixel.
+    fine: awsm_renderer::materials::MaterialTexture,
+    /// One texel each.
+    orange: awsm_renderer::materials::MaterialTexture,
+    dark: awsm_renderer::materials::MaterialTexture,
+    tilted: awsm_renderer::materials::MaterialTexture,
+}
+
+/// Check 30 — `same-on-both-paths`. A material has to look the same on the visibility
+/// path and on the forward path. Draws a row of quads on each, one for the
+/// smoothing of shiny detail by texture, one for that by curvature, one per detail
+/// map, and compares the mean colour of every quad. Each has to differ from the
+/// plain one too, or the check would show nothing.
+async fn same_on_both_paths(msaa: bool) -> Result<String> {
+    use awsm_renderer::features::OpaquePath;
+    use awsm_renderer::materials::pbr::{PbrMaterial, PbrMaterialSecondaryMaps};
+    use awsm_renderer::materials::MaterialAlphaMode;
+
+    /// The largest difference of a channel between the paths, of 255.
+    const SAME: f32 = 4.0;
+    /// The smallest difference to the plain quad that counts as one.
+    const OTHER: f32 = 10.0;
+
+    fn detail(material: &mut PbrMaterial) -> &mut PbrMaterialSecondaryMaps {
+        material
+            .secondary_maps
+            .insert(PbrMaterialSecondaryMaps::default())
+    }
+    let cases = [
+        PathCase {
+            name: "plain",
+            round: false,
+            edit: |_, _| {},
+        },
+        PathCase {
+            name: "a fine roughness texture",
+            round: false,
+            edit: |m, t| {
+                m.roughness_factor = 1.0;
+                m.metallic_roughness_tex = Some(t.fine.clone());
+            },
+        },
+        PathCase {
+            name: "a round shiny thing",
+            round: true,
+            edit: |m, _| {
+                m.metallic_factor = 1.0;
+                m.roughness_factor = 0.05;
+            },
+        },
+        PathCase {
+            name: "detail base colour",
+            round: false,
+            edit: |m, t| {
+                let detail = detail(m);
+                detail.base_color_tex = Some(t.orange.clone());
+                detail.base_color_strength = 1.0;
+            },
+        },
+        PathCase {
+            name: "detail metallic-roughness",
+            round: false,
+            edit: |m, t| {
+                let detail = detail(m);
+                detail.metallic_roughness_tex = Some(t.dark.clone());
+                detail.metallic_roughness_strength = 1.0;
+            },
+        },
+        PathCase {
+            name: "detail normal",
+            round: false,
+            edit: |m, t| {
+                let detail = detail(m);
+                detail.normal_tex = Some(t.tilted.clone());
+                detail.normal_strength = 1.0;
+            },
+        },
+        PathCase {
+            name: "detail occlusion",
+            round: false,
+            edit: |m, t| {
+                let detail = detail(m);
+                detail.occlusion_tex = Some(t.dark.clone());
+                detail.occlusion_strength = 1.0;
+            },
+        },
+        PathCase {
+            name: "detail base colour, blended",
+            round: false,
+            edit: |m, t| {
+                let mut blended = PbrMaterial::new(MaterialAlphaMode::Blend, false);
+                blended.base_color_factor = m.base_color_factor;
+                blended.metallic_factor = m.metallic_factor;
+                blended.roughness_factor = m.roughness_factor;
+                *m = blended;
+                let detail = detail(m);
+                detail.base_color_tex = Some(t.orange.clone());
+                detail.base_color_strength = 1.0;
+            },
+        },
+        PathCase {
+            name: "detail emissive",
+            round: false,
+            edit: |m, t| {
+                let detail = detail(m);
+                detail.emissive_tex = Some(t.orange.clone());
+                detail.emissive_strength = 0.5;
+            },
+        },
+    ];
+
+    let visibility = path_case_colors(OpaquePath::Visibility, msaa, &cases).await?;
+    let forward = path_case_colors(OpaquePath::Forward, msaa, &cases).await?;
+    let apart = |a: &[f32; 3], b: &[f32; 3]| {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max)
+    };
+    let (mut wrong, mut seen) = (Vec::new(), Vec::new());
+    for (i, case) in cases.iter().enumerate() {
+        let (v, f) = (&visibility[i], &forward[i]);
+        let line = format!("{}: {v:.1?} and {f:.1?}", case.name);
+        if apart(v, f) > SAME || (i > 0 && apart(v, &visibility[0]) < OTHER) {
+            wrong.push(line.clone());
+        }
+        seen.push(line);
+    }
+    if !wrong.is_empty() {
+        return Err(anyhow!(
+            "visibility and forward differ, or a case does nothing: {} (all: {})",
+            wrong.join("; "),
+            seen.join("; ")
+        ));
+    }
+    Ok(seen.join("; "))
+}
+
+/// The mean colour of each quad of [`same_on_both_paths`], drawn on `path`.
+async fn path_case_colors(
+    path: awsm_renderer::features::OpaquePath,
+    msaa: bool,
+    cases: &[PathCase],
+) -> Result<Vec<[f32; 3]>> {
+    use awsm_renderer::lights::Light;
+    use awsm_renderer::materials::pbr::PbrMaterial;
+    use awsm_renderer::materials::{Material, MaterialAlphaMode};
+    use awsm_renderer::raw_mesh::RawMeshData;
+    use awsm_renderer::transforms::Transform;
+    use awsm_renderer_core::texture::mipmap::MipmapTextureKind as Kind;
+    use glam::{Mat4, Vec3};
+
+    const HALF: f32 = 0.42;
+    const EYE: Vec3 = Vec3::new(0.0, 0.0, 7.0);
+    const RADIUS: f32 = 3.0;
+    const COLUMNS: usize = 4;
+
+    let features = RendererFeatures {
+        opaque_path: path,
+        ..Default::default()
+    };
+    let (mut renderer, canvas) = create_renderer_with_msaa(features, msaa).await?;
+    push_validation_scope(&renderer)?;
+    let outcome: Result<Vec<[f32; 3]>> = async {
+        let r = &mut renderer;
+        const FINE: u32 = 1024;
+        let fine: Vec<u8> = [255, 30, 0, 255].repeat((FINE * FINE) as usize);
+        let textures = PathTextures {
+            fine: small_texture(r, &fine, FINE, Kind::MetallicRoughness)?,
+            orange: small_texture(r, &[255, 110, 20, 255], 1, Kind::Albedo)?,
+            dark: small_texture(r, &[20, 20, 255, 255], 1, Kind::MetallicRoughness)?,
+            tilted: small_texture(r, &[230, 200, 200, 255], 1, Kind::Normal)?,
+        };
+        r.insert_light(
+            Light::Directional {
+                color: [1.0, 1.0, 1.0],
+                intensity: 1.5,
+                direction: [-0.05, -0.08, -1.0],
+                volumetric_intensity: 0.0,
+            },
+            None,
+        )
+        .map_err(|e| anyhow!("insert_light: {e}"))?;
+        let mut centers = Vec::new();
+        for (i, case) in cases.iter().enumerate() {
+            let mut pbr = PbrMaterial::new(MaterialAlphaMode::Opaque, false);
+            pbr.base_color_factor = [0.3, 0.3, 0.3, 1.0];
+            pbr.metallic_factor = 0.0;
+            pbr.roughness_factor = 0.45;
+            (case.edit)(&mut pbr, &textures);
+            let key = r.materials.insert(
+                Material::Pbr(Box::new(pbr)),
+                &r.textures,
+                &r.dynamic_materials,
+                &r.extras_pool,
+            );
+            let center = Vec3::new(
+                (i % COLUMNS) as f32 - (COLUMNS as f32 - 1.0) * 0.5,
+                1.0 - (i / COLUMNS) as f32,
+                0.0,
+            );
+            let transform = r.transforms.insert(
+                Transform {
+                    translation: center,
+                    ..Transform::IDENTITY
+                },
+                None,
+            );
+            let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0f32]];
+            let lean = if case.round { 3.0 } else { 0.0 };
+            let quad = RawMeshData {
+                positions: corners.map(|[x, y]| [x * HALF, y * HALF, 0.0]).to_vec(),
+                normals: Some(
+                    corners
+                        .map(|[x, y]| Vec3::new(x * lean, y * lean, 1.0).normalize().into())
+                        .to_vec(),
+                ),
+                uv_sets: vec![vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                ..Default::default()
+            };
+            r.add_raw_mesh(quad, transform, key)
+                .map_err(|e| anyhow!("add_raw_mesh({}): {e}", case.name))?;
+            centers.push((center, if case.round { 0.3 } else { 0.9 }));
+            if case.round {
+                // Reaches none of the other quads.
+                let lamp = Light::Point {
+                    color: [1.0, 1.0, 1.0],
+                    intensity: 100.0,
+                    position: (center + Vec3::Z * 0.5).into(),
+                    range: 0.6,
+                    volumetric_intensity: 0.0,
+                };
+                r.insert_light(lamp, None)
+                    .map_err(|e| anyhow!("insert_light: {e}"))?;
+            }
+        }
+        r.commit_load(|_| {})
+            .await
+            .map_err(|e| anyhow!("commit_load: {e}"))?;
+        run_frames(r, Vec3::ZERO, RADIUS, 20, |_| EYE).await?;
+        // The last frame is read back in the task that drew it.
+        crate::harness::next_frame().await;
+        crate::harness::set_camera(r, EYE, Vec3::ZERO, RADIUS)?;
+        r.update_transforms();
+        r.render(None).map_err(|e| anyhow!("render: {e}"))?;
+        let frame = read_canvas(&canvas)?;
+        let (width, height) = (canvas.width() as usize, canvas.height() as usize);
+        let view_proj = Mat4::perspective_rh(
+            45.0_f32.to_radians(),
+            width as f32 / height as f32,
+            0.1,
+            100.0,
+        ) * Mat4::look_at_rh(EYE, Vec3::ZERO, Vec3::Y);
+        let pixel = |p: Vec3| {
+            let clip = view_proj * p.extend(1.0);
+            (
+                ((clip.x / clip.w * 0.5 + 0.5) * width as f32) as usize,
+                ((0.5 - clip.y / clip.w * 0.5) * height as f32) as usize,
+            )
+        };
+        Ok(centers
+            .into_iter()
+            .map(|(center, part)| {
+                let inside = Vec3::new(HALF, -HALF, 0.0) * part;
+                let ((x0, y0), (x1, y1)) = (pixel(center - inside), pixel(center + inside));
+                let mut sum = [0.0f32; 3];
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        for (i, sum) in sum.iter_mut().enumerate() {
+                            *sum += frame[(y * width + x) * 4 + i] as f32;
+                        }
+                    }
+                }
+                sum.map(|sum| sum / ((x1 - x0) * (y1 - y0)) as f32)
+            })
+            .collect())
+    }
+    .await;
+    let error = pop_validation_scope(&renderer).await;
+    destroy_renderer(renderer);
+    let colors = outcome?;
+    match error? {
+        Some(message) => Err(anyhow!("GPU validation error: {message}")),
+        None => Ok(colors),
+    }
+}
+
+/// A square texture from raw RGBA. Colours are sRGB, the rest is data.
+fn small_texture(
     renderer: &mut AwsmRenderer,
+    rgba: &[u8],
+    size: u32,
+    mipmap_kind: awsm_renderer_core::texture::mipmap::MipmapTextureKind,
 ) -> Result<awsm_renderer::materials::MaterialTexture> {
     use awsm_renderer_core::texture::mipmap::MipmapTextureKind;
     use awsm_renderer_core::texture::texture_pool::TextureColorInfo;
@@ -5208,13 +5524,13 @@ fn tilted_normal_map(
         .get_sampler_key(&renderer.gpu, Default::default())
         .map_err(|e| anyhow!("sampler: {e}"))?;
     let color = TextureColorInfo {
-        mipmap_kind: MipmapTextureKind::Normal,
-        srgb_to_linear: false,
+        srgb_to_linear: matches!(mipmap_kind, MipmapTextureKind::Albedo),
+        mipmap_kind,
         premultiplied_alpha: Some(false),
     };
     let key = renderer
         .textures
-        .add_image_rgba_raw(&[255, 128, 128, 255], 1, 1, sampler, color)
+        .add_image_rgba_raw(rgba, size, size, sampler, color)
         .map_err(|e| anyhow!("texture: {e}"))?;
     Ok(awsm_renderer::materials::MaterialTexture {
         key,
@@ -5222,6 +5538,19 @@ fn tilted_normal_map(
         uv_index: Some(0),
         transform_key: None,
     })
+}
+
+/// A normal map of one texel that turns the normal along the tangent.
+fn tilted_normal_map(
+    renderer: &mut AwsmRenderer,
+) -> Result<awsm_renderer::materials::MaterialTexture> {
+    use awsm_renderer_core::texture::mipmap::MipmapTextureKind;
+    small_texture(
+        renderer,
+        &[255, 128, 128, 255],
+        1,
+        MipmapTextureKind::Normal,
+    )
 }
 
 /// A registered custom material whose WGSL names something that doesn't exist.

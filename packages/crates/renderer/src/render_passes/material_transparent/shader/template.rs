@@ -112,6 +112,10 @@ pub struct ShaderTemplateTransparentMaterialIncludes {
     pub taa_mip_bias: bool,
     /// See [`ShaderCacheKeyMaterialTransparent::tangents`].
     pub tangents: bool,
+    /// Make small and distant shiny detail rougher, as the visibility path does.
+    /// Only for an opaque PBR material on the forward path. Blended surfaces never
+    /// had it, on either path.
+    pub specular_aa: bool,
 }
 impl ShaderTemplateTransparentMaterialIncludes {
     /// Creates include template data from the cache key.
@@ -121,6 +125,9 @@ impl ShaderTemplateTransparentMaterialIncludes {
             max_skin_unroll: 2,
             taa_mip_bias: cache_key.reactive,
             tangents: cache_key.tangents,
+            specular_aa: cache_key.forward_opaque
+                && cache_key.mipmaps
+                && cache_key.base == ShadingBase::Pbr,
             instancing_transforms: cache_key.instancing_transforms,
             texture_pool_arrays_len: cache_key.texture_pool_arrays_len,
             texture_pool_samplers_len: cache_key.texture_pool_samplers_len,

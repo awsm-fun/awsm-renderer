@@ -5020,6 +5020,90 @@ fn forward_opaque_modules_validate() {
     }
 }
 
+/// The forward path keeps up with the visibility path: shiny detail gets rougher
+/// with the distance, and detail maps are drawn. A material pays for neither where it
+/// has no use for it.
+#[test]
+fn forward_pbr_has_specular_aa_and_detail_maps() {
+    use awsm_renderer_materials::pbr::PbrFeatures;
+    const AA: [&str; 2] = ["pbr_roughness_floor(material,", "= spec_aa_widen("];
+    const DETAIL: [&str; 6] = [
+        "pbr_material_load_secondary_maps(material.secondary_maps_index)",
+        "= detail_base_color(",
+        "detail_metallic_roughness(metallic_roughness, detail,",
+        "= detail_normal(",
+        "= detail_occlusion(",
+        "= detail_emissive(",
+    ];
+    let render = |key: &ShaderCacheKeyMaterialTransparent, label: &str| {
+        let src = ShaderTemplateMaterialTransparent::try_from(key)
+            .unwrap()
+            .into_source()
+            .unwrap();
+        naga_validate(&src, label);
+        src
+    };
+    for forward_opaque in [false, true] {
+        for secondary_maps in [false, true] {
+            for (msaa, mipmaps) in CONFIGS {
+                for tangents in [false, true] {
+                    let label = format!(
+                        "forward_opaque={forward_opaque} secondary={secondary_maps} \
+                         msaa={msaa:?} mipmaps={mipmaps} tangents={tangents}"
+                    );
+                    let mut key = transparent_first_party_key(ShadingBase::Pbr, msaa);
+                    key.forward_opaque = forward_opaque;
+                    key.mipmaps = mipmaps;
+                    key.tangents = tangents;
+                    key.pbr_features = PbrFeatures {
+                        secondary_maps,
+                        ..Default::default()
+                    }
+                    .bits();
+                    let src = render(&key, &label);
+                    for needle in AA {
+                        assert_eq!(
+                            src.contains(needle),
+                            forward_opaque && mipmaps,
+                            "{label}: {needle}"
+                        );
+                    }
+                    for needle in DETAIL {
+                        let wanted = secondary_maps && (tangents || !needle.contains("normal"));
+                        assert_eq!(src.contains(needle), wanted, "{label}: {needle}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A normal map that is only a detail map needs the tangent too: in the mesh, and on
+/// the forward path in the shader.
+#[test]
+fn a_detail_normal_map_needs_tangents() {
+    use crate::materials::{Material, MaterialAlphaMode, MaterialTexture};
+    use awsm_renderer_materials::pbr::{PbrMaterial, PbrMaterialSecondaryMaps};
+    let material = |normal_tex| {
+        let mut pbr = PbrMaterial::new(MaterialAlphaMode::Opaque, false);
+        pbr.secondary_maps = Some(PbrMaterialSecondaryMaps {
+            normal_tex,
+            ..Default::default()
+        });
+        Material::Pbr(Box::new(pbr))
+    };
+    let texture = MaterialTexture {
+        key: Default::default(),
+        sampler_key: None,
+        uv_index: Some(0),
+        transform_key: None,
+    };
+    for (material, wants) in [(material(None), false), (material(Some(texture)), true)] {
+        assert_eq!(material.reads_tangents(), wants);
+        assert_eq!(crate::raw_mesh::material_wants_tangents(&material), wants);
+    }
+}
+
 /// A custom material that declares `ibl` and nothing else can call `sample_ibl`
 /// and its two halves in the forward pass: an opaque one of the forward path as
 /// in the compute kernel, and a blended one.
